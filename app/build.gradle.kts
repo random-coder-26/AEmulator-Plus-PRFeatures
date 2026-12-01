@@ -132,6 +132,7 @@ dependencies {
     implementation("org.anarres.lzo:lzo-commons:1.0.6")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    testImplementation(kotlin("test"))
 }
 
 tasks.named("preBuild") { dependsOn(copyLegalNotices) }
