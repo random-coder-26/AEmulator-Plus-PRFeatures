@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- создано app/l10n/gen.py, правьте langs/*.py -->
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name" translatable="false">AEmulator Plus</string>
     <string name="channel_vm">Running system</string>
     <string name="vm_running">%1$s is running</string>
@@ -425,6 +425,12 @@
     <string name="vs_disable_google_sub">After a full restart, disable detected Google apps, Play Store, Play services and Google account components. Keep launchers, keyboards, WebView and critical system components. Setup wizard is controlled separately. Apps that need Google services may stop working. Turning this off restores only apps disabled by this option; APKs and app data are not deleted.</string>
     <string name="m_rotate_screen">Rotate screen</string>
     <string name="m_rotate_simulated">Phone rotation simulated. Enable auto-rotate in guest Android.</string>
+    <string name="m_fold_screen" tools:ignore="MissingTranslation">Fold screen</string>
+    <string name="m_fold_title" tools:ignore="MissingTranslation">Foldable screen posture</string>
+    <string name="m_fold_unfolded" tools:ignore="MissingTranslation">Unfolded (Flat)</string>
+    <string name="m_fold_half" tools:ignore="MissingTranslation">Half-opened (Flex)</string>
+    <string name="m_fold_closed" tools:ignore="MissingTranslation">Folded (Closed)</string>
+    <string name="m_fold_simulated" tools:ignore="MissingTranslation">Foldable posture: %1$s</string>
     <string name="vm_export_system_boot">System and boot</string>
     <string name="vm_export_system">System</string>
     <string name="vm_export_system_info">Export the firmware and any available boot files together. Without this, the archive cannot create a new VM.</string>
