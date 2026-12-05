@@ -26,7 +26,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenuItem
@@ -48,7 +47,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.Text
-import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.SecondaryScrollableTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -119,10 +119,23 @@ private fun ramText(mb: Int): String =
     else if (mb % 1024 == 0) "${mb / 1024} GB"
     else String.format(java.util.Locale.ROOT, "%.1f GB", mb / 1024.0) + " (" + mb + " MB)"
 
+private enum class SettingsCategory(val titleRes: Int) {
+    ALL(R.string.vs_sec_all),
+    SCREEN(R.string.vs_screen),
+    EMULATION(R.string.vs_sec_emulation),
+    MEMORY(R.string.vs_sec_memory),
+    OS_BEHAVIOR(R.string.vs_sec_os_behavior),
+    HARDWARE(R.string.vs_sec_hardware),
+    OS_IMAGE(R.string.vs_sec_os_image),
+    INPUT(R.string.vs_sec_input),
+    DEBUG(R.string.vs_sec_debug),
+}
+
 @Composable
 fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, String) -> Unit) {
     var s by remember { mutableStateOf(img.settings) }
     var name by remember { mutableStateOf(img.name) }
+    var selectedCategory by remember { mutableStateOf(SettingsCategory.ALL) }
     val ctx = LocalContext.current
     // follows the settings being edited: with 32-bit translation off, a 32-bit 8.0+ firmware runs on the universal engine
     val wifiOffered = WifiEmu.offered(img.copy(settings = s))
@@ -135,6 +148,12 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
     var resetting by remember { mutableStateOf(false) }
     var resetMessage by remember { mutableStateOf<String?>(null) }
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(selectedCategory) {
+        scrollState.scrollTo(0)
+    }
+
     ModalBottomSheet(onDismissRequest = { if (!resetting) onDismiss() }, sheetState = state) {
         Column(Modifier.navigationBarsPadding()) {
             // fixed header: title on the left, Save on the right, so it never scrolls away
@@ -148,7 +167,22 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                 Spacer(Modifier.width(12.dp))
                 Button(enabled = !resetting && wifiOk, onClick = { onSave(s, name) }) { Text(stringResource(R.string.save)) }
             }
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+            SecondaryScrollableTabRow(
+                selectedTabIndex = SettingsCategory.entries.indexOf(selectedCategory),
+                edgePadding = 16.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SettingsCategory.entries.forEach { category ->
+                    Tab(
+                        selected = selectedCategory == category,
+                        onClick = { selectedCategory = category },
+                        text = { Text(stringResource(category.titleRes), maxLines = 1) }
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(scrollState).padding(horizontal = 20.dp)) {
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.SCREEN) {
             Spacer(Modifier.height(8.dp))
 
             // rename the machine; a blank name keeps the current one (see LibraryModel.updateSettings)
@@ -156,7 +190,7 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                 label = { Text(stringResource(R.string.name)) }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(16.dp))
 
-            Text(stringResource(R.string.vs_screen), style = MaterialTheme.typography.titleMedium)
+            SectionTitle(stringResource(R.string.vs_screen))
             Spacer(Modifier.height(8.dp))
 
             // the device skin of this machine: its own, or the default skin of the app settings. A skin brings the guest screen size of the
@@ -245,7 +279,9 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                 RefreshRatePicker(s) { s = it }
             }
             Spacer(Modifier.height(16.dp))
+            }
 
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.EMULATION) {
             SectionTitle(stringResource(R.string.vs_sec_emulation))
             Toggle(stringResource(R.string.vs_gpu), stringResource(R.string.vs_gpu_sub), s.gpu) { s = s.copy(gpu = it) }
             if (s.gpu && img.api >= VulkanBridge.MIN_API) Toggle(stringResource(R.string.vs_vulkan), stringResource(R.string.vs_vulkan_sub), s.vulkan) { s = s.copy(vulkan = it) }
@@ -266,6 +302,9 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
             if (img.api >= 14) Toggle(stringResource(R.string.vs_hwui), stringResource(R.string.vs_hwui_sub), s.hwui) { s = s.copy(hwui = it) }
             Toggle(stringResource(R.string.vs_thermal), stringResource(R.string.vs_thermal_sub), s.thermalPassthrough) { s = s.copy(thermalPassthrough = it) }
             Spacer(Modifier.height(8.dp))
+            }
+
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.MEMORY) {
             SectionTitle(stringResource(R.string.vs_sec_memory))
             // the custom box stays open while it is edited, even when the typed amount equals one of the presets
             var ramCustom by remember { mutableStateOf(s.ramMb > 0 && s.ramMb !in RamChoice.PRESETS_MB) }
@@ -315,6 +354,9 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
             MemoryModePicker(MemoryMode.parse(s.memoryMode)) { s = s.copy(memoryMode = it.id) }
             Toggle(stringResource(R.string.vs_lowram), stringResource(R.string.vs_lowram_sub), s.lowRam) { s = s.copy(lowRam = it) }
             Spacer(Modifier.height(8.dp))
+            }
+
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.OS_BEHAVIOR) {
             SectionTitle(stringResource(R.string.vs_sec_os_behavior))
             if (img.api >= 21 || app.aemu.core.LPreviewArt.releaseMatches(img.release, img.api)) Toggle(stringResource(R.string.vs_no_dex2oat), stringResource(R.string.vs_no_dex2oat_sub), s.disableDex2oat) { s = s.copy(disableDex2oat = it) }
             Toggle(stringResource(R.string.vs_proxy), stringResource(R.string.vs_proxy_sub), s.netProxy) { s = s.copy(netProxy = it) }
@@ -356,6 +398,9 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
             if (img.api >= 34) Toggle(stringResource(R.string.vs_no_watchdog), stringResource(R.string.vs_no_watchdog_sub), s.disableWatchdog) { s = s.copy(disableWatchdog = it) }
             if (img.api in 29..33) Toggle(stringResource(R.string.vs_skip_perm_wait), stringResource(R.string.vs_skip_perm_wait_sub), s.skipPermissionWait) { s = s.copy(skipPermissionWait = it) }
             Spacer(Modifier.height(8.dp))
+            }
+
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.HARDWARE) {
             SectionTitle(stringResource(R.string.vs_sec_hardware))
             SocPicker(img, s) { s = it }
             HardwarePicker(s.hardware) { s = s.copy(hardware = it) }
@@ -427,6 +472,9 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                 supportingText = { Text(stringResource(R.string.vs_boot_props_sub)) }, minLines = 2, maxLines = 8,
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
             Spacer(Modifier.height(8.dp))
+            }
+
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.OS_IMAGE) {
             SectionTitle(stringResource(R.string.vs_sec_os_image))
             OtaSection(img, resetting) { resetting = it }
             PartitionImportSection(img, resetting) { resetting = it }
@@ -445,6 +493,9 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                 destructive = true,
             ) { resetConfirm = true }
             Spacer(Modifier.height(8.dp))
+            }
+
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.INPUT) {
             SectionTitle(stringResource(R.string.vs_sec_input))
             Toggle(stringResource(R.string.vs_nav), stringResource(R.string.vs_nav_sub), s.showNavBar) { s = s.copy(showNavBar = it) }
             Toggle(stringResource(R.string.vs_guest_nav), stringResource(R.string.vs_guest_nav_sub), s.guestNavBar) { s = s.copy(guestNavBar = it) }
@@ -454,6 +505,9 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
             Toggle(stringResource(R.string.as_led), stringResource(R.string.as_led_sub), s.showLed) { s = s.copy(showLed = it) }
             Toggle(stringResource(R.string.vs_single), stringResource(R.string.vs_single_sub), s.mtMode == 4) { s = s.copy(mtMode = if (it) 4 else 0) }
             Spacer(Modifier.height(8.dp))
+            }
+
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.DEBUG) {
             SectionTitle(stringResource(R.string.vs_sec_debug))
             if (s.gpu) Toggle(stringResource(R.string.vs_gl_trace), stringResource(R.string.vs_gl_trace_sub), s.glTrace) { s = s.copy(glTrace = it) }
             if (img.api >= 26) Toggle(stringResource(R.string.vs_sf_tombstone), stringResource(R.string.vs_sf_tombstone_sub), s.sfTombstone) { s = s.copy(sfTombstone = it) }
@@ -469,6 +523,7 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
             }
         }
     }
+}
     if (resetConfirm) AlertDialog(
         onDismissRequest = { resetConfirm = false },
         title = { Text(stringResource(R.string.vm_reset_data)) },
