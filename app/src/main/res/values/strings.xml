@@ -669,6 +669,7 @@
     </plurals>
     <string name="vs_folder_share">Folder sharing</string>
     <string name="vs_folder_share_sub">/sdcard/AEmulatorPlus &lt;-&gt; /sdcard/AEmulatorPlus</string>
+    <string name="vs_sec_all" tools:ignore="MissingTranslation">All</string>
     <string name="vs_sec_emulation">Emulation</string>
     <string name="vs_sec_memory">Memory</string>
     <string name="vs_sec_os_behavior">OS behavior</string>
