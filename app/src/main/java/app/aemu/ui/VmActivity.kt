@@ -37,6 +37,7 @@ import app.aemu.core.NavControls
 import app.aemu.core.HeldNavKeys
 import app.aemu.core.VmUiPolicy
 import app.aemu.core.TrackballMotion
+import app.aemu.core.FoldState
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.verticalScroll
@@ -738,6 +739,21 @@ open class VmActivity : ComponentActivity() {
         else toast(getString(R.string.m_rotate_simulated))
     }
 
+    private fun simulateFold(targetState: FoldState? = null) {
+        if (!::vm.isInitialized) return
+        val newFold = vm.simulateFold(targetState)
+        if (vmTheme.skinAlt != null) {
+            skinMode = if (newFold == FoldState.FOLDED) 1 else 0
+            applyVmTheme()
+        }
+        val label = when (newFold) {
+            FoldState.UNFOLDED -> getString(R.string.m_fold_unfolded)
+            FoldState.HALF_OPENED -> getString(R.string.m_fold_half)
+            FoldState.FOLDED -> getString(R.string.m_fold_closed)
+        }
+        toast(getString(R.string.m_fold_simulated, label))
+    }
+
     private fun applyCutoutBarrier() {
         val root = vmRoot ?: return
         val inset = if (hostUi.cutoutBarrier) cutoutInsets else androidx.core.graphics.Insets.NONE
@@ -1176,6 +1192,10 @@ open class VmActivity : ComponentActivity() {
         heldNavKeys.releaseAll()
         skinMode = 1 - skinMode
         applyVmTheme()
+        if (::vm.isInitialized) {
+            val targetFold = if (skinMode == 1) FoldState.FOLDED else FoldState.UNFOLDED
+            simulateFold(targetFold)
+        }
     }
 
     /** Reads the selected VM theme: the bar follows [vmTheme]; the frame (colour or picture) and screen corners are set here. */
@@ -1549,6 +1569,35 @@ open class VmActivity : ComponentActivity() {
                             awake = v
                             guestAsync("settings put $ns stay_on_while_plugged_in ${if (v) 7 else 0}; svc power stayon ${if (v) "true" else "false"}")
                         })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.m_fold_title), Modifier.weight(1f))
+                        var foldOpen by remember { mutableStateOf(false) }
+                        var currentFold by remember { mutableStateOf(vm.foldState) }
+                        Box {
+                            TextButton(onClick = { foldOpen = true }) {
+                                Text(when (currentFold) {
+                                    FoldState.UNFOLDED -> stringResource(R.string.m_fold_unfolded)
+                                    FoldState.HALF_OPENED -> stringResource(R.string.m_fold_half)
+                                    FoldState.FOLDED -> stringResource(R.string.m_fold_closed)
+                                })
+                            }
+                            DropdownMenu(expanded = foldOpen, onDismissRequest = { foldOpen = false }) {
+                                FoldState.entries.forEach { e ->
+                                    DropdownMenuItem(text = {
+                                        Text(when (e) {
+                                            FoldState.UNFOLDED -> stringResource(R.string.m_fold_unfolded)
+                                            FoldState.HALF_OPENED -> stringResource(R.string.m_fold_half)
+                                            FoldState.FOLDED -> stringResource(R.string.m_fold_closed)
+                                        })
+                                    }, onClick = {
+                                        foldOpen = false
+                                        currentFold = e
+                                        simulateFold(e)
+                                    })
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -2084,6 +2133,9 @@ open class VmActivity : ComponentActivity() {
                     if (!vm.settings.motionSensors) DropdownMenuItem(text = { Text(stringResource(R.string.m_rotate_screen)) }, leadingIcon = { Icon(Icons.Rounded.ScreenRotation, null) },
                         enabled = running && vm.img.api in 9..25 && !vm.img.sensorsOff && !vm.recoveryMode && !vm.nativeUi,
                         onClick = { menu = false; rotateScreen() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.m_fold_screen)) }, leadingIcon = { Icon(Icons.Rounded.PhoneAndroid, null) },
+                        enabled = running && !vm.recoveryMode && !vm.nativeUi,
+                        onClick = { menu = false; simulateFold() })
                     DropdownMenuItem(text = { Text(stringResource(if (resizeMode) R.string.m_resize_done else R.string.m_resize_screen)) },
                         leadingIcon = { Icon(Icons.Rounded.AspectRatio, null) },
                         enabled = skinLayout == null, onClick = { menu = false; applyResizeMode(!resizeMode) })
