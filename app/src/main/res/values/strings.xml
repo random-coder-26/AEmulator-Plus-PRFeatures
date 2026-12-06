@@ -677,4 +677,10 @@
     <string name="vs_sec_os_image">OS image</string>
     <string name="vs_sec_input">Input</string>
     <string name="vs_sec_debug">Debug</string>
+    <string name="vs_expand" tools:ignore="MissingTranslation">Expand menu</string>
+    <string name="vs_contract" tools:ignore="MissingTranslation">Collapse menu</string>
+    <string name="vs_resize" tools:ignore="MissingTranslation">Drag to resize window</string>
+    <string name="vs_columns" tools:ignore="MissingTranslation">Columns</string>
+    <string name="vs_col_auto" tools:ignore="MissingTranslation">Auto</string>
+    <string name="vs_col_n" tools:ignore="MissingTranslation">%1$d Col</string>
 </resources>
