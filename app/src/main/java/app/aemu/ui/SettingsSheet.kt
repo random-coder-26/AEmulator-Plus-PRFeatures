@@ -59,10 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.aemu.core.CdmaMode
 import app.aemu.core.CpuInfo
@@ -84,7 +80,25 @@ import kotlin.math.roundToInt
 import app.aemu.core.VmSettings
 import app.aemu.core.VmThemes
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.aemu.core.WifiNetworkDef
 import app.aemu.core.WifiBand
 import app.aemu.core.WifiSecurity
@@ -132,14 +146,31 @@ private enum class SettingsCategory(val titleRes: Int) {
 }
 
 @Composable
+private fun CategoryCard(title: String, content: @Composable () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            content()
+        }
+    }
+}
+
+@Composable
 fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, String) -> Unit) {
     var s by remember { mutableStateOf(img.settings) }
     var name by remember { mutableStateOf(img.name) }
     var selectedCategory by remember { mutableStateOf(SettingsCategory.ALL) }
+    var isExpanded by remember { mutableStateOf(false) }
+    var widthFraction by remember { mutableFloatStateOf(0.92f) }
+    var heightFraction by remember { mutableFloatStateOf(0.88f) }
+    var gridColumns by remember { mutableIntStateOf(0) }
     val ctx = LocalContext.current
-    // follows the settings being edited: with 32-bit translation off, a 32-bit 8.0+ firmware runs on the universal engine
     val wifiOffered = WifiEmu.offered(img.copy(settings = s))
-    // CDMA modem: automatic from the firmware's telephony.lteOnCdmaDevice unless the user chose
     val fwLteOnCdma = remember(img.id) { CdmaMode.supported(img.api) && CdmaMode.firmwareLteOnCdma(app.aemu.core.VmPaths(ctx, img.id)) }
     val cdmaOn = CdmaMode.supported(img.api) && (s.cdma ?: fwLteOnCdma)
     val scope = rememberCoroutineScope()
@@ -154,376 +185,487 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
         scrollState.scrollTo(0)
     }
 
-    ModalBottomSheet(onDismissRequest = { if (!resetting) onDismiss() }, sheetState = state) {
-        Column(Modifier.navigationBarsPadding()) {
-            // fixed header: title on the left, Save on the right, so it never scrolls away
-            // fields that are not shown cannot hold Save back
-            val wifiOk = !(s.wifi && wifiOffered) || (WifiEmu.cleanSsid(s.wifiSsid, img.api).isNotEmpty() && WifiEmu.mainValid(s) && WifiEmu.extrasValid(s, img.api))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall)
-                    Text(img.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.width(12.dp))
-                Button(enabled = !resetting && wifiOk, onClick = { onSave(s, name) }) { Text(stringResource(R.string.save)) }
-            }
-            SecondaryScrollableTabRow(
-                selectedTabIndex = SettingsCategory.entries.indexOf(selectedCategory),
-                edgePadding = 16.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                SettingsCategory.entries.forEach { category ->
-                    Tab(
-                        selected = selectedCategory == category,
-                        onClick = { selectedCategory = category },
-                        text = { Text(stringResource(category.titleRes), maxLines = 1) }
-                    )
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column(Modifier.weight(1f, fill = false).verticalScroll(scrollState).padding(horizontal = 20.dp)) {
-            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.SCREEN) {
-            Spacer(Modifier.height(8.dp))
+    val wifiOk = !(s.wifi && wifiOffered) || (WifiEmu.cleanSsid(s.wifiSsid, img.api).isNotEmpty() && WifiEmu.mainValid(s) && WifiEmu.extrasValid(s, img.api))
 
-            // rename the machine; a blank name keeps the current one (see LibraryModel.updateSettings)
-            OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true,
-                label = { Text(stringResource(R.string.name)) }, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(16.dp))
-
-            SectionTitle(stringResource(R.string.vs_screen))
-            Spacer(Modifier.height(8.dp))
-
-            // the device skin of this machine: its own, or the default skin of the app settings. A skin brings the guest screen size of the
-            // phone or tablet it shows, which is applied when the skin is picked (and followed with the "Skin's resolution" size below).
-            val skinFirmwareDensity = remember(img.id) { ResolutionPreset.buildPropDensity(app.aemu.core.VmPaths(ctx, img.id).root) }
-            var skinPicker by remember { mutableStateOf(false) }
-            val wornSkin = VmThemes.forVm(ctx, s)
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.vs_skin)) },
-                supportingContent = {
-                    Column {
-                        Text(if (s.skinId == null || wornSkin.id != s.skinId) stringResource(R.string.vs_skin_default, VmThemes.displayName(ctx, wornSkin))
-                            else VmThemes.displayName(ctx, wornSkin))
-                        VmThemes.guestSize(wornSkin)?.let { (w, h) -> Text(stringResource(R.string.vs_skin_size, w, h), style = MaterialTheme.typography.bodySmall) }
+    @Composable
+    fun RenderCategoryContent(category: SettingsCategory) {
+        Column {
+            if (category == SettingsCategory.ALL || category == SettingsCategory.SCREEN) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true,
+                    label = { Text(stringResource(R.string.name)) }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(16.dp))
+                SectionTitle(stringResource(R.string.vs_screen))
+                Spacer(Modifier.height(8.dp))
+                val skinFirmwareDensity = remember(img.id) { ResolutionPreset.buildPropDensity(app.aemu.core.VmPaths(ctx, img.id).root) }
+                var skinPicker by remember { mutableStateOf(false) }
+                val wornSkin = VmThemes.forVm(ctx, s)
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.vs_skin)) },
+                    supportingContent = {
+                        Column {
+                            Text(if (s.skinId == null || wornSkin.id != s.skinId) stringResource(R.string.vs_skin_default, VmThemes.displayName(ctx, wornSkin))
+                                else VmThemes.displayName(ctx, wornSkin))
+                            VmThemes.guestSize(wornSkin)?.let { (w, h) -> Text(stringResource(R.string.vs_skin_size, w, h), style = MaterialTheme.typography.bodySmall) }
+                        }
+                    },
+                    leadingContent = { Icon(Icons.Rounded.Palette, null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable { skinPicker = true },
+                )
+                if (skinPicker) ThemeSheet(onDismiss = { skinPicker = false }, vmChoice = VmSkinChoice(s.skinId) { picked ->
+                    val next = s.copy(skinId = picked)
+                    val sized = picked != null && VmThemes.guestSize(VmThemes.forVm(ctx, next)) != null && !(next.legacyEngine && img.api < 14)
+                    s = if (sized) VmThemes.withSkinResolution(ctx, next.copy(skinResolution = true), skinFirmwareDensity) else next
+                })
+                Spacer(Modifier.height(8.dp))
+                if (s.legacyEngine && img.api < 14) {
+                    Text(stringResource(R.string.vs_fixed_2x), style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    val firmwareDensity = remember(img.id) { ResolutionPreset.buildPropDensity(app.aemu.core.VmPaths(ctx, img.id).root) }
+                    val hostScreen = remember(ctx) {
+                        val point = android.graphics.Point()
+                        val wm = ctx.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+                        wm.defaultDisplay.getRealSize(point)
+                        val (hostWidth, hostHeight) = app.aemu.core.DisplayGeometry.natural(point.x, point.y, wm.defaultDisplay.rotation)
+                        Triple(hostWidth, hostHeight, ctx.resources.displayMetrics.densityDpi)
                     }
-                },
-                leadingContent = { Icon(Icons.Rounded.Palette, null) },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.clickable { skinPicker = true },
-            )
-            if (skinPicker) ThemeSheet(onDismiss = { skinPicker = false }, vmChoice = VmSkinChoice(s.skinId) { picked ->
-                val next = s.copy(skinId = picked)
-                // a skin that knows its device's resolution sets this machine's guest screen to it (not for the fixed-size 2.x engine)
-                val sized = picked != null && VmThemes.guestSize(VmThemes.forVm(ctx, next)) != null && !(next.legacyEngine && img.api < 14)
-                s = if (sized) VmThemes.withSkinResolution(ctx, next.copy(skinResolution = true), skinFirmwareDensity) else next
-            })
-            Spacer(Modifier.height(8.dp))
-            if (s.legacyEngine && img.api < 14) {
-                Text(stringResource(R.string.vs_fixed_2x), style = MaterialTheme.typography.bodyMedium)
-            } else {
-                val firmwareDensity = remember(img.id) { ResolutionPreset.buildPropDensity(app.aemu.core.VmPaths(ctx, img.id).root) }
-                val hostScreen = remember(ctx) {
-                    val point = android.graphics.Point()
-                    val wm = ctx.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
-                    wm.defaultDisplay.getRealSize(point)
-                    val (hostWidth, hostHeight) = app.aemu.core.DisplayGeometry.natural(point.x, point.y, wm.defaultDisplay.rotation)
-                    Triple(hostWidth, hostHeight, ctx.resources.displayMetrics.densityDpi)
-                }
-                fun followingHost(value: VmSettings): VmSettings {
-                    val (hw, hh) = app.aemu.core.DisplayGeometry.hostGuestSize(hostScreen.first, hostScreen.second)
-                    return value.copy(width = hw, height = hh, density = hostScreen.third)
-                }
-                LaunchedEffect(img.id, s.hostResolution) { if (s.hostResolution) s = followingHost(s) }
-                // "the skin's resolution" keeps following the skin this machine wears (its own, or the app's default skin)
-                LaunchedEffect(img.id, s.skinResolution, s.skinId) { if (s.skinResolution && !s.hostResolution) s = VmThemes.withSkinResolution(ctx, s, firmwareDensity) }
-                var presetMenu by remember { mutableStateOf(false) }
-                val current = RESOLUTIONS.firstOrNull { it.selected(s) }
-                val hostLabel = stringResource(R.string.vs_resolution_host)
-                val customLabel = stringResource(R.string.vs_resolution_custom)
-                val skinSize = VmThemes.guestSize(VmThemes.forVm(ctx, s))
-                val skinLabel = if (skinSize != null) stringResource(R.string.vs_resolution_skin_size, skinSize.first, skinSize.second)
-                    else stringResource(R.string.vs_resolution_skin_none)
-                fun name(r: ResolutionPreset) = if (r.isHost) hostLabel else if (r.isSkin) skinLabel else r.label
-                Box(Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { presetMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(current?.let(::name) ?: customLabel, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text("▾")
+                    fun followingHost(value: VmSettings): VmSettings {
+                        val (hw, hh) = app.aemu.core.DisplayGeometry.hostGuestSize(hostScreen.first, hostScreen.second)
+                        return value.copy(width = hw, height = hh, density = hostScreen.third)
                     }
-                    DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }, modifier = Modifier.heightIn(max = 360.dp)) {
-                        RESOLUTIONS.forEach { r ->
-                            DropdownMenuItem(
-                                text = { Text(name(r), fontWeight = if (r == current) FontWeight.Bold else null) },
-                                onClick = {
-                                    s = when {
-                                        r.isHost -> followingHost(r.apply(s))
-                                        r.isSkin -> VmThemes.withSkinResolution(ctx, r.apply(s), firmwareDensity)
-                                        else -> r.apply(s, firmwareDensity)
-                                    }
-                                    presetMenu = false
-                                },
-                            )
+                    LaunchedEffect(img.id, s.hostResolution) { if (s.hostResolution) s = followingHost(s) }
+                    LaunchedEffect(img.id, s.skinResolution, s.skinId) { if (s.skinResolution && !s.hostResolution) s = VmThemes.withSkinResolution(ctx, s, firmwareDensity) }
+                    var presetMenu by remember { mutableStateOf(false) }
+                    val current = RESOLUTIONS.firstOrNull { it.selected(s) }
+                    val hostLabel = stringResource(R.string.vs_resolution_host)
+                    val customLabel = stringResource(R.string.vs_resolution_custom)
+                    val skinSize = VmThemes.guestSize(VmThemes.forVm(ctx, s))
+                    val skinLabel = if (skinSize != null) stringResource(R.string.vs_resolution_skin_size, skinSize.first, skinSize.second)
+                        else stringResource(R.string.vs_resolution_skin_none)
+                    fun name(r: ResolutionPreset) = if (r.isHost) hostLabel else if (r.isSkin) skinLabel else r.label
+                    Box(Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { presetMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text(current?.let(::name) ?: customLabel, modifier = Modifier.weight(1f), maxLines = 1)
+                            Text("▾")
+                        }
+                        DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }, modifier = Modifier.heightIn(max = 360.dp)) {
+                            RESOLUTIONS.forEach { r ->
+                                DropdownMenuItem(
+                                    text = { Text(name(r), fontWeight = if (r == current) FontWeight.Bold else null) },
+                                    onClick = {
+                                        s = when {
+                                            r.isHost -> followingHost(r.apply(s))
+                                            r.isSkin -> VmThemes.withSkinResolution(ctx, r.apply(s), firmwareDensity)
+                                            else -> r.apply(s, firmwareDensity)
+                                        }
+                                        presetMenu = false
+                                    },
+                                )
+                            }
                         }
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    NumField(stringResource(R.string.vs_width), s.width, Modifier.weight(1f)) { s = s.copy(width = it.coerceAtLeast(2) and 0x7ffffffe, hostResolution = false, skinResolution = false) }
-                    NumField(stringResource(R.string.vs_height), s.height, Modifier.weight(1f)) { s = s.copy(height = it.coerceAtLeast(2) and 0x7ffffffe, hostResolution = false, skinResolution = false) }
-                    NumField(stringResource(R.string.vs_dpi), s.density, Modifier.weight(1f)) { s = s.copy(density = it.coerceIn(96, 640), hostResolution = false, skinResolution = false) }
-                }
-                Text(stringResource(R.string.vs_screen_hint), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
-                if (s.hostResolution) Text(stringResource(R.string.vs_host_resolution_sub),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp))
-                RefreshRatePicker(s) { s = it }
-            }
-            Spacer(Modifier.height(16.dp))
-            }
-
-            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.EMULATION) {
-            SectionTitle(stringResource(R.string.vs_sec_emulation))
-            Toggle(stringResource(R.string.vs_gpu), stringResource(R.string.vs_gpu_sub), s.gpu) { s = s.copy(gpu = it) }
-            if (s.gpu && img.api >= VulkanBridge.MIN_API) Toggle(stringResource(R.string.vs_vulkan), stringResource(R.string.vs_vulkan_sub), s.vulkan) { s = s.copy(vulkan = it) }
-            Toggle(stringResource(R.string.vs_jit), stringResource(R.string.vs_jit_sub), s.jit) { s = s.copy(jit = it) }
-            if (img.api >= 21 || img.runtime == "dalvik") Toggle(stringResource(R.string.vs_fulldex), stringResource(R.string.vs_fulldex_sub), s.fullDexopt) { s = s.copy(fullDexopt = it) }
-            if (img.api < 14) Toggle(stringResource(R.string.vs_legacy), stringResource(R.string.vs_legacy_sub), s.legacyEngine) { s = s.copy(legacyEngine = it) }
-            val has32 = CpuInfo.hasAArch32
-            Toggle(
-                stringResource(R.string.vs_native32),
-                if (has32) stringResource(R.string.vs_native32_sub) else stringResource(R.string.vs_native32_unsupported),
-                s.native32 && has32
-            ) { if (has32) s = s.copy(native32 = it) }
-            if (img.api >= 26 && img.abi.startsWith("armeabi")) Toggle(
-                "Translate on the native engine",
-                "32-bit firmware of Android 8+ (Wear OS 9, ...): run it on the arm64 engine through qemu-arm. The universal engine cannot start it (binder protocol 8). With the GPU option on, apps' OpenGL ES drawing goes to the phone's GPU (8.0+). Takes effect on the next start.",
-                s.translate32
-            ) { s = s.copy(translate32 = it) }
-            if (img.api >= 14) Toggle(stringResource(R.string.vs_hwui), stringResource(R.string.vs_hwui_sub), s.hwui) { s = s.copy(hwui = it) }
-            Toggle(stringResource(R.string.vs_thermal), stringResource(R.string.vs_thermal_sub), s.thermalPassthrough) { s = s.copy(thermalPassthrough = it) }
-            Spacer(Modifier.height(8.dp))
-            }
-
-            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.MEMORY) {
-            SectionTitle(stringResource(R.string.vs_sec_memory))
-            // the custom box stays open while it is edited, even when the typed amount equals one of the presets
-            var ramCustom by remember { mutableStateOf(s.ramMb > 0 && s.ramMb !in RamChoice.PRESETS_MB) }
-            var ramBox by remember { mutableStateOf(if (s.ramMb > 0 && s.ramMb !in RamChoice.PRESETS_MB) s.ramMb.toString() else "") }
-            val hostMb = remember { RamChoice.hostMb() }
-            val ramIdx = if (ramCustom) RAM_STEPS.lastIndex else RAM_STEPS.indexOf(s.ramMb).coerceAtLeast(0)
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.vs_ram)) },
-                supportingContent = {
-                    Column {
-                        Text(when {
-                            ramCustom -> stringResource(R.string.vs_ram_custom)
-                            s.ramMb == RamChoice.AUTO -> stringResource(R.string.vs_ram_auto)
-                            s.ramMb == RamChoice.HOST -> stringResource(R.string.vs_ram_host) + " (" + ramText(hostMb) + ")"
-                            else -> ramText(s.ramMb)
-                        })
-                        Slider(value = ramIdx.toFloat(), onValueChange = {
-                            val step = RAM_STEPS[it.roundToInt().coerceIn(0, RAM_STEPS.lastIndex)]
-                            if (step == RAM_CUSTOM) {
-                                if (!ramCustom) {
-                                    // start from what is selected now
-                                    val seed = when { s.ramMb > 0 -> s.ramMb; s.ramMb == RamChoice.HOST -> hostMb; else -> 2048 }
-                                    ramCustom = true; ramBox = seed.toString(); s = s.copy(ramMb = seed)
-                                }
-                            } else { ramCustom = false; s = s.copy(ramMb = step) }
-                        }, valueRange = 0f..RAM_STEPS.lastIndex.toFloat(), steps = RAM_STEPS.size - 2)
-                        if (ramCustom) OutlinedTextField(
-                            value = ramBox,
-                            onValueChange = { v ->
-                                val digits = v.filter { c -> c.isDigit() }.take(6)
-                                ramBox = digits
-                                // an amount that is too small is shown as an error and the last valid one is kept
-                                digits.toIntOrNull()?.takeIf { n -> n >= RamChoice.CUSTOM_MIN_MB }?.let { n -> s = s.copy(ramMb = n) }
-                            },
-                            label = { Text(stringResource(R.string.vs_ram_custom_hint)) },
-                            suffix = { Text("MB") },
-                            singleLine = true,
-                            isError = (ramBox.toIntOrNull() ?: 0) < RamChoice.CUSTOM_MIN_MB,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        NumField(stringResource(R.string.vs_width), s.width, Modifier.weight(1f)) { s = s.copy(width = it.coerceAtLeast(2) and 0x7ffffffe, hostResolution = false, skinResolution = false) }
+                        NumField(stringResource(R.string.vs_height), s.height, Modifier.weight(1f)) { s = s.copy(height = it.coerceAtLeast(2) and 0x7ffffffe, hostResolution = false, skinResolution = false) }
+                        NumField(stringResource(R.string.vs_dpi), s.density, Modifier.weight(1f)) { s = s.copy(density = it.coerceIn(96, 640), hostResolution = false, skinResolution = false) }
                     }
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            )
-            RamTypePicker(s) { s = it }
-            MemoryModePicker(MemoryMode.parse(s.memoryMode)) { s = s.copy(memoryMode = it.id) }
-            Toggle(stringResource(R.string.vs_lowram), stringResource(R.string.vs_lowram_sub), s.lowRam) { s = s.copy(lowRam = it) }
-            Spacer(Modifier.height(8.dp))
-            }
-
-            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.OS_BEHAVIOR) {
-            SectionTitle(stringResource(R.string.vs_sec_os_behavior))
-            if (img.api >= 21 || app.aemu.core.LPreviewArt.releaseMatches(img.release, img.api)) Toggle(stringResource(R.string.vs_no_dex2oat), stringResource(R.string.vs_no_dex2oat_sub), s.disableDex2oat) { s = s.copy(disableDex2oat = it) }
-            Toggle(stringResource(R.string.vs_proxy), stringResource(R.string.vs_proxy_sub), s.netProxy) { s = s.copy(netProxy = it) }
-            Toggle(stringResource(R.string.vs_netdebug), stringResource(R.string.vs_netdebug_sub), s.netDebug) { s = s.copy(netDebug = it) }
-            // the emulated VPN lives in the native engine's runner: offered for the engine this VM will really run on
-            if (img.copy(settings = s).effective().engine == app.aemu.core.Engine.N64)
-                Toggle(stringResource(R.string.vs_vpn), stringResource(R.string.vs_vpn_sub), s.vpn) { s = s.copy(vpn = it) }
-            Toggle(stringResource(R.string.vs_vibration), stringResource(R.string.vs_vibration_sub), s.vibration) { s = s.copy(vibration = it) }
-            Toggle(stringResource(R.string.vs_host_battery), stringResource(R.string.vs_host_battery_sub), s.hostBattery) { s = s.copy(hostBattery = it) }
-            if (img.api in 9..25 && !img.sensorsOff(s)) Toggle(stringResource(R.string.vs_motion), stringResource(R.string.vs_motion_sub), s.motionSensors) { s = s.copy(motionSensors = it) }
-            if (img.api in 9..25 && !img.sensorsOff(s) && s.motionSensors) GyroLockPicker(s.gyroLock) { s = s.copy(gyroLock = it) }
-            if (img.api in 14..25) {
-                Toggle(stringResource(R.string.vs_camera), stringResource(R.string.vs_camera_sub), s.camera) { s = s.copy(camera = it) }
-            }
-            if (img.api in 14..25) {
-                Toggle(stringResource(R.string.vs_microphone), stringResource(R.string.vs_microphone_sub), s.microphone) { s = s.copy(microphone = it) }
-            }
-            if (img.api >= 23) {
-                Toggle(stringResource(R.string.vs_fingerprint), stringResource(R.string.vs_fingerprint_sub), s.fingerprint) { s = s.copy(fingerprint = it) }
-            }
-            if (img.api in 9..25) {
-                Toggle(stringResource(R.string.vs_bluetooth), stringResource(R.string.vs_bluetooth_sub), s.bluetooth) { s = s.copy(bluetooth = it) }
-            }
-            if (img.api >= 16) Toggle(stringResource(R.string.vs_skip_setup), stringResource(R.string.vs_skip_setup_sub), s.skipSetupWizard) { s = s.copy(skipSetupWizard = it) }
-            if (img.api in 9..25) Toggle(stringResource(R.string.vs_disable_google), stringResource(R.string.vs_disable_google_sub), s.disableGoogleApps) { s = s.copy(disableGoogleApps = it) }
-            if (img.api in 9..25) Toggle(stringResource(R.string.vs_no_sensors), stringResource(R.string.vs_no_sensors_sub), img.sensorsOff(s)) { s = s.copy(disableSensors = it) }
-            if (wifiOffered) {
-                Toggle(stringResource(R.string.vs_wifi), stringResource(R.string.vs_wifi_sub), s.wifi) { s = s.copy(wifi = it) }
-                if (s.wifi) WifiFields(s, img.api) { s = it }
-            }
-            Toggle(stringResource(R.string.vs_folder_share), stringResource(R.string.vs_folder_share_sub), s.folderShare) { on ->
-                if (on && !FileAccess.granted(ctx)) {
-                    if (FileAccess.viaSettings) FileAccess.openSettings(ctx)
-                    else storagePermLauncher.launch(FileAccess.runtimePermissions())
+                    Text(stringResource(R.string.vs_screen_hint), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                    if (s.hostResolution) Text(stringResource(R.string.vs_host_resolution_sub),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp))
+                    RefreshRatePicker(s) { s = it }
                 }
-                s = s.copy(folderShare = on)
-            }
-            if (img.api >= 34) Toggle(stringResource(R.string.vs_art_boot_image), stringResource(R.string.vs_art_boot_image_sub), s.useArtBootImage) { s = s.copy(useArtBootImage = it) }
-            if (img.api >= 34) Toggle(stringResource(R.string.vs_no_watchdog), stringResource(R.string.vs_no_watchdog_sub), s.disableWatchdog) { s = s.copy(disableWatchdog = it) }
-            if (img.api in 29..33) Toggle(stringResource(R.string.vs_skip_perm_wait), stringResource(R.string.vs_skip_perm_wait_sub), s.skipPermissionWait) { s = s.copy(skipPermissionWait = it) }
-            Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(16.dp))
             }
 
-            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.HARDWARE) {
-            SectionTitle(stringResource(R.string.vs_sec_hardware))
-            SocPicker(img, s) { s = it }
-            HardwarePicker(s.hardware) { s = s.copy(hardware = it) }
-            OutlinedTextField(value = s.baseband, onValueChange = { v -> s = s.copy(baseband = VmSettings.cleanBaseband(v)) },
-                label = { Text(stringResource(R.string.vs_baseband)) }, placeholder = { Text(VmSettings.defaultBaseband(img.api)) },
-                supportingText = { Text(stringResource(R.string.vs_baseband_sub)) }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-            OutlinedTextField(value = s.kernel, onValueChange = { v -> s = s.copy(kernel = VmSettings.cleanKernel(v)) },
-                label = { Text(stringResource(R.string.vs_kernel)) }, placeholder = { Text(VmSettings.DEFAULT_KERNEL) },
-                supportingText = { Text(stringResource(R.string.vs_kernel_sub)) }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-            Text(stringResource(R.string.vs_kernel_build), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-            Text(stringResource(R.string.vs_kernel_build_sub), style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                OutlinedTextField(value = s.kernelBranch, onValueChange = { v -> s = s.copy(kernelBranch = VmSettings.cleanToken(v, VmSettings.TOKEN_MAX)) },
-                    label = { Text(stringResource(R.string.vs_kernel_branch), maxLines = 1) }, placeholder = { Text("master") }, singleLine = true,
-                    modifier = Modifier.weight(1f))
-                OutlinedTextField(value = s.kernelCommit, onValueChange = { v -> s = s.copy(kernelCommit = VmSettings.cleanToken(v, 40)) },
-                    label = { Text(stringResource(R.string.vs_kernel_commit), maxLines = 1) }, placeholder = { Text("1a2b3c4d") }, singleLine = true,
-                    modifier = Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                OutlinedTextField(value = s.kernelUser, onValueChange = { v -> s = s.copy(kernelUser = VmSettings.cleanToken(v, VmSettings.TOKEN_MAX)) },
-                    label = { Text(stringResource(R.string.vs_kernel_user), maxLines = 1) }, placeholder = { Text("aemu") }, singleLine = true,
-                    modifier = Modifier.weight(1f))
-                OutlinedTextField(value = s.kernelHost, onValueChange = { v -> s = s.copy(kernelHost = VmSettings.cleanToken(v, 64)) },
-                    label = { Text(stringResource(R.string.vs_kernel_host), maxLines = 1) }, placeholder = { Text("aemu") }, singleLine = true,
-                    modifier = Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                OutlinedTextField(value = s.kernelBuild, onValueChange = { v -> s = s.copy(kernelBuild = v.filter { it in '0'..'9' }.take(6)) },
-                    label = { Text(stringResource(R.string.vs_kernel_number), maxLines = 1) }, placeholder = { Text("1") }, singleLine = true,
-                    modifier = Modifier.weight(1f))
-                OutlinedTextField(value = s.kernelFlags, onValueChange = { v -> s = s.copy(kernelFlags = VmSettings.cleanText(v, 40)) },
-                    label = { Text(stringResource(R.string.vs_kernel_flags), maxLines = 1) }, placeholder = { Text("SMP PREEMPT") }, singleLine = true,
-                    modifier = Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                OutlinedTextField(value = s.kernelCompiler, onValueChange = { v -> s = s.copy(kernelCompiler = VmSettings.cleanCompiler(v)) },
-                    label = { Text(stringResource(R.string.vs_kernel_compiler), maxLines = 1) }, placeholder = { Text("gcc version 4.6") }, singleLine = true,
-                    modifier = Modifier.weight(1f))
-                OutlinedTextField(value = s.kernelDate, onValueChange = { v -> s = s.copy(kernelDate = VmSettings.cleanText(v, 40)) },
-                    label = { Text(stringResource(R.string.vs_kernel_date), maxLines = 1) }, placeholder = { Text("Thu Jan 1 00:00:00 UTC 2026") }, singleLine = true,
-                    modifier = Modifier.weight(1f))
-            }
-            Text(stringResource(R.string.vs_kernel_preview) + " " + VmSettings.procVersion(s).trim(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-            StoragePicker(s) { s = it }
-            BatterySpoofSettings(s) { s = it }
-            DisplaySpoofSettings(s, img.api) { s = it }
-            Toggle(stringResource(R.string.vs_radio), stringResource(R.string.vs_radio_sub), s.radio) { s = s.copy(radio = it) }
-            if (s.radio) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(value = s.imei, onValueChange = { v -> s = s.copy(imei = v.filter(Char::isDigit).take(15)) },
-                    label = { Text("IMEI") }, placeholder = { Text(VmSettings.DEFAULT_IMEI) }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                TextButton(onClick = { s = s.copy(imei = VmSettings.randomImei()) }) { Text(stringResource(R.string.vs_random)) }
-            }
-            if (s.radio && CdmaMode.supported(img.api)) CdmaToggle(s, fwLteOnCdma) { s = it }
-            if (s.radio) NetworkTypePicker(s.networkType, img.api, cdmaOn, cdmaOn && fwLteOnCdma, NetworkType.modernHalAvailable(ctx, img)) { s = s.copy(networkType = it) }
-            if (s.radio) SimSection(img, s) { s = it }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                OutlinedTextField(value = s.serial, onValueChange = { v -> s = s.copy(serial = VmSettings.cleanSerial(v)) },
-                    label = { Text(stringResource(R.string.vs_serial)) }, placeholder = { Text(VmSettings.DEFAULT_SERIAL) },
-                    supportingText = { Text(stringResource(R.string.vs_serial_sub)) }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), modifier = Modifier.weight(1f))
-                TextButton(onClick = { s = s.copy(serial = VmSettings.randomSerial()) }) { Text(stringResource(R.string.vs_random)) }
-            }
-            OutlinedTextField(value = s.bootProps, onValueChange = { v -> s = s.copy(bootProps = v.take(4096)) },
-                label = { Text(stringResource(R.string.vs_boot_props)) }, placeholder = { Text("ro.boot.hwc=GL") },
-                supportingText = { Text(stringResource(R.string.vs_boot_props_sub)) }, minLines = 2, maxLines = 8,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-            Spacer(Modifier.height(8.dp))
+            if (category == SettingsCategory.ALL || category == SettingsCategory.EMULATION) {
+                SectionTitle(stringResource(R.string.vs_sec_emulation))
+                Toggle(stringResource(R.string.vs_gpu), stringResource(R.string.vs_gpu_sub), s.gpu) { s = s.copy(gpu = it) }
+                if (s.gpu && img.api >= VulkanBridge.MIN_API) Toggle(stringResource(R.string.vs_vulkan), stringResource(R.string.vs_vulkan_sub), s.vulkan) { s = s.copy(vulkan = it) }
+                Toggle(stringResource(R.string.vs_jit), stringResource(R.string.vs_jit_sub), s.jit) { s = s.copy(jit = it) }
+                if (img.api >= 21 || img.runtime == "dalvik") Toggle(stringResource(R.string.vs_fulldex), stringResource(R.string.vs_fulldex_sub), s.fullDexopt) { s = s.copy(fullDexopt = it) }
+                if (img.api < 14) Toggle(stringResource(R.string.vs_legacy), stringResource(R.string.vs_legacy_sub), s.legacyEngine) { s = s.copy(legacyEngine = it) }
+                val has32 = CpuInfo.hasAArch32
+                Toggle(
+                    stringResource(R.string.vs_native32),
+                    if (has32) stringResource(R.string.vs_native32_sub) else stringResource(R.string.vs_native32_unsupported),
+                    s.native32 && has32
+                ) { if (has32) s = s.copy(native32 = it) }
+                if (img.api >= 26 && img.abi.startsWith("armeabi")) Toggle(
+                    "Translate on the native engine",
+                    "32-bit firmware of Android 8+ (Wear OS 9, ...): run it on the arm64 engine through qemu-arm. The universal engine cannot start it (binder protocol 8). With the GPU option on, apps' OpenGL ES drawing goes to the phone's GPU (8.0+). Takes effect on the next start.",
+                    s.translate32
+                ) { s = s.copy(translate32 = it) }
+                if (img.api >= 14) Toggle(stringResource(R.string.vs_hwui), stringResource(R.string.vs_hwui_sub), s.hwui) { s = s.copy(hwui = it) }
+                Toggle(stringResource(R.string.vs_thermal), stringResource(R.string.vs_thermal_sub), s.thermalPassthrough) { s = s.copy(thermalPassthrough = it) }
+                Spacer(Modifier.height(8.dp))
             }
 
-            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.OS_IMAGE) {
-            SectionTitle(stringResource(R.string.vs_sec_os_image))
-            OtaSection(img, resetting) { resetting = it }
-            PartitionImportSection(img, resetting) { resetting = it }
-            VmExportSection(img, s, resetting) { resetting = it }
-            VmFilesSection(img, resetting)
-            VmImportSection(img, resetting, { resetting = it }) { s = it }
-            VmHostFileImportSection(img, resetting)
-            CscImportSection(img, resetting) { resetting = it }
-            MagiskSection(img, s.magisk, resetting, { resetting = it }) { s = s.copy(magisk = it) }
-            SettingAction(
-                title = stringResource(R.string.vm_reset_data),
-                description = stringResource(R.string.vm_reset_sub),
-                button = stringResource(R.string.setting_btn_reset),
-                enabled = !resetting,
-                message = resetMessage,
-                destructive = true,
-            ) { resetConfirm = true }
-            Spacer(Modifier.height(8.dp))
+            if (category == SettingsCategory.ALL || category == SettingsCategory.MEMORY) {
+                SectionTitle(stringResource(R.string.vs_sec_memory))
+                var ramCustom by remember { mutableStateOf(s.ramMb > 0 && s.ramMb !in RamChoice.PRESETS_MB) }
+                var ramBox by remember { mutableStateOf(if (s.ramMb > 0 && s.ramMb !in RamChoice.PRESETS_MB) s.ramMb.toString() else "") }
+                val hostMb = remember { RamChoice.hostMb() }
+                val ramIdx = if (ramCustom) RAM_STEPS.lastIndex else RAM_STEPS.indexOf(s.ramMb).coerceAtLeast(0)
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.vs_ram)) },
+                    supportingContent = {
+                        Column {
+                            Text(when {
+                                ramCustom -> stringResource(R.string.vs_ram_custom)
+                                s.ramMb == RamChoice.AUTO -> stringResource(R.string.vs_ram_auto)
+                                s.ramMb == RamChoice.HOST -> stringResource(R.string.vs_ram_host) + " (" + ramText(hostMb) + ")"
+                                else -> ramText(s.ramMb)
+                            })
+                            Slider(value = ramIdx.toFloat(), onValueChange = {
+                                val step = RAM_STEPS[it.roundToInt().coerceIn(0, RAM_STEPS.lastIndex)]
+                                if (step == RAM_CUSTOM) {
+                                    if (!ramCustom) {
+                                        val seed = when { s.ramMb > 0 -> s.ramMb; s.ramMb == RamChoice.HOST -> hostMb; else -> 2048 }
+                                        ramCustom = true; ramBox = seed.toString(); s = s.copy(ramMb = seed)
+                                    }
+                                } else { ramCustom = false; s = s.copy(ramMb = step) }
+                            }, valueRange = 0f..RAM_STEPS.lastIndex.toFloat(), steps = RAM_STEPS.size - 2)
+                            if (ramCustom) OutlinedTextField(
+                                value = ramBox,
+                                onValueChange = { v ->
+                                    val digits = v.filter { c -> c.isDigit() }.take(6)
+                                    ramBox = digits
+                                    digits.toIntOrNull()?.takeIf { n -> n >= RamChoice.CUSTOM_MIN_MB }?.let { n -> s = s.copy(ramMb = n) }
+                                },
+                                label = { Text(stringResource(R.string.vs_ram_custom_hint)) },
+                                suffix = { Text("MB") },
+                                singleLine = true,
+                                isError = (ramBox.toIntOrNull() ?: 0) < RamChoice.CUSTOM_MIN_MB,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                RamTypePicker(s) { s = it }
+                MemoryModePicker(MemoryMode.parse(s.memoryMode)) { s = s.copy(memoryMode = it.id) }
+                Toggle(stringResource(R.string.vs_lowram), stringResource(R.string.vs_lowram_sub), s.lowRam) { s = s.copy(lowRam = it) }
+                Spacer(Modifier.height(8.dp))
             }
 
-            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.INPUT) {
-            SectionTitle(stringResource(R.string.vs_sec_input))
-            Toggle(stringResource(R.string.vs_nav), stringResource(R.string.vs_nav_sub), s.showNavBar) { s = s.copy(showNavBar = it) }
-            Toggle(stringResource(R.string.vs_guest_nav), stringResource(R.string.vs_guest_nav_sub), s.guestNavBar) { s = s.copy(guestNavBar = it) }
-            Toggle(stringResource(R.string.vs_hide_menu), stringResource(R.string.vs_hide_menu_sub), s.hideMenuButton) { s = s.copy(hideMenuButton = it) }
-            NavigationSettings(s, app.aemu.core.LegacyFirmware.isPreRelease(img.release), app.aemu.core.VirtualInputPolicy.isXperiaPlayModel(img.model)) { s = it }
-            Toggle(stringResource(R.string.vs_awake), stringResource(R.string.vs_awake_sub), s.keepScreenOn) { s = s.copy(keepScreenOn = it) }
-            Toggle(stringResource(R.string.as_led), stringResource(R.string.as_led_sub), s.showLed) { s = s.copy(showLed = it) }
-            Toggle(stringResource(R.string.vs_single), stringResource(R.string.vs_single_sub), s.mtMode == 4) { s = s.copy(mtMode = if (it) 4 else 0) }
-            Spacer(Modifier.height(8.dp))
+            if (category == SettingsCategory.ALL || category == SettingsCategory.OS_BEHAVIOR) {
+                SectionTitle(stringResource(R.string.vs_sec_os_behavior))
+                if (img.api >= 21 || app.aemu.core.LPreviewArt.releaseMatches(img.release, img.api)) Toggle(stringResource(R.string.vs_no_dex2oat), stringResource(R.string.vs_no_dex2oat_sub), s.disableDex2oat) { s = s.copy(disableDex2oat = it) }
+                Toggle(stringResource(R.string.vs_proxy), stringResource(R.string.vs_proxy_sub), s.netProxy) { s = s.copy(netProxy = it) }
+                Toggle(stringResource(R.string.vs_netdebug), stringResource(R.string.vs_netdebug_sub), s.netDebug) { s = s.copy(netDebug = it) }
+                if (img.copy(settings = s).effective().engine == app.aemu.core.Engine.N64)
+                    Toggle(stringResource(R.string.vs_vpn), stringResource(R.string.vs_vpn_sub), s.vpn) { s = s.copy(vpn = it) }
+                Toggle(stringResource(R.string.vs_vibration), stringResource(R.string.vs_vibration_sub), s.vibration) { s = s.copy(vibration = it) }
+                Toggle(stringResource(R.string.vs_host_battery), stringResource(R.string.vs_host_battery_sub), s.hostBattery) { s = s.copy(hostBattery = it) }
+                if (img.api in 9..25 && !img.sensorsOff(s)) Toggle(stringResource(R.string.vs_motion), stringResource(R.string.vs_motion_sub), s.motionSensors) { s = s.copy(motionSensors = it) }
+                if (img.api in 9..25 && !img.sensorsOff(s) && s.motionSensors) GyroLockPicker(s.gyroLock) { s = s.copy(gyroLock = it) }
+                if (img.api in 14..25) {
+                    Toggle(stringResource(R.string.vs_camera), stringResource(R.string.vs_camera_sub), s.camera) { s = s.copy(camera = it) }
+                }
+                if (img.api in 14..25) {
+                    Toggle(stringResource(R.string.vs_microphone), stringResource(R.string.vs_microphone_sub), s.microphone) { s = s.copy(microphone = it) }
+                }
+                if (img.api >= 23) {
+                    Toggle(stringResource(R.string.vs_fingerprint), stringResource(R.string.vs_fingerprint_sub), s.fingerprint) { s = s.copy(fingerprint = it) }
+                }
+                if (img.api in 9..25) {
+                    Toggle(stringResource(R.string.vs_bluetooth), stringResource(R.string.vs_bluetooth_sub), s.bluetooth) { s = s.copy(bluetooth = it) }
+                }
+                if (img.api >= 16) Toggle(stringResource(R.string.vs_skip_setup), stringResource(R.string.vs_skip_setup_sub), s.skipSetupWizard) { s = s.copy(skipSetupWizard = it) }
+                if (img.api in 9..25) Toggle(stringResource(R.string.vs_disable_google), stringResource(R.string.vs_disable_google_sub), s.disableGoogleApps) { s = s.copy(disableGoogleApps = it) }
+                if (img.api in 9..25) Toggle(stringResource(R.string.vs_no_sensors), stringResource(R.string.vs_no_sensors_sub), img.sensorsOff(s)) { s = s.copy(disableSensors = it) }
+                if (wifiOffered) {
+                    Toggle(stringResource(R.string.vs_wifi), stringResource(R.string.vs_wifi_sub), s.wifi) { s = s.copy(wifi = it) }
+                    if (s.wifi) WifiFields(s, img.api) { s = it }
+                }
+                Toggle(stringResource(R.string.vs_folder_share), stringResource(R.string.vs_folder_share_sub), s.folderShare) { on ->
+                    if (on && !FileAccess.granted(ctx)) {
+                        if (FileAccess.viaSettings) FileAccess.openSettings(ctx)
+                        else storagePermLauncher.launch(FileAccess.runtimePermissions())
+                    }
+                    s = s.copy(folderShare = on)
+                }
+                if (img.api >= 34) Toggle(stringResource(R.string.vs_art_boot_image), stringResource(R.string.vs_art_boot_image_sub), s.useArtBootImage) { s = s.copy(useArtBootImage = it) }
+                if (img.api >= 34) Toggle(stringResource(R.string.vs_no_watchdog), stringResource(R.string.vs_no_watchdog_sub), s.disableWatchdog) { s = s.copy(disableWatchdog = it) }
+                if (img.api in 29..33) Toggle(stringResource(R.string.vs_skip_perm_wait), stringResource(R.string.vs_skip_perm_wait_sub), s.skipPermissionWait) { s = s.copy(skipPermissionWait = it) }
+                Spacer(Modifier.height(8.dp))
             }
 
-            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.DEBUG) {
-            SectionTitle(stringResource(R.string.vs_sec_debug))
-            if (s.gpu) Toggle(stringResource(R.string.vs_gl_trace), stringResource(R.string.vs_gl_trace_sub), s.glTrace) { s = s.copy(glTrace = it) }
-            if (img.api >= 26) Toggle(stringResource(R.string.vs_sf_tombstone), stringResource(R.string.vs_sf_tombstone_sub), s.sfTombstone) { s = s.copy(sfTombstone = it) }
-            OutlinedTextField(value = s.qemuArgs, onValueChange = { s = s.copy(qemuArgs = it) },
-                label = { Text(stringResource(R.string.vs_qemu_args)) }, supportingText = { Text(stringResource(R.string.vs_qemu_args_sub)) },
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
-            OutlinedTextField(value = s.straceServices, onValueChange = { s = s.copy(straceServices = it) },
-                label = { Text(stringResource(R.string.vs_strace)) }, placeholder = { Text("mediaserver,zygote") },
-                supportingText = { Text(stringResource(R.string.vs_strace_sub)) }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+            if (category == SettingsCategory.ALL || category == SettingsCategory.HARDWARE) {
+                SectionTitle(stringResource(R.string.vs_sec_hardware))
+                SocPicker(img, s) { s = it }
+                HardwarePicker(s.hardware) { s = s.copy(hardware = it) }
+                OutlinedTextField(value = s.baseband, onValueChange = { v -> s = s.copy(baseband = VmSettings.cleanBaseband(v)) },
+                    label = { Text(stringResource(R.string.vs_baseband)) }, placeholder = { Text(VmSettings.defaultBaseband(img.api)) },
+                    supportingText = { Text(stringResource(R.string.vs_baseband_sub)) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                OutlinedTextField(value = s.kernel, onValueChange = { v -> s = s.copy(kernel = VmSettings.cleanKernel(v)) },
+                    label = { Text(stringResource(R.string.vs_kernel)) }, placeholder = { Text(VmSettings.DEFAULT_KERNEL) },
+                    supportingText = { Text(stringResource(R.string.vs_kernel_sub)) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                Text(stringResource(R.string.vs_kernel_build), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                Text(stringResource(R.string.vs_kernel_build_sub), style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    OutlinedTextField(value = s.kernelBranch, onValueChange = { v -> s = s.copy(kernelBranch = VmSettings.cleanToken(v, VmSettings.TOKEN_MAX)) },
+                        label = { Text(stringResource(R.string.vs_kernel_branch), maxLines = 1) }, placeholder = { Text("master") }, singleLine = true,
+                        modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = s.kernelCommit, onValueChange = { v -> s = s.copy(kernelCommit = VmSettings.cleanToken(v, 40)) },
+                        label = { Text(stringResource(R.string.vs_kernel_commit), maxLines = 1) }, placeholder = { Text("1a2b3c4d") }, singleLine = true,
+                        modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    OutlinedTextField(value = s.kernelUser, onValueChange = { v -> s = s.copy(kernelUser = VmSettings.cleanToken(v, VmSettings.TOKEN_MAX)) },
+                        label = { Text(stringResource(R.string.vs_kernel_user), maxLines = 1) }, placeholder = { Text("aemu") }, singleLine = true,
+                        modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = s.kernelHost, onValueChange = { v -> s = s.copy(kernelHost = VmSettings.cleanToken(v, 64)) },
+                        label = { Text(stringResource(R.string.vs_kernel_host), maxLines = 1) }, placeholder = { Text("aemu") }, singleLine = true,
+                        modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    OutlinedTextField(value = s.kernelBuild, onValueChange = { v -> s = s.copy(kernelBuild = v.filter { it in '0'..'9' }.take(6)) },
+                        label = { Text(stringResource(R.string.vs_kernel_number), maxLines = 1) }, placeholder = { Text("1") }, singleLine = true,
+                        modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = s.kernelFlags, onValueChange = { v -> s = s.copy(kernelFlags = VmSettings.cleanText(v, 40)) },
+                        label = { Text(stringResource(R.string.vs_kernel_flags), maxLines = 1) }, placeholder = { Text("SMP PREEMPT") }, singleLine = true,
+                        modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    OutlinedTextField(value = s.kernelCompiler, onValueChange = { v -> s = s.copy(kernelCompiler = VmSettings.cleanCompiler(v)) },
+                        label = { Text(stringResource(R.string.vs_kernel_compiler), maxLines = 1) }, placeholder = { Text("gcc version 4.6") }, singleLine = true,
+                        modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = s.kernelDate, onValueChange = { v -> s = s.copy(kernelDate = VmSettings.cleanText(v, 40)) },
+                        label = { Text(stringResource(R.string.vs_kernel_date), maxLines = 1) }, placeholder = { Text("Thu Jan 1 00:00:00 UTC 2026") }, singleLine = true,
+                        modifier = Modifier.weight(1f))
+                }
+                Text(stringResource(R.string.vs_kernel_preview) + " " + VmSettings.procVersion(s).trim(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                StoragePicker(s) { s = it }
+                BatterySpoofSettings(s) { s = it }
+                DisplaySpoofSettings(s, img.api) { s = it }
+                Toggle(stringResource(R.string.vs_radio), stringResource(R.string.vs_radio_sub), s.radio) { s = s.copy(radio = it) }
+                if (s.radio) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(value = s.imei, onValueChange = { v -> s = s.copy(imei = v.filter(Char::isDigit).take(15)) },
+                        label = { Text("IMEI") }, placeholder = { Text(VmSettings.DEFAULT_IMEI) }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                    TextButton(onClick = { s = s.copy(imei = VmSettings.randomImei()) }) { Text(stringResource(R.string.vs_random)) }
+                }
+                if (s.radio && CdmaMode.supported(img.api)) CdmaToggle(s, fwLteOnCdma) { s = it }
+                if (s.radio) NetworkTypePicker(s.networkType, img.api, cdmaOn, cdmaOn && fwLteOnCdma, NetworkType.modernHalAvailable(ctx, img)) { s = s.copy(networkType = it) }
+                if (s.radio) SimSection(img, s) { s = it }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    OutlinedTextField(value = s.serial, onValueChange = { v -> s = s.copy(serial = VmSettings.cleanSerial(v)) },
+                        label = { Text(stringResource(R.string.vs_serial)) }, placeholder = { Text(VmSettings.DEFAULT_SERIAL) },
+                        supportingText = { Text(stringResource(R.string.vs_serial_sub)) }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), modifier = Modifier.weight(1f))
+                    TextButton(onClick = { s = s.copy(serial = VmSettings.randomSerial()) }) { Text(stringResource(R.string.vs_random)) }
+                }
+                OutlinedTextField(value = s.bootProps, onValueChange = { v -> s = s.copy(bootProps = v.take(4096)) },
+                    label = { Text(stringResource(R.string.vs_boot_props)) }, placeholder = { Text("ro.boot.hwc=GL") },
+                    supportingText = { Text(stringResource(R.string.vs_boot_props_sub)) }, minLines = 2, maxLines = 8,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+                Spacer(Modifier.height(8.dp))
+            }
 
-            Spacer(Modifier.height(16.dp))
+            if (category == SettingsCategory.ALL || category == SettingsCategory.OS_IMAGE) {
+                SectionTitle(stringResource(R.string.vs_sec_os_image))
+                OtaSection(img, resetting) { resetting = it }
+                PartitionImportSection(img, resetting) { resetting = it }
+                VmExportSection(img, s, resetting) { resetting = it }
+                VmFilesSection(img, resetting)
+                VmImportSection(img, resetting, { resetting = it }) { s = it }
+                VmHostFileImportSection(img, resetting)
+                CscImportSection(img, resetting) { resetting = it }
+                MagiskSection(img, s.magisk, resetting, { resetting = it }) { s = s.copy(magisk = it) }
+                SettingAction(
+                    title = stringResource(R.string.vm_reset_data),
+                    description = stringResource(R.string.vm_reset_sub),
+                    button = stringResource(R.string.setting_btn_reset),
+                    enabled = !resetting,
+                    message = resetMessage,
+                    destructive = true,
+                ) { resetConfirm = true }
+                Spacer(Modifier.height(8.dp))
+            }
+
+            if (category == SettingsCategory.ALL || category == SettingsCategory.INPUT) {
+                SectionTitle(stringResource(R.string.vs_sec_input))
+                Toggle(stringResource(R.string.vs_nav), stringResource(R.string.vs_nav_sub), s.showNavBar) { s = s.copy(showNavBar = it) }
+                Toggle(stringResource(R.string.vs_guest_nav), stringResource(R.string.vs_guest_nav_sub), s.guestNavBar) { s = s.copy(guestNavBar = it) }
+                Toggle(stringResource(R.string.vs_hide_menu), stringResource(R.string.vs_hide_menu_sub), s.hideMenuButton) { s = s.copy(hideMenuButton = it) }
+                NavigationSettings(s, app.aemu.core.LegacyFirmware.isPreRelease(img.release), app.aemu.core.VirtualInputPolicy.isXperiaPlayModel(img.model)) { s = it }
+                Toggle(stringResource(R.string.vs_awake), stringResource(R.string.vs_awake_sub), s.keepScreenOn) { s = s.copy(keepScreenOn = it) }
+                Toggle(stringResource(R.string.as_led), stringResource(R.string.as_led_sub), s.showLed) { s = s.copy(showLed = it) }
+                Toggle(stringResource(R.string.vs_single), stringResource(R.string.vs_single_sub), s.mtMode == 4) { s = s.copy(mtMode = if (it) 4 else 0) }
+                Spacer(Modifier.height(8.dp))
+            }
+
+            if (category == SettingsCategory.ALL || category == SettingsCategory.DEBUG) {
+                SectionTitle(stringResource(R.string.vs_sec_debug))
+                if (s.gpu) Toggle(stringResource(R.string.vs_gl_trace), stringResource(R.string.vs_gl_trace_sub), s.glTrace) { s = s.copy(glTrace = it) }
+                if (img.api >= 26) Toggle(stringResource(R.string.vs_sf_tombstone), stringResource(R.string.vs_sf_tombstone_sub), s.sfTombstone) { s = s.copy(sfTombstone = it) }
+                OutlinedTextField(value = s.qemuArgs, onValueChange = { s = s.copy(qemuArgs = it) },
+                    label = { Text(stringResource(R.string.vs_qemu_args)) }, supportingText = { Text(stringResource(R.string.vs_qemu_args_sub)) },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                OutlinedTextField(value = s.straceServices, onValueChange = { s = s.copy(straceServices = it) },
+                    label = { Text(stringResource(R.string.vs_strace)) }, placeholder = { Text("mediaserver,zygote") },
+                    supportingText = { Text(stringResource(R.string.vs_strace_sub)) }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
-}
+
+    if (isExpanded) {
+        Dialog(
+            onDismissRequest = { if (!resetting) onDismiss() },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth(widthFraction)
+                    .fillMaxHeight(heightFraction)
+            ) {
+                Column(Modifier.fillMaxHeight()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall)
+                            Text(img.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            FilterChip(
+                                selected = gridColumns == 0,
+                                onClick = { gridColumns = 0 },
+                                label = { Text(stringResource(R.string.vs_col_auto), style = MaterialTheme.typography.labelSmall) }
+                            )
+                            listOf(1, 2, 3).forEach { cols ->
+                                FilterChip(
+                                    selected = gridColumns == cols,
+                                    onClick = { gridColumns = cols },
+                                    label = { Text(stringResource(R.string.vs_col_n, cols), style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(onClick = { isExpanded = false }) {
+                            Icon(Icons.Rounded.CloseFullscreen, contentDescription = stringResource(R.string.vs_contract))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(enabled = !resetting && wifiOk, onClick = { onSave(s, name) }) { Text(stringResource(R.string.save)) }
+                    }
+                    SecondaryScrollableTabRow(
+                        selectedTabIndex = SettingsCategory.entries.indexOf(selectedCategory),
+                        edgePadding = 16.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        SettingsCategory.entries.forEach { category ->
+                            Tab(
+                                selected = selectedCategory == category,
+                                onClick = { selectedCategory = category },
+                                text = { Text(stringResource(category.titleRes), maxLines = 1) }
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val columns = if (gridColumns > 0) GridCells.Fixed(gridColumns) else GridCells.Adaptive(minSize = 340.dp)
+                    LazyVerticalGrid(
+                        columns = columns,
+                        modifier = Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val activeCategories = if (selectedCategory == SettingsCategory.ALL) {
+                            SettingsCategory.entries.filter { it != SettingsCategory.ALL }
+                        } else {
+                            listOf(selectedCategory)
+                        }
+                        items(activeCategories.size, key = { activeCategories[it].name }) { index ->
+                            val category = activeCategories[index]
+                            CategoryCard(stringResource(category.titleRes)) {
+                                RenderCategoryContent(category)
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    widthFraction = (widthFraction + dragAmount.x / 1000f).coerceIn(0.45f, 0.98f)
+                                    heightFraction = (heightFraction + dragAmount.y / 1000f).coerceIn(0.45f, 0.98f)
+                                }
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.DragHandle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                stringResource(R.string.vs_resize) + " (${(widthFraction * 100).roundToInt()}% × ${(heightFraction * 100).roundToInt()}%)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            listOf(0.65f, 0.80f, 0.92f, 0.98f).forEach { scale ->
+                                FilterChip(
+                                    selected = kotlin.math.abs(widthFraction - scale) < 0.03f,
+                                    onClick = { widthFraction = scale; heightFraction = scale },
+                                    label = { Text("${(scale * 100).toInt()}%", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        ModalBottomSheet(onDismissRequest = { if (!resetting) onDismiss() }, sheetState = state) {
+            Column(Modifier.navigationBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall)
+                        Text(img.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { isExpanded = true }) {
+                        Icon(Icons.Rounded.OpenInFull, contentDescription = stringResource(R.string.vs_expand))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(enabled = !resetting && wifiOk, onClick = { onSave(s, name) }) { Text(stringResource(R.string.save)) }
+                }
+                SecondaryScrollableTabRow(
+                    selectedTabIndex = SettingsCategory.entries.indexOf(selectedCategory),
+                    edgePadding = 16.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    SettingsCategory.entries.forEach { category ->
+                        Tab(
+                            selected = selectedCategory == category,
+                            onClick = { selectedCategory = category },
+                            text = { Text(stringResource(category.titleRes), maxLines = 1) }
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(scrollState).padding(horizontal = 20.dp)) {
+                    RenderCategoryContent(selectedCategory)
+                }
+            }
+        }
+    }
     if (resetConfirm) AlertDialog(
         onDismissRequest = { resetConfirm = false },
         title = { Text(stringResource(R.string.vm_reset_data)) },
@@ -546,8 +688,9 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                     }
                 }
                 resetting = false
-                resetMessage = if (result.isSuccess) ctx.getString(R.string.vm_reset_done)
-                    else ctx.getString(R.string.vm_reset_failed)
+                val appCtx = ctx.applicationContext
+                resetMessage = if (result.isSuccess) appCtx.getString(R.string.vm_reset_done)
+                    else appCtx.getString(R.string.vm_reset_failed)
             }
         }) { Text(stringResource(R.string.vm_reset_data)) } },
     )
@@ -1239,12 +1382,13 @@ private fun OtaSection(img: GuestImage, busy: Boolean, setBusy: (Boolean) -> Uni
         picking = false
         if (uri == null) return@rememberSingleFilePicker
         setBusy(true)
-        message = ctx.getString(R.string.vs_ota_checking)
+        val appCtx = ctx.applicationContext
+        message = appCtx.getString(R.string.vs_ota_checking)
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { app.aemu.core.DeltaOta.prepare(ctx, img.id, uri) } }
             setBusy(false)
             result.onSuccess { prepared?.close(); prepared = it; baseUri = null; message = null }
-                .onFailure { message = ctx.getString(R.string.vs_ota_failed, it.userMessage(ctx)) }
+                .onFailure { message = appCtx.getString(R.string.vs_ota_failed, it.userMessage(appCtx)) }
         }
     }
     ListItem(
@@ -1278,20 +1422,21 @@ private fun OtaSection(img: GuestImage, busy: Boolean, setBusy: (Boolean) -> Uni
                 p.base = baseUri
                 prepared = null
                 setBusy(true)
-                message = ctx.getString(R.string.vs_ota_working, "")
+                val appCtx = ctx.applicationContext
+                message = appCtx.getString(R.string.vs_ota_working, "")
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         runCatching {
                             p.use { app.aemu.core.DeltaOta.install(ctx, img.id, it) { stage ->
-                                message = ctx.getString(R.string.vs_ota_working, stage.text(ctx))
+                                message = appCtx.getString(R.string.vs_ota_working, stage.text(appCtx))
                             } }
                         }
                     }
                     setBusy(false)
                     message = result.fold(
-                        { ctx.getString(R.string.vs_ota_done, it.toBuild, it.patched, it.added, it.removed) +
-                            it.notes.joinToString("") { n -> "\n" + n.text(ctx) } },
-                        { ctx.getString(R.string.vs_ota_failed, it.userMessage(ctx)) },
+                        { appCtx.getString(R.string.vs_ota_done, it.toBuild, it.patched, it.added, it.removed) +
+                            it.notes.joinToString("") { n -> "\n" + n.text(appCtx) } },
+                        { appCtx.getString(R.string.vs_ota_failed, it.userMessage(appCtx)) },
                     )
                 }
             }) { Text(stringResource(R.string.vs_ota_confirm_ok)) } },
