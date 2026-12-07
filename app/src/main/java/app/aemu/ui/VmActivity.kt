@@ -209,6 +209,8 @@ import app.aemu.core.DisplayGeometry
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.ZoomInMap
 
 /** Каждый процесс :vm / :vmN держит ровно одну машину (у каждой машины свой процесс, см. VmSlots). */
 object VmHost {
@@ -314,6 +316,8 @@ open class VmActivity : ComponentActivity() {
     private var updateGuestLayout: (() -> Unit)? = null
     /** Guest screen placed by the person (corner dragging), as fractions of the free area; null = automatic fit */
     private var userFrac by mutableStateOf<app.aemu.core.DisplayGeometry.Frac?>(null)
+    private var scale1x by mutableStateOf(false)
+    private var lastStoredScale1x = false
     private var resizeMode by mutableStateOf(false)
     private var resizeOverlay: ScreenResizeOverlay? = null
     /** Camera, microphone and Bluetooth are requested together so the VM boots once, after the person has answered. */
@@ -417,6 +421,8 @@ open class VmActivity : ComponentActivity() {
         registerTabCloseReceiver()
         val s = vm.settings
         userFrac = loadScreenFrac(vm.img.id)
+        scale1x = s.scale1x
+        lastStoredScale1x = s.scale1x
         loadNavFloat(vm.img.id)
         showLed = s.showLed
         if (s.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -519,9 +525,18 @@ open class VmActivity : ComponentActivity() {
             visibility = if (resizeMode) View.VISIBLE else View.GONE
             onResize = { r, finished ->
                 val area = this.area
+                if (scale1x) scale1x = false
                 userFrac = app.aemu.core.DisplayGeometry.fractions(area, r)
                 updateGuestLayout?.invoke()
-                if (finished) saveScreenFrac(vm.img.id)
+                if (finished) {
+                    saveScreenFrac(vm.img.id)
+                    if (lastStoredScale1x) {
+                        lastStoredScale1x = false
+                        val ctx = applicationContext
+                        val id = vm.img.id
+                        thread { ImageStore.update(ctx, id) { it.copy(settings = it.settings.copy(scale1x = false)) } }
+                    }
+                }
             }
         }
         root.addView(resizeOverlay, FrameLayout.LayoutParams(-1, -1))
@@ -614,11 +629,16 @@ open class VmActivity : ComponentActivity() {
             val minW = maxOf((96 * resources.displayMetrics.density).toInt(), area.width / 5)
             val minH = maxOf((96 * resources.displayMetrics.density).toInt(), area.height / 5)
             val frac = userFrac
-            val fit = if (frac != null) DisplayGeometry.place(area, frac, minW, minH)
-                else DisplayGeometry.fit(rw, rh, gw, gh, controlsHeightPx, controlsTurns, s.hostResolution)
+            val fit = when {
+                scale1x -> DisplayGeometry.fit(rw, rh, gw, gh, controlsHeightPx, controlsTurns, s.hostResolution, scale1x = true)
+                frac != null -> DisplayGeometry.place(area, frac, minW, minH)
+                else -> DisplayGeometry.fit(rw, rh, gw, gh, controlsHeightPx, controlsTurns, s.hostResolution)
+            }
+            val overlayMinW = minOf(minW, fit.width)
+            val overlayMinH = minOf(minH, fit.height)
             resizeOverlay?.let { o ->
-                if (o.area != area || o.screen != fit || o.minWidth != minW || o.minHeight != minH) {
-                    o.area = area; o.screen = fit; o.minWidth = minW; o.minHeight = minH; o.invalidate()
+                if (o.area != area || o.screen != fit || o.minWidth != overlayMinW || o.minHeight != overlayMinH) {
+                    o.area = area; o.screen = fit; o.minWidth = overlayMinW; o.minHeight = overlayMinH; o.invalidate()
                 }
             }
             val w = fit.width
@@ -706,6 +726,18 @@ open class VmActivity : ComponentActivity() {
         applyTabBar()
         applyVmTheme()
         applyCutoutBarrier()
+        if (::vm.isInitialized) {
+            val storedScale1x = runCatching { ImageStore.get(this, vm.img.id)?.settings?.scale1x }.getOrNull()
+            if (storedScale1x != null && storedScale1x != lastStoredScale1x) {
+                lastStoredScale1x = storedScale1x
+                scale1x = storedScale1x
+                if (storedScale1x) {
+                    if (resizeMode) applyResizeMode(false)
+                    if (userFrac != null) { userFrac = null; saveScreenFrac(vm.img.id) }
+                }
+                updateGuestLayout?.invoke()
+            }
+        }
         if (::vm.isInitialized && guestOnTexture) texSurface?.let { if (it.isValid && vm.surface == null) vm.surface = it }
         orientationListener?.enable()
         if (::vm.isInitialized) { vm.cameraVisible(true); vm.micVisible(true); vm.motionVisible(true); if (vm.engine == Engine.N64) vm.sensors.resume(true) }
@@ -1076,6 +1108,20 @@ open class VmActivity : ComponentActivity() {
         resizeMode = on
         resizeOverlay?.visibility = if (on) View.VISIBLE else View.GONE
         if (on) { updateGuestLayout?.invoke(); toast(getString(R.string.vi_resize_hint)) }
+    }
+
+    private fun applyScale1x(on: Boolean) {
+        if (!::vm.isInitialized) return
+        scale1x = on
+        lastStoredScale1x = on
+        if (on) {
+            if (resizeMode) applyResizeMode(false)
+            if (userFrac != null) { userFrac = null; saveScreenFrac(vm.img.id) }
+        }
+        val ctx = applicationContext
+        val id = vm.img.id
+        thread { ImageStore.update(ctx, id) { it.copy(settings = it.settings.copy(scale1x = on)) } }
+        updateGuestLayout?.invoke()
     }
 
     /** The key of the saved screen rectangle: one per window orientation (portrait keeps the plain id, so saved ones stay valid). */
@@ -2191,7 +2237,10 @@ open class VmActivity : ComponentActivity() {
                     DropdownMenuItem(text = { Text(stringResource(if (resizeMode) R.string.m_resize_done else R.string.m_resize_screen)) },
                         leadingIcon = { Icon(Icons.Rounded.AspectRatio, null) },
                         enabled = skinLayout == null, onClick = { menu = false; applyResizeMode(!resizeMode) })
-                    if (userFrac != null) DropdownMenuItem(text = { Text(stringResource(R.string.m_resize_reset)) },
+                    DropdownMenuItem(text = { Text(stringResource(if (scale1x) R.string.m_scale_1x_off else R.string.m_scale_1x_on)) },
+                        leadingIcon = { Icon(if (scale1x) Icons.Rounded.FitScreen else Icons.Rounded.ZoomInMap, null) },
+                        enabled = skinLayout == null, onClick = { menu = false; applyScale1x(!scale1x) })
+                    if (userFrac != null && !scale1x) DropdownMenuItem(text = { Text(stringResource(R.string.m_resize_reset)) },
                         leadingIcon = { Icon(Icons.Rounded.RestartAlt, null) },
                         onClick = { menu = false; userFrac = null; saveScreenFrac(vm.img.id); updateGuestLayout?.invoke() })
                     // long-press Menu makes 2.x–4.x call InputMethodManager.toggleSoftInput: the firmware's own keyboard

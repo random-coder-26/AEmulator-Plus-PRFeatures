@@ -100,6 +100,8 @@ data class VmSettings(
     val skinId: String? = null,
     /** The guest screen size follows the wearing skin's own resolution (its skinWidth x skinHeight), the way [hostResolution] follows the phone. */
     val skinResolution: Boolean = false,
+    /** Size the VM display at exact 1:1 physical pixels (from width x height) when it fits in the window, shrinking proportionally if smaller space is available. */
+    val scale1x: Boolean = false,
     val skipSetupWizard: Boolean = false,
     val disableGoogleApps: Boolean = false,
     val mtMode: Int = 0,
@@ -263,7 +265,7 @@ data class VmSettings(
         .put("bluetooth", bluetooth)
         .put("sfTombstone", sfTombstone)
         .put("magisk", magisk)
-        .put("motionSensors", motionSensors).put("disableSensors", disableSensors).put("guestNavBar", guestNavBar).put("gyroLock", gyroLock).put("hostResolution", hostResolution).put("skinResolution", skinResolution)
+        .put("motionSensors", motionSensors).put("disableSensors", disableSensors).put("guestNavBar", guestNavBar).put("gyroLock", gyroLock).put("hostResolution", hostResolution).put("skinResolution", skinResolution).put("scale1x", scale1x)
         .apply { if (skinId != null) put("skinId", skinId) }
         .put("skipSetupWizard", skipSetupWizard)
         .put("disableGoogleApps", disableGoogleApps)
@@ -462,6 +464,7 @@ data class VmSettings(
                 hostResolution = o.optBoolean("hostResolution", false),
                 skinId = o.optString("skinId", "").trim().takeIf { it.isNotEmpty() && it.length <= 80 },
                 skinResolution = o.optBoolean("skinResolution", false),
+                scale1x = o.optBoolean("scale1x", false),
                 skipSetupWizard = o.optBoolean("skipSetupWizard", d.skipSetupWizard),
                 disableGoogleApps = o.optBoolean("disableGoogleApps", false),
                 mtMode = o.optInt("mtMode", d.mtMode),
