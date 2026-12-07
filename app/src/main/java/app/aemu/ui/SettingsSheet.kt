@@ -278,6 +278,7 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                         modifier = Modifier.padding(top = 6.dp))
                     RefreshRatePicker(s) { s = it }
                 }
+                Toggle(stringResource(R.string.vs_scale_1x), stringResource(R.string.vs_scale_1x_sub), s.scale1x) { s = s.copy(scale1x = it) }
                 Spacer(Modifier.height(16.dp))
             }
 
