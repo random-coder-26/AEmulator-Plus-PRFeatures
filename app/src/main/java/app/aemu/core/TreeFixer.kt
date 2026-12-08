@@ -1628,12 +1628,7 @@ class TreeFixer(
         // handle layout goes in front of the firmware's default one (kept next to it as libgralloc_rom.so).
         // Qualcomm's SurfaceFlinger reads its gralloc's flags out of every layer's handle: the same way, the kernel's
         // gralloc with Qualcomm's handle layout goes in front where the firmware's SurfaceFlinger is that one.
-        val qcomSf = kernel.qcomHandles && runCatching {
-            // (a 32-bit-only firmware, e.g. a Moto E on 8.0, has only system/lib)
-            listOf("system/lib64/libsurfaceflinger.so", "system/lib/libsurfaceflinger.so").any { sf ->
-                File(root, sf).let { it.isFile && String(it.readBytes(), Charsets.ISO_8859_1).contains("ExSurfaceFlinger") }
-            }
-        }.getOrDefault(false)
+        val qcomSf = kernel.qcomHandles && isQcomSurfaceFlinger(root)
         for ((on, name) in listOf(kernel.exynosHandles to "exynos", kernel.qcomHandles to "qcom")) if (on) for (lib in listOf("lib64", "lib")) runCatching {
             // (a Treble release keeps its gralloc on the vendor side)
             val side = if (kernel.treble) "vendor" else "system"
@@ -10174,6 +10169,31 @@ val db = settingsDb()
         /** True for a gralloc module that allocates from Broadcom's /dev/gememalloc (that device does not exist under the emulator). */
         fun usesGememalloc(elf: ByteArray?): Boolean =
             elf != null && String(elf, Charsets.ISO_8859_1).contains("/dev/gememalloc")
+
+        /**
+         * Added for AEmulator Plus (2026-12-08): True when a SurfaceFlinger library is Qualcomm's display-caf build
+         * (either CAF's ExSurfaceFlinger subclass or a vendor build linking libqdutils.so, such as Samsung SM-G930U /
+         * msm8996 6.0). Such builds interpret byte +0x18 of every layer's buffer handle as Qualcomm's private_handle_t::flags
+         * (PRIV_FLAGS_EXTERNAL_ONLY / PRIV_FLAGS_SECURE_DISPLAY), which collides with the default gralloc's buffer size and
+         * drops every visible layer to an empty visibleRegion (black screen after bootanim).
+         */
+        fun isQcomSurfaceFlinger(elf: ByteArray?): Boolean {
+            if (elf == null) return false
+            val text = String(elf, Charsets.ISO_8859_1)
+            return text.contains("ExSurfaceFlinger") || text.contains("libqdutils.so")
+        }
+
+        /**
+         * Checks the active SurfaceFlinger library of [root]: system/lib64/libsurfaceflinger.so on 64-bit trees, falling
+         * back to system/lib/libsurfaceflinger.so only on 32-bit-only trees (e.g. Moto E on 8.0) so an unused 32-bit
+         * firmware copy does not trigger Qualcomm gralloc wrapping when the 64-bit engine AOSP SurfaceFlinger is in use.
+         */
+        fun isQcomSurfaceFlinger(root: File): Boolean = runCatching {
+            val sf = File(root, "system/lib64/libsurfaceflinger.so").takeIf { it.isFile }
+                ?: File(root, "system/lib/libsurfaceflinger.so").takeIf { it.isFile }
+                ?: return false
+            isQcomSurfaceFlinger(sf.readBytes())
+        }.getOrDefault(false)
 
         /** GPIO numbers 0..511 get a sysfs node (MT8516 pins sit at 387 + EINTn, i.e. EINT13 = 400, EINT24 = 411). */
         private const val GPIO_STAND_IN_PINS = 512
