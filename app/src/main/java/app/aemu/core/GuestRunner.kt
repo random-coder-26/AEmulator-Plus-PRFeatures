@@ -205,7 +205,7 @@ class GuestRunner(
         // only. LD_PRELOAD of a 32-bit library into a 64-bit program is a fatal linker error, and QEMU_SET_ENV is only
         // read by qemu-arm anyway. (run64.c do_exec drops it again when a 32-bit program starts a 64-bit one.)
         // (libaemuxattr.so is an ARM library: never for a firmware of another architecture, whose translator forwards the calls itself)
-        val xattrTarget = !arch.foreign && (isPure32Tree(paths.root) || (has32BitSide(paths.root) && isGuestElf32(paths.root, program)))
+        val xattrTarget = !arch.foreign && engine != Engine.N64 && (isPure32Tree(paths.root) || (has32BitSide(paths.root) && isGuestElf32(paths.root, program)))
         if (xattrTarget && File(paths.root, xattrPath.removePrefix("/")).isFile &&
             program?.substringAfterLast('/') != "installd") {
             val key = "DHD_ENV_LD_PRELOAD"

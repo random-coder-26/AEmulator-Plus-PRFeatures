@@ -392,6 +392,7 @@ class TreeFixer(
         appProcessLink()
         scriptShebangs()
         samsungEfs()
+        samsungTlcGuard()
         selinuxOff()
         surfaceGuard()
         surfaceFlingerGuard()
@@ -1374,7 +1375,7 @@ class TreeFixer(
         // Modified for AEmulator Plus (2026-11-01): also for a tree with a 64-bit side and a 32-bit one (One UI 9: the
         // zygote_secondary / webview_zygote of the 32-bit side died on getfilecon, libqemu_arm.so has no xattr support).
         // GuestRunner preloads it into 32-bit ELF programs only.
-        if (!foreign && (pure32 || has32BitSide(root))) {
+        if (!foreign && engine != Engine.N64 && (pure32 || has32BitSide(root))) {
             val asset = "engines/common/libaemuxattr.so"
             // /system/lib for programs under /system, /vendor/lib for programs under /vendor: the vendor linker namespace
             // (permitted_paths=/odm:/vendor) refuses a library from /system/lib
@@ -1730,7 +1731,7 @@ class TreeFixer(
                     seen += "$dir/${f.name}"
                     // (8.0: the system's keystore.default.so is the one module there is, and the 8.1 impl does not make its
                     // software keymaster as long as it finds a module; it fails on this one without a word)
-                    if (!f.name.startsWith("keystore.") || (f.name.endsWith(".default.so") && kernel.tag != "26") || isLink(f)) return@forEach
+                    if (!f.name.startsWith("keystore.") || (f.name.endsWith(".default.so") && kernel.tag != "26") || isLink(f) || f.name.contains(".mdfpp.")) return@forEach
                     val dst = File(root, "system/.aemu-parked/${f.relativeTo(root).path.replace('/', '#')}")
                     dst.parentFile?.mkdirs()
                     if (dst.exists()) dst.delete()
@@ -1740,7 +1741,7 @@ class TreeFixer(
             for (dir in listOf("vendor/lib64/hw", "vendor/lib/hw", "odm/lib64/hw", "odm/lib/hw")) {
                 File(root, dir).listFiles()?.forEach { f ->
                     if (!f.isFile || !f.name.startsWith("gatekeeper.") || !f.name.endsWith(".so") ||
-                        f.name == "gatekeeper.default.so" || "@" in f.name || isLink(f)) return@forEach
+                        f.name == "gatekeeper.default.so" || "@" in f.name || isLink(f) || f.name.contains(".mdfpp.")) return@forEach
                     val dst = File(root, "system/.aemu-parked/${f.relativeTo(root).path.replace('/', '#')}")
                     dst.parentFile?.mkdirs()
                     if (dst.exists()) dst.delete()
@@ -6574,6 +6575,38 @@ class TreeFixer(
             if (ElfPatch.unlockAndPostNeverFails(lib) > 0) log("libgui: a failed frame post no longer kills the caller")
         }
     }.onFailure { log("libgui: patch failed: ${it.message}") }
+
+    /**
+     * Samsung firmware: system_server and vendor services call JNI/native methods in Samsung's TLC, TIMA, MDFPP, CCM,
+     * and TrustZone libraries (libtlc_tz_keystore, libtlc_tz_ccm, libtlc_comm, libtlc_direct_comm, etc.), which attempt to
+     * open /dev/qseecom or communicate with TrustZone hardware. When /dev/qseecom is absent, QSEECom_start_app fails
+     * and libtlc_direct_comm throws an uncaught C++ std::runtime_error, terminating system_server with SIGABRT (exit 134).
+     * Neutralize exported functions in those libraries to return 0 immediately without calling into /dev/qseecom.
+     */
+    private fun samsungTlcGuard() = runCatching {
+        if (!isSamsungFirmware()) return@runCatching
+        var count = 0
+        val tlcLibs = listOf(
+            "libtlc_tz_keystore.so", "libtlc_tz_ccm.so", "libtlc_tima_atn.so",
+            "libtlc_tima_pkm.so", "libtlc_tima_tui.so", "libtlc_comm.so",
+            "libtlc_direct_comm.so", "libkeymaster_mdfpp.so", "hw/keystore.mdfpp.so",
+            "hw/gatekeeper.mdfpp.so"
+        )
+        for (dir in listOf("system/lib64", "system/lib", "vendor/lib64", "vendor/lib")) {
+            for (libName in tlcLibs) {
+                val f = File(root, "$dir/$libName")
+                if (!f.isFile) continue
+                val keep = File(root, "system/.aemu-parked/${dir.replace('/', '#')}#${f.name}")
+                backupOnce(f, keep)
+                val n = ElfPatch.returnZeroMatching(f, includeSymtab = true) { true }
+                if (n > 0) {
+                    count += n
+                    log("samsung: patched $dir/$libName ($n func.)")
+                }
+            }
+        }
+        if (count > 0) log("samsung: $count functions neutralized across TLC/TIMA/MDFPP libraries")
+    }.onFailure { log("samsung: TLC guard failed: ${it.message}") }
 
     /**
      * Google Glass (XE): GlassSystemServer creates the DMP gesture detector inside system_server's ServerThread.
