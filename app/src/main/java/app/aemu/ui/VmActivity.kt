@@ -197,6 +197,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.aemu.core.AvbState
 import app.aemu.core.BluetoothPermissions
 import app.aemu.core.Engine
 import app.aemu.core.GuestLog
@@ -204,6 +205,7 @@ import app.aemu.core.GuestVm
 import app.aemu.core.NetworkType
 import app.aemu.core.ImageStore
 import app.aemu.core.InputService
+import app.aemu.core.RecoveryFailStaging
 import app.aemu.core.SplitLayout
 import app.aemu.core.TabRegistry
 import app.aemu.core.VmSlots
@@ -212,9 +214,11 @@ import kotlinx.coroutines.delay
 import kotlin.concurrent.thread
 import app.aemu.core.DisplayGeometry
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.ZoomInMap
 
 /** Каждый процесс :vm / :vmN держит ровно одну машину (у каждой машины свой процесс, см. VmSlots). */
@@ -344,6 +348,26 @@ open class VmActivity : ComponentActivity() {
                 if (!granted) toast(getString(R.string.bluetooth_permission_denied))
             }
             bootIfStopped()
+        }
+    }
+
+    private var modemCrashed by mutableStateOf(false)
+    private var modemListener: ((Boolean) -> Unit)? = null
+
+    private fun applyAvbAndReboot(newState: AvbState) {
+        if (!endingVm.compareAndSet(false, true)) return
+        heldNavKeys.releaseAll()
+        val id = vm.img.id
+        val ctx = applicationContext
+        thread(name = "vm-avb-reboot") {
+            runCatching { vm.stop() }
+            VmHost.vm = null
+            runCatching {
+                ImageStore.update(ctx, id) { img ->
+                    img.copy(settings = img.settings.copy(avbState = newState.id))
+                }
+            }
+            runOnUiThread { restartProcess(id, false) }
         }
     }
 
@@ -681,6 +705,9 @@ open class VmActivity : ComponentActivity() {
         vm.lights.onChange(ledListener!!)
         logListener = { line: String -> runOnUiThread { logLines.add(line); if (logLines.size > 400) logLines.removeRange(0, logLines.size - 400) } }
         vm.onLog(logListener!!)
+        modemCrashed = vm.modemCrashed
+        modemListener = { crashed: Boolean -> runOnUiThread { modemCrashed = crashed } }
+        vm.onModemCrash(modemListener!!)
         guest.start()
         resetMenuOffset() // every start of the emulator puts the menu button back in its corner
 
@@ -870,18 +897,16 @@ open class VmActivity : ComponentActivity() {
         return true
     }
 
-    private fun recoveryKeys() = ::vm.isInitialized && vm.recoveryMode
-
     private fun map(k: Int): Int? = if (::vm.isInitialized && LegacyFirmware.isPreRelease(vm.img.release)) LegacyKeys.fromAndroid(k) else when (k) {
         KeyEvent.KEYCODE_VOLUME_UP -> InputService.KEY_VOLUMEUP
         KeyEvent.KEYCODE_VOLUME_DOWN -> InputService.KEY_VOLUMEDOWN
         KeyEvent.KEYCODE_MENU -> InputService.KEY_MENU
         KeyEvent.KEYCODE_SEARCH -> InputService.KEY_SEARCH
         // a keyboard or D-pad on the host drives the recovery's menu (CWM and stock take arrows/Enter as well as volume/power)
-        KeyEvent.KEYCODE_DPAD_UP -> if (recoveryKeys()) InputService.KEY_UP else null
-        KeyEvent.KEYCODE_DPAD_DOWN -> if (recoveryKeys()) InputService.KEY_DOWN else null
+        KeyEvent.KEYCODE_DPAD_UP -> if (::vm.isInitialized && vm.recoveryMode) InputService.KEY_UP else null
+        KeyEvent.KEYCODE_DPAD_DOWN -> if (::vm.isInitialized && vm.recoveryMode) InputService.KEY_DOWN else null
         KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER ->
-            if (recoveryKeys()) InputService.KEY_ENTER else null
+            if (::vm.isInitialized && vm.recoveryMode) InputService.KEY_ENTER else null
         else -> null
     }
 
@@ -895,6 +920,7 @@ open class VmActivity : ComponentActivity() {
             adbdListener?.let { vm.removeOnAdbd(it) }
             logListener?.let { vm.removeOnLog(it) }
             ledListener?.let { vm.lights.removeOnChange(it) }
+            modemListener?.let { vm.removeOnModemCrash(it) }
         }
         tabCloseReceiver?.let { runCatching { unregisterReceiver(it) } }
         tabCloseReceiver = null
@@ -1024,7 +1050,7 @@ open class VmActivity : ComponentActivity() {
         }
     }
 
-    private enum class Dlg { NONE, NFC, GPS, SMS, CALL, WEA, BATTERY, FINGERPRINT, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG, INSTALL_APP, BLUETOOTH, CAMERA }
+    private enum class Dlg { NONE, NFC, GPS, SMS, CALL, WEA, BATTERY, FINGERPRINT, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG, INSTALL_APP, BLUETOOTH, CAMERA, FAIL_SIM }
 
     // position of the floating menu button; only lasts until the emulator is started again (see resetMenuOffset)
     private var menuOffset by mutableStateOf(Offset.Zero)
@@ -2288,6 +2314,16 @@ open class VmActivity : ComponentActivity() {
                         enabled = running && vm.img.api >= 17, onClick = { menu = false; dialog = Dlg.DEVICE })
                     DropdownMenuItem(text = { Text(stringResource(R.string.thermal_menu)) }, leadingIcon = { Icon(Icons.Rounded.Thermostat, null) },
                         onClick = { menu = false; dialog = Dlg.THERMAL })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.m_fail_sim)) }, leadingIcon = { Icon(Icons.Rounded.BugReport, null) },
+                        onClick = { menu = false; dialog = Dlg.FAIL_SIM })
+                    if (modemCrashed) DropdownMenuItem(text = { Text(stringResource(R.string.m_modem_recover)) }, leadingIcon = { Icon(Icons.Rounded.SignalCellularAlt, null) },
+                        onClick = {
+                            menu = false
+                            thread(name = "vm-modem-recover") {
+                                vm.recoverModem()
+                                toast(getString(R.string.fail_modem_recovered_toast))
+                            }
+                        })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_netdebug)) }, leadingIcon = { Icon(Icons.Rounded.Lan, null) },
                         enabled = vm.settings.netDebug, onClick = { menu = false; dialog = Dlg.NETDEBUG })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_adb)) }, leadingIcon = { Icon(Icons.Rounded.Lan, null) },
@@ -2357,6 +2393,61 @@ open class VmActivity : ComponentActivity() {
                     dialog = Dlg.NONE
                     installHostApp(hostApp)
                 }
+                Dlg.FAIL_SIM -> {
+                    val support = remember(vm.img.id, vm.recoveryMode, vm.settings.radio) { vm.failSupport() }
+                    FailScenarioDialog(
+                        support = support,
+                        modemCrashed = modemCrashed,
+                        currentAvbState = AvbState.fromId(vm.settings.avbState),
+                        onTriggerModemCrash = { mode ->
+                            dialog = Dlg.NONE
+                            thread(name = "vm-modem-crash") {
+                                vm.simulateModemCrash(mode)
+                                toast(getString(R.string.fail_modem_crashed_toast))
+                            }
+                        },
+                        onRecoverModem = {
+                            dialog = Dlg.NONE
+                            thread(name = "vm-modem-recover") {
+                                vm.recoverModem()
+                                toast(getString(R.string.fail_modem_recovered_toast))
+                            }
+                        },
+                        onTriggerCantLoadRecovery = { reason ->
+                            dialog = Dlg.NONE
+                            thread(name = "vm-stage-corrupt") {
+                                runCatching {
+                                    RecoveryFailStaging.stageCantLoadRecovery(
+                                        rootDir = vm.paths.root,
+                                        binDir = vm.paths.bin,
+                                        reason = reason,
+                                        caps = support.recovery,
+                                    )
+                                }
+                                runOnUiThread { rebootVm(recovery = true) }
+                            }
+                        },
+                        onApplyAvbAndReboot = { avb ->
+                            dialog = Dlg.NONE
+                            applyAvbAndReboot(avb)
+                        },
+                        onTriggerFailedUpdate = { kind ->
+                            dialog = Dlg.NONE
+                            thread(name = "vm-stage-fail-update") {
+                                runCatching {
+                                    RecoveryFailStaging.stageFailedUpdate(
+                                        rootDir = vm.paths.root,
+                                        binDir = vm.paths.bin,
+                                        kind = kind,
+                                        caps = support.recovery,
+                                    )
+                                }
+                                runOnUiThread { rebootVm(recovery = true) }
+                            }
+                        },
+                        onDismiss = { dialog = Dlg.NONE },
+                    )
+                }
                 Dlg.NONE -> {}
             }
 
@@ -2396,7 +2487,8 @@ open class VmActivity : ComponentActivity() {
                     key(button, code) {
                         HoloNavButton(button, stringResource(button.labelRes()),
                             onClick = { vm.input.press(code) },
-                            onDown = { heldNavKeys.down(code) }, onUp = { heldNavKeys.up(code) },
+                            onDown = { heldNavKeys.down(code) },
+                            onUp = { heldNavKeys.up(code) },
                             iconRotation = keyRotation, theme = vmTheme, compact = compact)
                     }
                 }
