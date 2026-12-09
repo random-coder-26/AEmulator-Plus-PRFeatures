@@ -1265,4 +1265,169 @@ object ElfPatch {
         }
         return 1
     }
+
+    private const val AARCH64_NOP = 0xd503201f.toInt()
+    private const val AARCH64_MOV_W0_0 = 0x52800000
+    private val HWC_MEMBER_RE = Regex("HWComposer\\d")
+    private const val HWC_EVENT_CONTROL_OFF = 0x88
+    private const val HWC_EVENT_CONTROL_WINDOW_BACK = 8
+    private const val HWC_EVENT_CONTROL_WINDOW_FWD = 4
+
+    private fun isAarch64LdrXImm(w: Int) = (w and 0xffc00000.toInt()) == 0xf9400000.toInt()
+    private fun isAarch64Blr(w: Int) = (w and 0xfffffc1f.toInt()) == 0xd63f0000.toInt()
+    private fun isAarch64Branch(w: Int) = ((w ushr 26) and 7) == 5 && w != AARCH64_NOP
+    private fun aarch64Imm12(w: Int) = (w ushr 10) and 0xfff
+
+    private fun clobbersAarch64Gpr(w: Int, reg: Int): Boolean {
+        if ((w and 0x0a000000) == 0x08000000) { // Load/Store group (ARMv8 C4.1)
+            if ((w and 0x04000000) != 0) return false // V=1: SIMD/FP load/store
+            if ((w and 0x3a000000) == 0x28000000) { // ldp / stp / ldnp / stnp
+                return (w and 0x00400000) != 0 && ((w and 31) == reg || ((w ushr 10) and 31) == reg)
+            }
+            if ((w and 0x3a000000) == 0x38000000) { // ldr / str / ldur / stur / ldrsw...
+                return ((w ushr 22) and 3) != 0 && (w and 31) == reg
+            }
+            return (w and 31) == reg
+        }
+        if ((w and 0x0e000000) == 0x0e000000) return false // SIMD/FP data processing
+        return (w and 31) == reg
+    }
+
+    /** File-offset ranges `(start, end)` of defined ELF64 function symbols matching [wanted]. */
+    private fun elf64FuncRanges(d: ByteArray, b: ByteBuffer, wanted: (String) -> Boolean): List<Pair<Int, Int>> {
+        val shoff = b.getLong(40); val shentsize = b.getShort(58).toInt() and 0xffff; val shnum = b.getShort(60).toInt() and 0xffff
+        val phoff = b.getLong(32); val phentsize = b.getShort(54).toInt() and 0xffff; val phnum = b.getShort(56).toInt() and 0xffff
+        if (shoff <= 0 || shentsize < 64 || shoff + shnum.toLong() * shentsize > d.size) return emptyList()
+        if (phoff <= 0 || phentsize < 56 || phoff + phnum.toLong() * phentsize > d.size) return emptyList()
+        class Load(val off: Long, val va: Long, val size: Long)
+        val loads = ArrayList<Load>()
+        for (i in 0 until phnum) {
+            val ph = (phoff + i.toLong() * phentsize).toInt()
+            if (b.getInt(ph) == 1) loads.add(Load(b.getLong(ph + 8), b.getLong(ph + 16), b.getLong(ph + 32)))
+        }
+        val out = ArrayList<Pair<Int, Int>>()
+        val seen = HashSet<Pair<Int, Int>>()
+        for (i in 0 until shnum) {
+            val sh = (shoff + i.toLong() * shentsize).toInt()
+            val shType = b.getInt(sh + 4)
+            if (shType != 11 && shType != 2) continue
+            val symOff = b.getLong(sh + 24); val symSize = b.getLong(sh + 32); val link = b.getInt(sh + 40)
+            if (link <= 0 || link >= shnum || symOff < 0 || symOff + symSize > d.size) continue
+            val strSh = (shoff + link.toLong() * shentsize).toInt()
+            val strOff = b.getLong(strSh + 24); val strSize = b.getLong(strSh + 32)
+            if (strOff < 0 || strOff + strSize > d.size) continue
+            var o = symOff
+            while (o + 24 <= symOff + symSize) {
+                val nameOff = b.getInt(o.toInt()).toLong() and 0xffffffffL
+                val stInfo = d[(o + 4).toInt()].toInt() and 0xff
+                val shndx = b.getShort((o + 6).toInt()).toInt() and 0xffff
+                val stVal = b.getLong((o + 8).toInt())
+                val stSize = b.getLong((o + 16).toInt())
+                if ((stInfo and 0xf) == 2 && shndx != 0 && stVal != 0L && stSize >= 8L && nameOff < strSize) {
+                    var e = (strOff + nameOff).toInt(); val s0 = e
+                    val strEnd = (strOff + strSize).toInt()
+                    while (e < strEnd && d[e] != 0.toByte()) e++
+                    val name = String(d, s0, e - s0, Charsets.US_ASCII)
+                    if (wanted(name)) {
+                        loads.firstOrNull { stVal >= it.va && stVal + 8 <= it.va + it.size }?.let { ld ->
+                            val start = (ld.off + (stVal - ld.va)).toInt()
+                            val end = minOf(start.toLong() + stSize, ld.off + ld.size, d.size.toLong()).toInt()
+                            if (start >= 0 && start % 4 == 0 && end - start >= 8) {
+                                val r = start to end
+                                if (seen.add(r)) out.add(r)
+                            }
+                        }
+                    }
+                }
+                o += 24
+            }
+        }
+        return out
+    }
+
+    /**
+     * Added for AEmulator Plus, 2026-12-09. Samsung's 64-bit Nougat SurfaceFlinger (SM-G930U, msm8996, API 24)
+     * forwards dynamic display-resolution changes (e.g. WQHD 1440x2560 -> FHD 1080x1920 at WindowManager startup)
+     * through a custom event (event=10, enabled=(h << 15) | (w << 1) | 1) in HWComposer::eventControl(). Unlike the
+     * stock EVENT_VSYNC path, that branch locks mEventControlLock and dereferences this->mHwc->eventControl without
+     * checking mHwc != NULL:
+     *
+     *     bl   pthread_mutex_lock@plt   ; &this->mEventControlLock
+     *     ldr  x0, [x19, #0x18]         ; x0 = this->mHwc (NULL when hwcomposer.* is parked)
+     *     mov  w1, w21 ; mov w2, w23 ; mov w3, w20
+     *     ldr  x8, [x0, #0x88]          ; <- SIGSEGV at addr 0x88 (offsetof(hwc_composer_device_1_t, eventControl))
+     *     blr  x8
+     *
+     * When no 64-bit hwcomposer module is present in the tree, mHwc is always NULL; replacing `ldr xT, [xR, #0x88]`
+     * with `nop` and the matching `blr xT` with `mov w0, #0` (NO_ERROR) skips the call while letting the epilogue
+     * unlock mEventControlLock and return cleanly. Only member functions of HWComposer (matching [HWC_MEMBER_RE]) in
+     * an AArch64 ELF64 are inspected, so ANativeWindow::perform (also at +0x88 on LP64) in other classes is untouched.
+     * Returns the `(ldrFileOffset, blrFileOffset)` pairs to patch; empty when not applicable or already patched.
+     */
+    fun skipNullHwcEventControl64Offsets(d: ByteArray): List<Pair<Int, Int>> {
+        if (d.size < 64 || d[0] != 0x7f.toByte() || d[1] != 'E'.code.toByte() || d[2] != 'L'.code.toByte() ||
+            d[3] != 'F'.code.toByte() || d[4] != 2.toByte() || d[5] != 1.toByte()) return emptyList()
+        val b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN)
+        if ((b.getShort(18).toInt() and 0xffff) != EM_AARCH64) return emptyList()
+        val ranges = elf64FuncRanges(d, b) { HWC_MEMBER_RE.containsMatchIn(it) }
+        if (ranges.isEmpty()) return emptyList()
+        val out = ArrayList<Pair<Int, Int>>()
+        val seen = HashSet<Int>()
+        for ((start, end) in ranges) {
+            val count = (end - start) / 4
+            fun w(i: Int) = b.getInt(start + i * 4)
+            for (i in 1 until count - 1) {
+                val loadFn = w(i)
+                if (!isAarch64LdrXImm(loadFn) || aarch64Imm12(loadFn) != HWC_EVENT_CONTROL_OFF / 8) continue
+                val fnReg = loadFn and 31
+                val hwcReg = (loadFn ushr 5) and 31
+                if (fnReg !in 4..30 || hwcReg == 31) continue
+                var fromMhwc = false
+                var j = i - 1
+                val jMin = maxOf(0, i - HWC_EVENT_CONTROL_WINDOW_BACK)
+                while (j >= jMin) {
+                    val p = w(j)
+                    if (isAarch64LdrXImm(p) && (p and 31) == hwcReg && ((p ushr 5) and 31) != 31) {
+                        val off = aarch64Imm12(p) * 8
+                        if (off == 0x18 || off == 0x10) fromMhwc = true
+                        break
+                    }
+                    if (isAarch64Branch(p) || clobbersAarch64Gpr(p, hwcReg)) break
+                    j--
+                }
+                if (!fromMhwc) continue
+                val kMax = minOf(count - 1, i + HWC_EVENT_CONTROL_WINDOW_FWD)
+                var blrIdx = -1
+                for (k in i + 1..kMax) {
+                    val q = w(k)
+                    if (isAarch64Blr(q) && ((q ushr 5) and 31) == fnReg) { blrIdx = k; break }
+                    if (isAarch64Branch(q) || clobbersAarch64Gpr(q, fnReg)) break
+                }
+                if (blrIdx < 0) continue
+                val ldrOff = start + i * 4
+                val blrOff = start + blrIdx * 4
+                if (seen.add(ldrOff)) out.add(ldrOff to blrOff)
+            }
+        }
+        return out
+    }
+
+    /** 64-bit libsurfaceflinger: skip unguarded `mHwc->eventControl()` calls when no hwcomposer HAL exists. Returns sites patched. */
+    fun skipNullHwcEventControl64(f: File, dryRun: Boolean = false): Int {
+        if (f.length() < 64 || f.length() > 64L shl 20) return 0
+        val d = runCatching { f.readBytes() }.getOrNull() ?: return 0
+        val hits = skipNullHwcEventControl64Offsets(d)
+        if (hits.isEmpty()) return 0
+        if (dryRun) return hits.size
+        if (!f.canWrite()) f.setWritable(true, true)
+        val nop = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(AARCH64_NOP).array()
+        val mov0 = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(AARCH64_MOV_W0_0).array()
+        RandomAccessFile(f, "rw").use { raf ->
+            for ((ldrOff, blrOff) in hits) {
+                raf.seek(ldrOff.toLong()); raf.write(nop)
+                raf.seek(blrOff.toLong()); raf.write(mov0)
+            }
+        }
+        return hits.size
+    }
 }
