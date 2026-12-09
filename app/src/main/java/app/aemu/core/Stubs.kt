@@ -228,12 +228,45 @@ class RilStub(
     }
 
     @Volatile private var out: OutputStream? = null
+    /** True while a simulated CP/modem crash is active (radio reports RADIO_STATE_UNAVAILABLE / E_RADIO_NOT_AVAILABLE). */
+    @Volatile var modemCrashed: Boolean = false
+        private set
     /** fake call: number and CallState (4 incoming, 0 active); null when idle */
     @Volatile private var call: Pair<String, Int>? = null
     /** the fake call was placed by the guest (mobile originated); the call list reports it so the dialer shows "calling" */
     @Volatile private var callOutgoing = false
     /** bumped by every dial and hang-up so a pending dialing -> alerting -> active timeline of an ended call stops */
     private val callGen = java.util.concurrent.atomic.AtomicInteger()
+
+    /**
+     * Simulates a cellular processor (CP) / modem crash on the RIL channel: drops any active call,
+     * switches the radio to RADIO_STATE_UNAVAILABLE, and fails subsequent RIL requests with E_RADIO_NOT_AVAILABLE
+     * until [recoverModem] is called.
+     */
+    fun simulateModemCrash(reason: String = "CP_CRASH") {
+        modemCrashed = true
+        val hadCall = call != null
+        callGen.incrementAndGet()
+        call = null
+        callOutgoing = false
+        log("radio: simulated CP/modem crash ($reason)" + if (slot == 0) "" else " (SIM slot ${slot + 1})")
+        val legacy = out ?: return
+        if (hadCall) unsol(legacy, UNSOL_RESPONSE_CALL_STATE_CHANGED, ByteArray(0))
+        unsol(legacy, UNSOL_RADIO_STATE_CHANGED, le(RADIO_STATE_UNAVAILABLE))
+        unsol(legacy, UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, ByteArray(0))
+    }
+
+    /** Recovers the fake modem after [simulateModemCrash], notifying telephony that radio & SIM are back online. */
+    fun recoverModem(): Boolean {
+        if (!modemCrashed) return false
+        modemCrashed = false
+        log("radio: modem recovered after simulated CP crash" + if (slot == 0) "" else " (SIM slot ${slot + 1})")
+        val legacy = out ?: return true
+        unsol(legacy, UNSOL_RADIO_STATE_CHANGED, le(radioOnState))
+        if (api > 4) unsol(legacy, UNSOL_RESPONSE_SIM_STATUS_CHANGED, ByteArray(0))
+        unsol(legacy, UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, ByteArray(0))
+        return true
+    }
 
     /** Incoming call from [number], like "gsm call" in the SDK emulator console. False when telephony is not up. */
     fun ring(number: String): Boolean {
@@ -377,7 +410,7 @@ class RilStub(
         if (safeMode) { serveUnavailable(c); return }
         out = o
         if (api >= 14) unsol(o, UNSOL_RIL_CONNECTED, ints(RIL_VERSION))
-        unsol(o, UNSOL_RADIO_STATE_CHANGED, le(0))
+        unsol(o, UNSOL_RADIO_STATE_CHANGED, le(if (modemCrashed) RADIO_STATE_UNAVAILABLE else 0))
         if (cdma) log("radio: CDMA modem (${if (lteOnCdma) "LTE on CDMA" else "CDMA only"}), ${NetworkType.label(networkType)}, MEID $meid")
         log(if (sim.present) "radio: telephony connected, SIM \"${card.operator}\" ${card.mcc}-${card.mnc}" +
             (if (card.number.isNotEmpty()) ", number ${card.number}" else "") else "radio: telephony connected, no SIM card")
@@ -441,6 +474,7 @@ class RilStub(
     }
 
     private fun handle(req: Int, args: ByteBuffer): Pair<Int, ByteArray> {
+        if (modemCrashed) return handleCrashed(req)
         val (mcc, mnc) = operator
         val present = sim.present
         val up = registered
@@ -484,6 +518,17 @@ class RilStub(
             // shorter payloads crash com.android.phone (Samsung reads [0], Qualcomm IMS state reads [1])
             else -> { log("radio: unhandled request $req"); 0 to (le(4) + ByteArray(32)) }
         }
+    }
+
+    /** Responses while a simulated CP/modem crash is active: no calls, no service, no signal, radio unavailable. */
+    private fun handleCrashed(req: Int): Pair<Int, ByteArray> = when (req) {
+        RIL_REQUEST_GET_CURRENT_CALLS -> 0 to le(0)
+        RIL_REQUEST_VOICE_REGISTRATION_STATE -> 0 to (if (cdma) cdmaVoiceRegistration(false) else strs("0", "0000", "00000000", "0"))
+        RIL_REQUEST_DATA_REGISTRATION_STATE -> 0 to strs("0", "0000", "00000000", "0", "0", "0")
+        RIL_REQUEST_OPERATOR -> 0 to nullStrs(3)
+        RIL_REQUEST_SIGNAL_STRENGTH -> 0 to ints(99, 99, -1, -1, -1, -1, -1, 99, -1, -1, -1, -1, -1)
+        RIL_REQUEST_DATA_CALL_LIST -> 0 to noDataCalls()
+        else -> E_RADIO_NOT_AVAILABLE to ByteArray(0)
     }
 
     /** IMEI, IMEISV, ESN, MEID: a CDMA modem knows its ESN and MEID (GsmCdmaPhone.getDeviceId() shows the MEID) */
@@ -532,6 +577,10 @@ class RilStub(
     }
 
     private fun afterPower(o: OutputStream, args: ByteBuffer) {
+        if (modemCrashed) {
+            unsol(o, UNSOL_RADIO_STATE_CHANGED, le(RADIO_STATE_UNAVAILABLE))
+            return
+        }
         val on = runCatching { args.position(12); args.getInt() != 0 }.getOrDefault(true)
         // 4.0+ knows only OFF/UNAVAILABLE/ON(10); 2.3 has "SIM ready" (4) instead of ON
         if (on && !onConfirmed) onSentAt = System.currentTimeMillis()
@@ -711,6 +760,7 @@ class RilStub(
         private const val UNSOL_RIL_CONNECTED = 1034
         private const val E_GENERIC_FAILURE = 2
         private const val E_RADIO_NOT_AVAILABLE = 1
+        private const val RADIO_STATE_UNAVAILABLE = 1
         private const val RIL_REQUEST_GET_SIM_STATUS = 1
         private const val RIL_REQUEST_GET_CURRENT_CALLS = 9
         private const val RIL_REQUEST_DIAL = 10

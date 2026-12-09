@@ -1137,6 +1137,12 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             val derived = PropImports.deriveIdentity(imp.props, order)
             for ((k, v) in derived) if (k !in extraBoot) { overrides[k] = v; log("props: $k=$v (derived from the imported partition properties)") }
         }.onFailure { log("props: imports not read: ${it.message ?: it.cause?.message ?: it.javaClass.name}" + (it.cause?.let { c -> " (cause ${c.javaClass.simpleName})" } ?: "")) }
+        val avbState = AvbState.fromId(s.avbState)
+        if (avbState.isNonGreen) {
+            val avbProps = avbState.bootProperties()
+            for ((k, v) in avbProps) if (k !in extraBoot) overrides[k] = v
+            log("avb: simulated verified boot state ${avbState.id} (${avbProps.entries.joinToString { "${it.key}=${it.value}" }})")
+        }
         overrides.putAll(extraBoot)
         // Added for AEmulator Plus (2026-12-02): ro.crypto.state. On a phone init's mount_all sets it ("unencrypted" / "encrypted")
         // when it mounts /data; nothing here runs mount_all, so the property stayed unset. MediaTek's /system/bin/bootanimation
@@ -3964,6 +3970,76 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (ril.setNetworkType(tech) && ril.modernHal && settings.sim.present) applyPreferredNetworkType()
     }
 
+    /** True when this VM represents a Samsung firmware (Samsung Upload Mode / Smart Switch fail scenarios). */
+    fun isSamsungDevice(): Boolean =
+        FailScenarioPolicy.isSamsungDevice(img.brand, img.skin, img.model, CscImport.isSamsung(paths.root))
+
+    /** True while a simulated CP/modem crash is holding telephony offline. */
+    @Volatile var modemCrashed: Boolean = false
+        private set
+    private val modemCrashGen = java.util.concurrent.atomic.AtomicInteger(0)
+    private val modemListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+    @Volatile private var savedBasebandProp: String? = null
+
+    fun onModemCrash(listener: (Boolean) -> Unit) { modemListeners.add(listener) }
+    fun removeOnModemCrash(listener: (Boolean) -> Unit) { modemListeners.remove(listener) }
+    private fun setModemCrashed(crashed: Boolean) {
+        modemCrashed = crashed
+        modemListeners.forEach { it(crashed) }
+    }
+
+    /**
+     * Simulates a cellular processor (CP) / modem crash while the VM is running.
+     * Drops RIL connectivity (and on API 26+, terminates `aemu-radio` / `aemu-radio2` so Telephony sees Binder death).
+     * In [ModemCrashMode.SSR_RECOVER], automatically restores the modem after [FailScenarioPolicy.MODEM_SSR_RECOVER_MS].
+     */
+    fun simulateModemCrash(mode: ModemCrashMode, reason: String = "CP_CRASH") {
+        val gen = modemCrashGen.incrementAndGet()
+        setModemCrashed(true)
+        if (savedBasebandProp == null) savedBasebandProp = props.get("gsm.version.baseband")
+        runCatching { props.put("gsm.version.baseband", "") }
+        ril.simulateModemCrash(reason)
+        secondaryRil?.simulateModemCrash(reason)
+        if (img.api >= 26) {
+            for (svcName in listOf("aemu-radio", "aemu-radio2")) {
+                synchronized(procs) { procs[svcName] }?.let { p ->
+                    runCatching { p.destroyForcibly() }
+                    log("fail-sim: killed $svcName to simulate CP/modem crash")
+                }
+            }
+        }
+        log("fail-sim: modem crash triggered (${mode.id}, reason=$reason)")
+        if (mode == ModemCrashMode.SSR_RECOVER) {
+            Thread({
+                try { Thread.sleep(FailScenarioPolicy.MODEM_SSR_RECOVER_MS) } catch (_: InterruptedException) { return@Thread }
+                if (!stopping && modemCrashed && modemCrashGen.get() == gen) recoverModem()
+            }, "aemu-modem-ssr").apply { isDaemon = true }.start()
+        }
+    }
+
+    /** Recovers the emulated modem after a simulated CP crash. */
+    fun recoverModem() {
+        if (!modemCrashed) return
+        modemCrashGen.incrementAndGet()
+        setModemCrashed(false)
+        savedBasebandProp?.let { runCatching { props.put("gsm.version.baseband", it) } }
+        savedBasebandProp = null
+        ril.recoverModem()
+        secondaryRil?.recoverModem()
+        if (img.api >= 26 && !stopping && settings.radio) {
+            val plan = ctlPlan ?: runCatching { servicePlan() }.getOrDefault(emptyList())
+            for (svcName in listOf("aemu-radio", "aemu-radio2")) {
+                val def = plan.firstOrNull { it.name == svcName } ?: continue
+                if (synchronized(procs) { procs[svcName]?.isAlive != true }) {
+                    runCatching { startService(def) }
+                        .onSuccess { log("fail-sim: restarted $svcName after CP crash recovery") }
+                        .onFailure { log("fail-sim: failed to restart $svcName: ${it.message}") }
+                }
+            }
+        }
+        log("fail-sim: modem recovered")
+    }
+
     private fun applyPreferredNetworkType() {
         val tech = ril.networkType
         val policy = File(paths.bin, "radio-preferred-network")
@@ -4367,7 +4443,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                     // (init restarts every service that is not oneshot; a HAL that leaves when its only client, system_server, is
                     // restarted would otherwise keep the new system_server waiting for it forever)
                     val hal = name.contains("-hal-") && n < 3
-                    if (svc != null && (svc.restart || name in ALWAYS_RESTART || hal) && code != 137 && code != 143 && n < 12) {
+                    val suppressedModem = modemCrashed && (name == "aemu-radio" || name == "aemu-radio2")
+                    if (!suppressedModem && svc != null && (svc.restart || name in ALWAYS_RESTART || hal) && code != 137 && code != 143 && n < 12) {
                         restarts[name] = n + 1
                         log("service $name crashed (code $code), restarting (${n + 1}/12)")
                         runCatching { startService(svc) }

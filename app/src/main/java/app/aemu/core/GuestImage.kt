@@ -271,6 +271,10 @@ data class VmSettings(
     val screenDiagonal10: Int = 0,
     /** HDR types the display claims ([HdrSupport.id]); blank = none. */
     val hdr: String = "",
+    /** Simulated Android Verified Boot state ([AvbState.id]); default "green". Applies at the next boot. */
+    val avbState: String = AvbState.GREEN.id,
+    /** Optional simulated boot-time failure mode ([BootFailMode.id]); default "none". Applies at the next boot. */
+    val bootFailMode: String = BootFailMode.NONE.id,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("width", width).put("height", height).put("density", density)
@@ -315,6 +319,8 @@ data class VmSettings(
         .put("skipPermissionWait", skipPermissionWait)
         .put("useArtBootImage", useArtBootImage)
         .put("disableDex2oat", disableDex2oat)
+        .put("avbState", AvbState.fromId(avbState).id)
+        .put("bootFailMode", BootFailMode.fromId(bootFailMode).id)
 
     companion object {
         const val NAV_DEFAULT = "back,home,recents,menu"
@@ -571,6 +577,8 @@ data class VmSettings(
                 skipPermissionWait = o.optBoolean("skipPermissionWait", d.skipPermissionWait),
                 useArtBootImage = o.optBoolean("useArtBootImage", d.useArtBootImage),
                 disableDex2oat = o.optBoolean("disableDex2oat", d.disableDex2oat),
+                avbState = AvbState.fromId(o.optString("avbState", d.avbState)).id,
+                bootFailMode = BootFailMode.fromId(o.optString("bootFailMode", d.bootFailMode)).id,
             )
         }
     }
