@@ -10,8 +10,6 @@
     <string name="fail_unsupported_prefix">Unsupported: %1$s</string>
 
     <!-- Unsupported reasons -->
-    <string name="fail_unsup_not_samsung">Only applicable to Samsung firmware.</string>
-    <string name="fail_unsup_upload_bootloader">Samsung Upload Mode runs in the hardware bootloader (sboot/aboot) and Linux kernel, which cannot be executed in user-mode emulation.</string>
     <string name="fail_unsup_not_android">Only available while booted into Android.</string>
     <string name="fail_unsup_radio_off">Radio emulation is disabled in VM settings.</string>
     <string name="fail_unsup_no_telephony">This firmware has no telephony/RIL stack (Wi-Fi-only or ro.radio.noril=true).</string>
@@ -20,12 +18,7 @@
     <string name="fail_unsup_no_update_pkg">The installed recovery (%1$s) does not support --update_package.</string>
     <string name="fail_unsup_avb_api">Verified Boot (ro.boot.verifiedbootstate) requires Android 6.0 (API 23) or newer (this firmware is API %1$d).</string>
 
-    <!-- 1. Samsung Upload Mode -->
-    <string name="fail_upload_title">Samsung Upload Mode</string>
-    <string name="fail_upload_sub">Reboots into the firmware’s upload-mode binary/flag when present in userspace.</string>
-    <string name="fail_upload_trigger">Reboot to Upload Mode</string>
-
-    <!-- 2. Modem / CP Crash -->
+    <!-- 1. Modem / CP Crash -->
     <string name="fail_modem_title">Modem crash (CP crash)</string>
     <string name="fail_modem_sub">Terminates the guest Radio HAL service (API 26+) or sends RIL_UNSOL_MODEM_RESTART and disconnects /dev/socket/rild so telephony enters its real modem-crash path.</string>
     <string name="fail_modem_crashed_badge">Modem is currently crashed (No Service)</string>

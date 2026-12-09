@@ -1,6 +1,6 @@
 /* Added for AEmulator Plus, 2026-12-08: firmware-verified device failure scenarios
- * (Samsung upload mode probe, live modem/CP crashes, real /sbin/recovery corrupt-data &
- * failed-update boots, and real Android Verified Boot properties / /proc/cmdline).
+ * (live modem/CP crashes, real /sbin/recovery corrupt-data & failed-update boots,
+ * and real Android Verified Boot properties / /proc/cmdline).
  * GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.core
 
@@ -133,8 +133,6 @@ enum class FailedUpdateKind(val id: String, val fileName: String) {
 
 /** Structured explanation for why a failure scenario is disabled on the currently open firmware. */
 enum class FailUnsupportedReason {
-    NOT_SAMSUNG,
-    SAMSUNG_UPLOAD_BOOTLOADER_ONLY,
     NOT_IN_ANDROID_MODE,
     RADIO_DISABLED,
     NO_TELEPHONY_STACK,
@@ -160,8 +158,6 @@ data class RecoveryCapabilities(
     val supportsUpdatePackage: Boolean = false,
     val supportsReason: Boolean = false,
     val supportsLocale: Boolean = false,
-    /** Genuine CLI flag (e.g. `"--upload_mode"`) if this recovery binary actually exposes one; usually null. */
-    val uploadFlag: String? = null,
 )
 
 /** Complete capability matrix probed from the currently open VM's firmware. */
@@ -169,7 +165,6 @@ data class FirmwareFailSupport(
     val isSamsung: Boolean,
     val api: Int,
     val recovery: RecoveryCapabilities,
-    val samsungUpload: ScenarioSupport,
     val modemCrash: ScenarioSupport,
     val cantLoadRecovery: ScenarioSupport,
     val verifiedBoot: ScenarioSupport,
@@ -220,11 +215,6 @@ object FirmwareFailInspector {
         val supportsUpdate = containsAscii(bytes, "update_package")
         val supportsReason = containsAscii(bytes, "reason")
         val supportsLocale = containsAscii(bytes, "locale")
-        val uploadFlag = when {
-            containsAscii(bytes, "--upload_mode") -> "--upload_mode"
-            containsAscii(bytes, "upload_mode\u0000") && containsAscii(bytes, "--") && kind == RecoveryImage.Kind.STOCK -> null
-            else -> null
-        }
         return RecoveryCapabilities(
             installed = true,
             kind = kind,
@@ -232,7 +222,6 @@ object FirmwareFailInspector {
             supportsUpdatePackage = supportsUpdate,
             supportsReason = supportsReason,
             supportsLocale = supportsLocale,
-            uploadFlag = uploadFlag,
         )
     }
 
@@ -280,7 +269,7 @@ object FirmwareFailInspector {
         return false
     }
 
-    /** Probes all five failure scenarios against the currently open firmware. */
+    /** Probes all failure scenarios against the currently open firmware. */
     fun inspect(
         root: File,
         recoveryDir: File,
@@ -296,12 +285,6 @@ object FirmwareFailInspector {
     ): FirmwareFailSupport {
         val isSamsung = FailScenarioPolicy.isSamsungDevice(brand, skin, model, buildPropSamsung)
         val rec = inspectRecovery(recoveryDir)
-
-        val samsungUpload = when {
-            !isSamsung -> ScenarioSupport(false, FailUnsupportedReason.NOT_SAMSUNG)
-            rec.installed && rec.uploadFlag != null -> ScenarioSupport(true, detail = rec.uploadFlag)
-            else -> ScenarioSupport(false, FailUnsupportedReason.SAMSUNG_UPLOAD_BOOTLOADER_ONLY)
-        }
 
         val modemCrash = when {
             inRecovery || lowPowerBoot || nativeBoot ->
@@ -351,7 +334,6 @@ object FirmwareFailInspector {
             isSamsung = isSamsung,
             api = api,
             recovery = rec,
-            samsungUpload = samsungUpload,
             modemCrash = modemCrash,
             cantLoadRecovery = cantLoadRecovery,
             verifiedBoot = verifiedBoot,
@@ -428,15 +410,6 @@ object RecoveryFailStaging {
         val args = mutableListOf("--prompt_and_wipe_data")
         if (caps.supportsReason) args += "--reason=${reason.flagValue}"
         if (caps.supportsLocale) args += "--locale=en-US"
-        writeRecoveryCommandAndArgs(rootDir, binDir, args, bypassHostOta = false)
-        return args
-    }
-
-    /**
-     * Stages a real recovery flag (such as `--upload_mode`) if the firmware's recovery binary supports it.
-     */
-    fun stageRecoveryFlag(rootDir: File, binDir: File, flag: String): List<String> {
-        val args = listOf(flag)
         writeRecoveryCommandAndArgs(rootDir, binDir, args, bypassHostOta = false)
         return args
     }

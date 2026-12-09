@@ -48,7 +48,6 @@ fun FailScenarioDialog(
     support: FirmwareFailSupport,
     modemCrashed: Boolean,
     currentAvbState: AvbState,
-    onTriggerSamsungUpload: (String) -> Unit,
     onTriggerModemCrash: (ModemCrashMode) -> Unit,
     onRecoverModem: () -> Unit,
     onTriggerCantLoadRecovery: (RecoveryCorruptReason) -> Unit,
@@ -83,22 +82,7 @@ fun FailScenarioDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                // 1. Samsung Upload Mode
-                FailSectionCard(
-                    title = stringResource(R.string.fail_upload_title),
-                    subtitle = stringResource(R.string.fail_upload_sub),
-                    support = support.samsungUpload,
-                    api = support.api,
-                ) {
-                    val uploadFlag = support.recovery.uploadFlag
-                    FilledTonalButton(
-                        enabled = support.samsungUpload.supported && uploadFlag != null,
-                        onClick = { if (uploadFlag != null) { onTriggerSamsungUpload(uploadFlag); onDismiss() } },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(stringResource(R.string.fail_upload_trigger)) }
-                }
-
-                // 2. Modem Crash (CP Crash)
+                // 1. Modem Crash (CP Crash)
                 FailSectionCard(
                     title = stringResource(R.string.fail_modem_title),
                     subtitle = stringResource(R.string.fail_modem_sub),
@@ -254,8 +238,6 @@ private fun FailSectionCard(
 
 @Composable
 private fun unsupportedReasonText(support: ScenarioSupport, api: Int): String = when (support.reason) {
-    FailUnsupportedReason.NOT_SAMSUNG -> stringResource(R.string.fail_unsup_not_samsung)
-    FailUnsupportedReason.SAMSUNG_UPLOAD_BOOTLOADER_ONLY -> stringResource(R.string.fail_unsup_upload_bootloader)
     FailUnsupportedReason.NOT_IN_ANDROID_MODE -> stringResource(R.string.fail_unsup_not_android)
     FailUnsupportedReason.RADIO_DISABLED -> stringResource(R.string.fail_unsup_radio_off)
     FailUnsupportedReason.NO_TELEPHONY_STACK -> stringResource(R.string.fail_unsup_no_telephony)

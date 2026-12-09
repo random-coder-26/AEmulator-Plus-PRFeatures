@@ -2399,13 +2399,6 @@ open class VmActivity : ComponentActivity() {
                         support = support,
                         modemCrashed = modemCrashed,
                         currentAvbState = AvbState.fromId(vm.settings.avbState),
-                        onTriggerSamsungUpload = { flag ->
-                            dialog = Dlg.NONE
-                            thread(name = "vm-stage-upload") {
-                                runCatching { RecoveryFailStaging.stageRecoveryFlag(vm.paths.root, vm.paths.bin, flag) }
-                                runOnUiThread { rebootVm(recovery = true) }
-                            }
-                        },
                         onTriggerModemCrash = { mode ->
                             dialog = Dlg.NONE
                             thread(name = "vm-modem-crash") {

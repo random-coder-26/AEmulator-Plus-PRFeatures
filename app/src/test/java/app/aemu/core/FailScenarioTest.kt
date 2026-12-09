@@ -94,8 +94,6 @@ class FailScenarioTest {
             nativeBoot = false,
         )
 
-        assertFalse(support.samsungUpload.supported)
-        assertEquals(FailUnsupportedReason.NOT_SAMSUNG, support.samsungUpload.reason)
         assertTrue(support.modemCrash.supported)
         assertTrue(support.cantLoadRecovery.supported)
         assertTrue(support.recovery.supportsReason)
@@ -127,9 +125,6 @@ class FailScenarioTest {
         )
 
         assertTrue(support.isSamsung)
-        assertFalse(support.samsungUpload.supported)
-        assertEquals(FailUnsupportedReason.SAMSUNG_UPLOAD_BOOTLOADER_ONLY, support.samsungUpload.reason)
-
         assertFalse(support.cantLoadRecovery.supported)
         assertEquals(FailUnsupportedReason.RECOVERY_NO_PROMPT_AND_WIPE, support.cantLoadRecovery.reason)
         assertEquals("TWRP", support.cantLoadRecovery.detail)
@@ -173,11 +168,11 @@ class FailScenarioTest {
     }
 
     @Test
-    fun inspect_samsungWithExplicitUploadFlag_enablesSamsungUpload() {
-        val root = tmp.newFolder("root_sam_up")
-        val rec = tmp.newFolder("rec_sam_up")
-        File(rec, "sbin").mkdirs()
-        File(rec, "sbin/recovery").writeBytes("ELF\u0000--upload_mode\u0000".toByteArray(Charsets.US_ASCII))
+    fun inspect_radioDisabled_disablesModemCrash() {
+        val root = tmp.newFolder("root_radio_off")
+        val rec = tmp.newFolder("rec_radio_off")
+        File(root, "system/bin").mkdirs()
+        File(root, "system/bin/rild").writeText("elf")
 
         val support = FirmwareFailInspector.inspect(
             root = root,
@@ -193,8 +188,6 @@ class FailScenarioTest {
             nativeBoot = false,
         )
 
-        assertTrue(support.samsungUpload.supported)
-        assertEquals("--upload_mode", support.recovery.uploadFlag)
         assertFalse(support.modemCrash.supported)
         assertEquals(FailUnsupportedReason.RADIO_DISABLED, support.modemCrash.reason)
     }
