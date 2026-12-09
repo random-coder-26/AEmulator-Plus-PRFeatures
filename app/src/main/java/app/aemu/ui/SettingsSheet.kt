@@ -62,12 +62,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.aemu.core.AvbState
-import app.aemu.core.BootFailMode
 import app.aemu.core.CdmaMode
 import app.aemu.core.CpuInfo
-import app.aemu.core.CscImport
 import app.aemu.core.Engine
-import app.aemu.core.FailScenarioPolicy
 import app.aemu.core.GuestImage
 import app.aemu.core.GyroLock
 import app.aemu.core.MemoryMode
@@ -527,34 +524,16 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                 SectionTitle(stringResource(R.string.vs_sec_debug))
                 if (s.gpu) Toggle(stringResource(R.string.vs_gl_trace), stringResource(R.string.vs_gl_trace_sub), s.glTrace) { s = s.copy(glTrace = it) }
                 if (img.api >= 26) Toggle(stringResource(R.string.vs_sf_tombstone), stringResource(R.string.vs_sf_tombstone_sub), s.sfTombstone) { s = s.copy(sfTombstone = it) }
+                val avbSupported = img.api >= AvbState.MIN_API
                 SettingsChoiceRow(
                     title = stringResource(R.string.vs_avb_state),
-                    description = stringResource(R.string.vs_avb_state_sub),
-                    value = AvbState.fromId(s.avbState),
+                    description = if (avbSupported) stringResource(R.string.vs_avb_state_sub)
+                    else stringResource(R.string.vs_avb_state_unsupported, img.api),
+                    value = if (avbSupported) AvbState.fromId(s.avbState) else AvbState.GREEN,
                     options = AvbState.entries,
                     label = { avbStateLabel(it) },
+                    enabled = avbSupported,
                 ) { s = s.copy(avbState = it.id) }
-                val isSamsungDevice = remember(img.id, img.brand, img.skin, img.model) {
-                    FailScenarioPolicy.isSamsungDevice(
-                        brand = img.brand,
-                        skin = img.skin,
-                        model = img.model,
-                        buildPropSamsung = CscImport.isSamsung(VmPaths(ctx, img.id).root),
-                    )
-                }
-                val currentBootFail = BootFailMode.fromId(s.bootFailMode)
-                val bootFailOptions = remember(isSamsungDevice, currentBootFail) {
-                    BootFailMode.entries.filter {
-                        it != BootFailMode.SAMSUNG_UPLOAD || isSamsungDevice || currentBootFail == BootFailMode.SAMSUNG_UPLOAD
-                    }
-                }
-                SettingsChoiceRow(
-                    title = stringResource(R.string.vs_boot_fail),
-                    description = stringResource(R.string.vs_boot_fail_sub),
-                    value = currentBootFail,
-                    options = bootFailOptions,
-                    label = { bootFailModeLabel(it) },
-                ) { s = s.copy(bootFailMode = it.id) }
                 OutlinedTextField(value = s.qemuArgs, onValueChange = { s = s.copy(qemuArgs = it) },
                     label = { Text(stringResource(R.string.vs_qemu_args)) }, supportingText = { Text(stringResource(R.string.vs_qemu_args_sub)) },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))

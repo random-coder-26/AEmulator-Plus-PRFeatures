@@ -1,224 +1,315 @@
+/* Added for AEmulator Plus, 2026-12-08: unit tests for firmware-verified device fail scenarios.
+ * GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.core
 
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.zip.ZipFile
 
 class FailScenarioTest {
 
+    @get:Rule
+    val tmp = TemporaryFolder()
+
     @Test
-    fun avbStateParsingAndFlags() {
-        for (state in AvbState.entries) {
-            assertEquals(state, AvbState.fromId(state.id))
-            assertEquals(state, AvbState.fromId("  ${state.id.uppercase()}  "))
-        }
+    fun avbState_bootProperties_matchApiAndSamsung() {
+        assertTrue(AvbState.GREEN.bootProperties(api = 30, isSamsung = true).isEmpty())
+        assertTrue(AvbState.ORANGE.bootProperties(api = 22, isSamsung = false).isEmpty())
+
+        // API 23–25: Verified Boot 1.0 (no vbmeta properties)
+        val vb1 = AvbState.ORANGE.bootProperties(api = 23, isSamsung = false)
+        assertEquals("orange", vb1["ro.boot.verifiedbootstate"])
+        assertEquals("0", vb1["ro.boot.flash.locked"])
+        assertEquals("enforcing", vb1["ro.boot.veritymode"])
+        assertNull(vb1["ro.boot.vbmeta.device_state"])
+        assertNull(vb1["ro.boot.warranty_bit"])
+
+        // API 26+: AVB 2.0 + Samsung warranty bit
+        val avb2Samsung = AvbState.YELLOW.bootProperties(api = 29, isSamsung = true)
+        assertEquals("yellow", avb2Samsung["ro.boot.verifiedbootstate"])
+        assertEquals("locked", avb2Samsung["ro.boot.vbmeta.device_state"])
+        assertEquals("1", avb2Samsung["ro.boot.flash.locked"])
+        assertEquals("enforcing", avb2Samsung["ro.boot.veritymode"])
+        assertEquals("1", avb2Samsung["ro.boot.warranty_bit"])
+
+        val red = AvbState.RED.bootProperties(api = 31, isSamsung = false)
+        assertEquals("red", red["ro.boot.verifiedbootstate"])
+        assertEquals("eio", red["ro.boot.veritymode"])
+        assertEquals("locked", red["ro.boot.vbmeta.device_state"])
+    }
+
+    @Test
+    fun avbState_fromId_handlesLegacyRedIds() {
         assertEquals(AvbState.GREEN, AvbState.fromId(null))
-        assertEquals(AvbState.GREEN, AvbState.fromId(""))
         assertEquals(AvbState.GREEN, AvbState.fromId("unknown"))
-
-        assertFalse(AvbState.GREEN.isNonGreen)
-        assertTrue(AvbState.YELLOW.isNonGreen)
-        assertTrue(AvbState.ORANGE.isNonGreen)
-        assertTrue(AvbState.RED_CORRUPT.isNonGreen)
-        assertTrue(AvbState.RED_NO_OS.isNonGreen)
-
-        assertFalse(AvbState.GREEN.blocksBoot)
-        assertFalse(AvbState.YELLOW.blocksBoot)
-        assertFalse(AvbState.ORANGE.blocksBoot)
-        assertFalse(AvbState.RED_CORRUPT.blocksBoot)
-        assertTrue(AvbState.RED_NO_OS.blocksBoot)
-
-        assertTrue(AvbState.RED_CORRUPT.requiresPowerToContinue)
-        assertFalse(AvbState.ORANGE.requiresPowerToContinue)
-        assertFalse(AvbState.RED_NO_OS.requiresPowerToContinue)
-
-        assertEquals(5, AvbState.YELLOW.autoContinueSeconds)
-        assertEquals(5, AvbState.ORANGE.autoContinueSeconds)
-        assertEquals(0, AvbState.RED_CORRUPT.autoContinueSeconds)
-        assertEquals(30, AvbState.RED_CORRUPT.powerOffTimeoutSeconds)
-        assertEquals(30, AvbState.RED_NO_OS.powerOffTimeoutSeconds)
-        assertEquals(0, AvbState.ORANGE.powerOffTimeoutSeconds)
+        assertEquals(AvbState.YELLOW, AvbState.fromId("YELLOW"))
+        assertEquals(AvbState.ORANGE, AvbState.fromId("orange"))
+        assertEquals(AvbState.RED, AvbState.fromId("red"))
+        assertEquals(AvbState.RED, AvbState.fromId("red_corrupt"))
+        assertEquals(AvbState.RED, AvbState.fromId("red_no_os"))
     }
 
     @Test
-    fun avbBootPropertiesMatchSpec() {
-        assertTrue(AvbState.GREEN.bootProperties().isEmpty())
+    fun avbState_cmdlineString_includesVbmetaOnlyOnApi26Plus() {
+        val api23 = AvbState.ORANGE.cmdlineString(api = 23)
+        assertTrue(api23.contains("androidboot.verifiedbootstate=orange"))
+        assertTrue(api23.contains("androidboot.flash.locked=0"))
+        assertFalse(api23.contains("vbmeta"))
 
-        val yellow = AvbState.YELLOW.bootProperties()
-        assertEquals("yellow", yellow["ro.boot.verifiedbootstate"])
-        assertEquals("locked", yellow["ro.boot.vbmeta.device_state"])
-        assertEquals("1", yellow["ro.boot.flash.locked"])
-        assertEquals("enforcing", yellow["ro.boot.veritymode"])
+        val api28 = AvbState.RED.cmdlineString(api = 28)
+        assertTrue(api28.contains("androidboot.verifiedbootstate=red"))
+        assertTrue(api28.contains("androidboot.veritymode=eio"))
+        assertTrue(api28.contains("androidboot.vbmeta.device_state=locked"))
+    }
 
-        val orange = AvbState.ORANGE.bootProperties()
-        assertEquals("orange", orange["ro.boot.verifiedbootstate"])
-        assertEquals("unlocked", orange["ro.boot.vbmeta.device_state"])
-        assertEquals("0", orange["ro.boot.flash.locked"])
-        assertEquals("enforcing", orange["ro.boot.veritymode"])
+    @Test
+    fun inspect_stockRecoveryWithAllFlags_enablesRecoveryScenarios() {
+        val root = tmp.newFolder("root_stock")
+        val rec = tmp.newFolder("rec_stock")
+        File(root, "system/bin").mkdirs()
+        File(root, "system/bin/rild").writeText("elf")
+        File(rec, "sbin").mkdirs()
+        File(rec, "sbin/recovery").writeBytes(
+            "ELF\u0000prompt_and_wipe_data\u0000update_package\u0000reason\u0000locale\u0000".toByteArray(Charsets.US_ASCII),
+        )
 
-        for (red in listOf(AvbState.RED_CORRUPT, AvbState.RED_NO_OS)) {
-            val props = red.bootProperties()
-            assertEquals("red", props["ro.boot.verifiedbootstate"])
-            assertEquals("locked", props["ro.boot.vbmeta.device_state"])
-            assertEquals("1", props["ro.boot.flash.locked"])
-            assertEquals("eio", props["ro.boot.veritymode"])
+        val support = FirmwareFailInspector.inspect(
+            root = root,
+            recoveryDir = rec,
+            api = 29,
+            brand = "google",
+            skin = "Pixel",
+            model = "Pixel 4",
+            buildPropSamsung = false,
+            radioEnabled = true,
+            inRecovery = false,
+            lowPowerBoot = false,
+            nativeBoot = false,
+        )
+
+        assertFalse(support.samsungUpload.supported)
+        assertEquals(FailUnsupportedReason.NOT_SAMSUNG, support.samsungUpload.reason)
+        assertTrue(support.modemCrash.supported)
+        assertTrue(support.cantLoadRecovery.supported)
+        assertTrue(support.recovery.supportsReason)
+        assertTrue(support.recovery.supportsLocale)
+        assertTrue(support.verifiedBoot.supported)
+        assertTrue(support.failedUpdate.supported)
+    }
+
+    @Test
+    fun inspect_twrpWithoutPromptAndWipe_disablesCantLoadButAllowsFailedUpdate() {
+        val root = tmp.newFolder("root_twrp")
+        val rec = tmp.newFolder("rec_twrp")
+        File(rec, "twres").mkdirs()
+        File(rec, "sbin").mkdirs()
+        File(rec, "sbin/recovery").writeBytes("ELF\u0000update_package\u0000".toByteArray(Charsets.US_ASCII))
+
+        val support = FirmwareFailInspector.inspect(
+            root = root,
+            recoveryDir = rec,
+            api = 28,
+            brand = "samsung",
+            skin = "One UI",
+            model = "SM-G973F",
+            buildPropSamsung = true,
+            radioEnabled = true,
+            inRecovery = false,
+            lowPowerBoot = false,
+            nativeBoot = false,
+        )
+
+        assertTrue(support.isSamsung)
+        assertFalse(support.samsungUpload.supported)
+        assertEquals(FailUnsupportedReason.SAMSUNG_UPLOAD_BOOTLOADER_ONLY, support.samsungUpload.reason)
+
+        assertFalse(support.cantLoadRecovery.supported)
+        assertEquals(FailUnsupportedReason.RECOVERY_NO_PROMPT_AND_WIPE, support.cantLoadRecovery.reason)
+        assertEquals("TWRP", support.cantLoadRecovery.detail)
+
+        assertTrue(support.failedUpdate.supported)
+        assertFalse(support.modemCrash.supported)
+        assertEquals(FailUnsupportedReason.NO_TELEPHONY_STACK, support.modemCrash.reason)
+    }
+
+    @Test
+    fun inspect_noRecoveryAndOldApiAndNoRil_disablesUnsupportedScenarios() {
+        val root = tmp.newFolder("root_old")
+        val rec = tmp.newFolder("rec_empty")
+        File(root, "system").mkdirs()
+        File(root, "system/build.prop").writeText("ro.radio.noril=true\n")
+        File(root, "system/bin").mkdirs()
+        File(root, "system/bin/rild").writeText("elf")
+
+        val support = FirmwareFailInspector.inspect(
+            root = root,
+            recoveryDir = rec,
+            api = 19,
+            brand = "asus",
+            skin = "AOSP",
+            model = "Nexus 7",
+            buildPropSamsung = false,
+            radioEnabled = true,
+            inRecovery = false,
+            lowPowerBoot = false,
+            nativeBoot = false,
+        )
+
+        assertFalse(support.cantLoadRecovery.supported)
+        assertEquals(FailUnsupportedReason.NO_RECOVERY_INSTALLED, support.cantLoadRecovery.reason)
+        assertFalse(support.failedUpdate.supported)
+        assertEquals(FailUnsupportedReason.NO_RECOVERY_INSTALLED, support.failedUpdate.reason)
+        assertFalse(support.verifiedBoot.supported)
+        assertEquals(FailUnsupportedReason.AVB_REQUIRES_API_23, support.verifiedBoot.reason)
+        assertFalse(support.modemCrash.supported)
+        assertEquals(FailUnsupportedReason.NO_TELEPHONY_STACK, support.modemCrash.reason)
+    }
+
+    @Test
+    fun inspect_samsungWithExplicitUploadFlag_enablesSamsungUpload() {
+        val root = tmp.newFolder("root_sam_up")
+        val rec = tmp.newFolder("rec_sam_up")
+        File(rec, "sbin").mkdirs()
+        File(rec, "sbin/recovery").writeBytes("ELF\u0000--upload_mode\u0000".toByteArray(Charsets.US_ASCII))
+
+        val support = FirmwareFailInspector.inspect(
+            root = root,
+            recoveryDir = rec,
+            api = 26,
+            brand = "samsung",
+            skin = "Samsung Experience",
+            model = "SM-G930U",
+            buildPropSamsung = true,
+            radioEnabled = false,
+            inRecovery = false,
+            lowPowerBoot = false,
+            nativeBoot = false,
+        )
+
+        assertTrue(support.samsungUpload.supported)
+        assertEquals("--upload_mode", support.recovery.uploadFlag)
+        assertFalse(support.modemCrash.supported)
+        assertEquals(FailUnsupportedReason.RADIO_DISABLED, support.modemCrash.reason)
+    }
+
+    @Test
+    fun staging_cantLoadRecovery_writesCommandAndOneShotArgs() {
+        val root = tmp.newFolder("stage_root")
+        val bin = tmp.newFolder("stage_bin")
+        val caps = RecoveryCapabilities(
+            installed = true,
+            supportsPromptAndWipe = true,
+            supportsReason = true,
+            supportsLocale = true,
+        )
+
+        val args = RecoveryFailStaging.stageCantLoadRecovery(root, bin, RecoveryCorruptReason.RESCUE_PARTY, caps)
+        assertEquals(listOf("--prompt_and_wipe_data", "--reason=RescueParty", "--locale=en-US"), args)
+
+        val cmdText = File(root, "cache/recovery/command").readText()
+        assertTrue(cmdText.contains("--prompt_and_wipe_data"))
+        assertTrue(cmdText.contains("--reason=RescueParty"))
+
+        // Consumed once and then cleared
+        assertEquals(args, RecoveryFailStaging.consumeRecoveryArgs(bin))
+        assertTrue(RecoveryFailStaging.consumeRecoveryArgs(bin).isEmpty())
+    }
+
+    @Test
+    fun staging_failedUpdate_stagesRealArtifactsAndBypassesHostOta() {
+        val root = tmp.newFolder("upd_root")
+        val bin = tmp.newFolder("upd_bin")
+        val caps = RecoveryCapabilities(installed = true, supportsUpdatePackage = true, supportsLocale = true)
+
+        // 1. Unsigned valid ZIP
+        val sigArgs = RecoveryFailStaging.stageFailedUpdate(root, bin, FailedUpdateKind.SIGNATURE_FAILED, caps)
+        assertEquals("--update_package=/cache/recovery/aemu-fail-update-sig.zip", sigArgs.first())
+        val sigZip = File(root, "cache/recovery/aemu-fail-update-sig.zip")
+        assertTrue(sigZip.isFile)
+        ZipFile(sigZip).use { zf ->
+            assertNotNull(zf.getEntry("META-INF/com/google/android/update-binary"))
+            assertNotNull(zf.getEntry("META-INF/com/google/android/updater-script"))
         }
+        val cmdText = File(root, "cache/recovery/command").readText()
+        assertTrue(RecoveryFailStaging.isFailUpdateBypassed(bin, cmdText))
+
+        // 2. Updater error 7 ZIP
+        RecoveryFailStaging.stageFailedUpdate(root, bin, FailedUpdateKind.UPDATER_ERROR_7, caps)
+        val err7Zip = File(root, "cache/recovery/aemu-fail-update-status7.zip")
+        ZipFile(err7Zip).use { zf ->
+            val script = zf.getInputStream(zf.getEntry("META-INF/com/google/android/update-binary")).readBytes().decodeToString()
+            assertTrue(script.contains("exit 7"))
+        }
+
+        // 3. Corrupt package
+        RecoveryFailStaging.stageFailedUpdate(root, bin, FailedUpdateKind.CORRUPT_PACKAGE, caps)
+        val corrupt = File(root, "cache/recovery/aemu-fail-update-corrupt.zip")
+        assertTrue(corrupt.isFile && corrupt.length() > 0)
+        assertTrue(runCatching { ZipFile(corrupt).close() }.isFailure)
+
+        // 4. Missing package
+        RecoveryFailStaging.stageFailedUpdate(root, bin, FailedUpdateKind.MISSING_PACKAGE, caps)
+        assertFalse(File(root, "cache/recovery/aemu-fail-update-missing.zip").exists())
+
+        // Normal boot cleans up temporary fail zips and fail command file
+        RecoveryFailStaging.cleanupOnNormalBoot(root, bin)
+        assertFalse(sigZip.exists())
+        assertFalse(err7Zip.exists())
+        assertFalse(corrupt.exists())
+        assertFalse(File(root, "cache/recovery/command").exists())
     }
 
     @Test
-    fun enumFromIdRoundTripsAndDefaults() {
-        for (m in BootFailMode.entries) assertEquals(m, BootFailMode.fromId(m.id))
-        assertEquals(BootFailMode.NONE, BootFailMode.fromId("nope"))
+    fun staging_cleanupPreservesUnrelatedRecoveryCommand() {
+        val root = tmp.newFolder("keep_root")
+        val bin = tmp.newFolder("keep_bin")
+        val cmd = File(root, "cache/recovery/command").apply {
+            parentFile?.mkdirs()
+            writeText("--update_package=/cache/real-ota.zip\n")
+        }
 
-        for (c in UploadCause.entries) assertEquals(c, UploadCause.fromId(c.id))
-        assertEquals(UploadCause.KERNEL_PANIC, UploadCause.fromId("nope"))
-
-        for (m in ModemCrashMode.entries) assertEquals(m, ModemCrashMode.fromId(m.id))
-        assertEquals(ModemCrashMode.SSR_RECOVER, ModemCrashMode.fromId("nope"))
-
-        for (r in RecoveryCorruptReason.entries) assertEquals(r, RecoveryCorruptReason.fromId(r.id))
-        assertEquals(RecoveryCorruptReason.DATA_CORRUPT, RecoveryCorruptReason.fromId("nope"))
-
-        for (s in FailedUpdateStyle.entries) assertEquals(s, FailedUpdateStyle.fromId(s.id))
-        assertEquals(FailedUpdateStyle.AUTO, FailedUpdateStyle.fromId("nope"))
-
-        for (r in FailedUpdateReason.entries) assertEquals(r, FailedUpdateReason.fromId(r.id))
-        assertEquals(FailedUpdateReason.SIGNATURE_FAILED, FailedUpdateReason.fromId("nope"))
+        RecoveryFailStaging.cleanupOnNormalBoot(root, bin)
+        assertTrue(cmd.isFile)
+        assertFalse(RecoveryFailStaging.isFailUpdateBypassed(bin, cmd.readText()))
     }
 
     @Test
-    fun samsungDeviceDetection() {
-        assertTrue(FailScenarioPolicy.isSamsungDevice("samsung", "", "Pixel", false))
-        assertTrue(FailScenarioPolicy.isSamsungDevice("generic", "TouchWiz", "Device", false))
-        assertTrue(FailScenarioPolicy.isSamsungDevice("generic", "One UI 6", "Device", false))
-        assertTrue(FailScenarioPolicy.isSamsungDevice("generic", "", "SM-G930U", false))
-        assertTrue(FailScenarioPolicy.isSamsungDevice("generic", "", "GT-I9500", false))
-        assertTrue(FailScenarioPolicy.isSamsungDevice("generic", "", "SC-02H", false))
-        assertTrue(FailScenarioPolicy.isSamsungDevice("google", "", "Pixel 7", true))
+    fun staging_applyAvbProcCmdline_writesAndResetsCleanly() {
+        val root = tmp.newFolder("avb_root")
+        val bin = tmp.newFolder("avb_bin")
 
-        assertFalse(FailScenarioPolicy.isSamsungDevice("google", "Pixel", "Pixel 7", false))
-        assertFalse(FailScenarioPolicy.isSamsungDevice("Sony", "Xperia", "R800i", false))
-        assertFalse(FailScenarioPolicy.isSamsungDevice("LGE", "AOSP", "Nexus 5", false))
+        // Below API 23: does not write proc/cmdline
+        RecoveryFailStaging.applyAvbProcCmdline(root, bin, AvbState.ORANGE, api = 22)
+        assertFalse(File(root, "proc/cmdline").exists())
+
+        // API 29 non-green: writes cmdline + marker
+        RecoveryFailStaging.applyAvbProcCmdline(root, bin, AvbState.ORANGE, api = 29)
+        val cmdline = File(root, "proc/cmdline")
+        assertTrue(cmdline.readText().contains("androidboot.verifiedbootstate=orange"))
+        assertTrue(RecoveryFailStaging.avbCmdlineMarker(bin).isFile)
+
+        // Reset to GREEN: restores green cmdline and clears marker
+        RecoveryFailStaging.applyAvbProcCmdline(root, bin, AvbState.GREEN, api = 29)
+        assertTrue(cmdline.readText().contains("androidboot.verifiedbootstate=green"))
+        assertFalse(RecoveryFailStaging.avbCmdlineMarker(bin).exists())
     }
 
     @Test
-    fun resolveUpdateStyleAutoAndExplicit() {
-        assertEquals(
-            FailedUpdateStyle.SAMSUNG_UPDATE_ERROR,
-            FailScenarioPolicy.resolveUpdateStyle(FailedUpdateStyle.AUTO, isSamsung = true),
-        )
-        assertEquals(
-            FailedUpdateStyle.AOSP_ERROR,
-            FailScenarioPolicy.resolveUpdateStyle(FailedUpdateStyle.AUTO, isSamsung = false),
-        )
-        assertEquals(
-            FailedUpdateStyle.SAMSUNG_SMART_SWITCH,
-            FailScenarioPolicy.resolveUpdateStyle(FailedUpdateStyle.SAMSUNG_SMART_SWITCH, isSamsung = false),
-        )
-        assertEquals(
-            FailedUpdateStyle.AB_SLOT_FAIL,
-            FailScenarioPolicy.resolveUpdateStyle(FailedUpdateStyle.AB_SLOT_FAIL, isSamsung = true),
-        )
-    }
+    fun vmSettings_roundTripsAvbState_andNormalizesLegacyValues() {
+        val original = VmSettings(avbState = AvbState.ORANGE.id)
+        val parsed = VmSettings.fromJson(original.toJson())
+        assertEquals(AvbState.ORANGE.id, parsed.avbState)
 
-    @Test
-    fun avbKeyFingerprintIsDeterministicEightHexChars() {
-        val fp1 = FailScenarioPolicy.avbKeyFingerprint("vm-1", "TQ3A.230901")
-        val fp2 = FailScenarioPolicy.avbKeyFingerprint("vm-1", "TQ3A.230901")
-        val fp3 = FailScenarioPolicy.avbKeyFingerprint("vm-2", "TQ3A.230901")
-        assertEquals(fp1, fp2)
-        assertNotEquals(fp1, fp3)
-        assertTrue(fp1.matches(Regex("[0-9a-f]{8}")))
-    }
-
-    @Test
-    fun haltsGuestPolicy() {
-        assertTrue(
-            FailScenarioPolicy.haltsGuest(
-                ActiveFailScreen.SamsungUploadMode(
-                    UploadCause.KERNEL_PANIC, "SM-G930U", "NRD90M", "G930UUEU4BQH7", "1234", "3.18", true,
-                ),
-            ),
-        )
-        assertTrue(
-            FailScenarioPolicy.haltsGuest(
-                ActiveFailScreen.ModemCrashDump("Pixel", "g5123", "Tensor", "err_fatal"),
-            ),
-        )
-        assertTrue(
-            FailScenarioPolicy.haltsGuest(
-                ActiveFailScreen.CantLoadAndroidSystem(
-                    RecoveryCorruptReason.DATA_CORRUPT, "google", "Pixel", "13", "TQ3A", "1234",
-                ),
-            ),
-        )
-        assertTrue(
-            FailScenarioPolicy.haltsGuest(
-                ActiveFailScreen.FailedUpdate(
-                    FailedUpdateStyle.AOSP_ERROR, FailedUpdateReason.SIGNATURE_FAILED, "Pixel", "TQ3A", "13", false,
-                ),
-            ),
-        )
-        assertFalse(
-            FailScenarioPolicy.haltsGuest(
-                ActiveFailScreen.AvbWarning(AvbState.ORANGE, "Pixel", "deadbeef", isBootGate = true),
-            ),
-        )
-        assertFalse(
-            FailScenarioPolicy.haltsGuest(
-                ActiveFailScreen.AvbWarning(AvbState.YELLOW, "Pixel", "deadbeef", isBootGate = true),
-            ),
-        )
-        assertFalse(
-            FailScenarioPolicy.haltsGuest(
-                ActiveFailScreen.AvbWarning(AvbState.RED_CORRUPT, "Pixel", "deadbeef", isBootGate = true),
-            ),
-        )
-        assertTrue(
-            FailScenarioPolicy.haltsGuest(
-                ActiveFailScreen.AvbWarning(AvbState.RED_NO_OS, "Pixel", "deadbeef", isBootGate = true),
-            ),
-        )
-    }
-
-    @Test
-    fun uploadRegisterDumpFormatting() {
-        val arm64Cp = FailScenarioPolicy.uploadRegisterDump(is64Bit = true, cause = UploadCause.CP_CRASH)
-        assertTrue(arm64Cp.any { it.contains("PSTATE") })
-        assertTrue(arm64Cp.any { it.contains("cpif_modem_crash") })
-
-        val arm64Wdt = FailScenarioPolicy.uploadRegisterDump(is64Bit = true, cause = UploadCause.WATCHDOG_RESET)
-        assertTrue(arm64Wdt.any { it.contains("wdt") })
-
-        val arm32Panic = FailScenarioPolicy.uploadRegisterDump(is64Bit = false, cause = UploadCause.KERNEL_PANIC)
-        assertTrue(arm32Panic.any { it.contains("CPSR") })
-        assertTrue(arm32Panic.any { it.contains("sec_debug_panic_handler") })
-    }
-
-    @Test
-    fun vmSettingsJsonRoundTripForFailSimulationFields() {
-        val original = VmSettings(
-            avbState = AvbState.RED_CORRUPT.id,
-            bootFailMode = BootFailMode.CANT_LOAD_ANDROID.id,
-        )
-        val restored = VmSettings.fromJson(original.toJson())
-        assertEquals(AvbState.RED_CORRUPT.id, restored.avbState)
-        assertEquals(BootFailMode.CANT_LOAD_ANDROID.id, restored.bootFailMode)
-
-        // Legacy JSON missing the new fields or null falls back to defaults.
-        val legacy = VmSettings.fromJson(JSONObject())
-        assertEquals(AvbState.GREEN.id, legacy.avbState)
-        assertEquals(BootFailMode.NONE.id, legacy.bootFailMode)
-        val fromNull = VmSettings.fromJson(null)
-        assertEquals(AvbState.GREEN.id, fromNull.avbState)
-        assertEquals(BootFailMode.NONE.id, fromNull.bootFailMode)
-
-        // Unknown values normalize safely back to GREEN / NONE.
-        val bad = VmSettings.fromJson(JSONObject().put("avbState", "purple").put("bootFailMode", "bogus"))
-        assertEquals(AvbState.GREEN.id, bad.avbState)
-        assertEquals(BootFailMode.NONE.id, bad.bootFailMode)
+        // Legacy persisted JSON with "red_corrupt" and removed "bootFailMode" parses cleanly
+        val legacyJson = original.toJson().put("avbState", "red_corrupt").put("bootFailMode", "samsung_upload")
+        val normalized = VmSettings.fromJson(legacyJson)
+        assertEquals(AvbState.RED.id, normalized.avbState)
     }
 }

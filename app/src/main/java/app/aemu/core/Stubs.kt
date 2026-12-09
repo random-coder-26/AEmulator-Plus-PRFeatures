@@ -210,6 +210,7 @@ class RilStub(
     @Volatile private var onConfirmed = false
 
     private fun radioOnRejected(c: LocalSocket, o: OutputStream) {
+        if (modemCrashed) return
         val sent = onSentAt
         onSentAt = 0L
         if (sent == 0L || out !== o && out != null) return
@@ -228,6 +229,7 @@ class RilStub(
     }
 
     @Volatile private var out: OutputStream? = null
+    @Volatile private var activeClient: LocalSocket? = null
     /** True while a simulated CP/modem crash is active (radio reports RADIO_STATE_UNAVAILABLE / E_RADIO_NOT_AVAILABLE). */
     @Volatile var modemCrashed: Boolean = false
         private set
@@ -240,7 +242,8 @@ class RilStub(
 
     /**
      * Simulates a cellular processor (CP) / modem crash on the RIL channel: drops any active call,
-     * switches the radio to RADIO_STATE_UNAVAILABLE, and fails subsequent RIL requests with E_RADIO_NOT_AVAILABLE
+     * sends RIL_UNSOL_MODEM_RESTART (API 23+) and RADIO_STATE_UNAVAILABLE, closes the live RIL socket
+     * so guest `RILReceiver` hits real EOS/reset, and fails subsequent requests with E_RADIO_NOT_AVAILABLE
      * until [recoverModem] is called.
      */
     fun simulateModemCrash(reason: String = "CP_CRASH") {
@@ -250,10 +253,15 @@ class RilStub(
         call = null
         callOutgoing = false
         log("radio: simulated CP/modem crash ($reason)" + if (slot == 0) "" else " (SIM slot ${slot + 1})")
-        val legacy = out ?: return
-        if (hadCall) unsol(legacy, UNSOL_RESPONSE_CALL_STATE_CHANGED, ByteArray(0))
-        unsol(legacy, UNSOL_RADIO_STATE_CHANGED, le(RADIO_STATE_UNAVAILABLE))
-        unsol(legacy, UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, ByteArray(0))
+        val legacy = out
+        if (legacy != null) {
+            if (hadCall) unsol(legacy, UNSOL_RESPONSE_CALL_STATE_CHANGED, ByteArray(0))
+            if (api >= 23) unsol(legacy, UNSOL_MODEM_RESTART, str(reason))
+            unsol(legacy, UNSOL_RADIO_STATE_CHANGED, le(RADIO_STATE_UNAVAILABLE))
+            unsol(legacy, UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, ByteArray(0))
+        }
+        // Close the live client socket so com.android.phone's RILReceiver experiences a genuine rild disconnect.
+        activeClient?.let { client -> runCatching { client.close() } }
     }
 
     /** Recovers the fake modem after [simulateModemCrash], notifying telephony that radio & SIM are back online. */
@@ -399,15 +407,18 @@ class RilStub(
     private fun serveOne(c: LocalSocket) {
         val o = c.outputStream
         val now = System.currentTimeMillis()
-        synchronized(connects) {
-            connects.addLast(now)
-            while (connects.isNotEmpty() && now - connects.first() > 60_000) connects.removeFirst()
-            if (!safeMode && connects.size > onStates.size + 4) {
-                safeMode = true
-                log("radio: telephony keeps restarting, modem switched to \"radio unavailable\"")
+        if (!modemCrashed) {
+            synchronized(connects) {
+                connects.addLast(now)
+                while (connects.isNotEmpty() && now - connects.first() > 60_000) connects.removeFirst()
+                if (!safeMode && connects.size > onStates.size + 4) {
+                    safeMode = true
+                    log("radio: telephony keeps restarting, modem switched to \"radio unavailable\"")
+                }
             }
         }
         if (safeMode) { serveUnavailable(c); return }
+        activeClient = c
         out = o
         if (api >= 14) unsol(o, UNSOL_RIL_CONNECTED, ints(RIL_VERSION))
         unsol(o, UNSOL_RADIO_STATE_CHANGED, le(if (modemCrashed) RADIO_STATE_UNAVAILABLE else 0))
@@ -439,6 +450,7 @@ class RilStub(
             if (request == RIL_REQUEST_ANSWER || request == RIL_REQUEST_DIAL || request in HANGUPS) unsol(o, UNSOL_RESPONSE_CALL_STATE_CHANGED, ByteArray(0))
         }
         radioOnRejected(c, o)
+        if (activeClient === c) activeClient = null
         if (out === o) { out = null; call = null; callOutgoing = false; callGen.incrementAndGet() }
     }
 
@@ -758,6 +770,7 @@ class RilStub(
         private const val CDMA_SID = "1"
         private const val CDMA_NID = "65535"
         private const val UNSOL_RIL_CONNECTED = 1034
+        private const val UNSOL_MODEM_RESTART = 1042
         private const val E_GENERIC_FAILURE = 2
         private const val E_RADIO_NOT_AVAILABLE = 1
         private const val RADIO_STATE_UNAVAILABLE = 1

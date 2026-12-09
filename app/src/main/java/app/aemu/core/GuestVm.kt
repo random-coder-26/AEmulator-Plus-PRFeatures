@@ -738,10 +738,12 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             log("recovery: tracing system calls into run/recovery.trace")
             listOf("-strace", "-D", File(paths.bin, "recovery.trace").absolutePath)
         } else emptyList()
+        val recArgs = RecoveryFailStaging.consumeRecoveryArgs(paths.bin)
+        if (recArgs.isNotEmpty()) log("recovery: staged arguments: ${recArgs.joinToString(" ")}")
         val cmd = when {
-            img.arch == GuestArch.ARM && img.settings.native32 && CpuInfo.hasAArch32 && !is64 -> listOf(File(r, "sbin/recovery").absolutePath)
-            is64 -> listOf(qemu.absolutePath, "/sbin/recovery", File(r, "sbin/recovery").absolutePath)
-            else -> listOf(qemu.absolutePath, "-L", r.absolutePath, "-0", "/sbin/recovery") + trace + File(r, "sbin/recovery").absolutePath
+            img.arch == GuestArch.ARM && img.settings.native32 && CpuInfo.hasAArch32 && !is64 -> listOf(File(r, "sbin/recovery").absolutePath) + recArgs
+            is64 -> listOf(qemu.absolutePath, "/sbin/recovery", File(r, "sbin/recovery").absolutePath) + recArgs
+            else -> listOf(qemu.absolutePath, "-L", r.absolutePath, "-0", "/sbin/recovery") + trace + File(r, "sbin/recovery").absolutePath + recArgs
         }
         val pb = ProcessBuilder(cmd)
             .directory(r).redirectErrorStream(true).redirectOutput(File(paths.bin, "recovery.out"))
@@ -862,6 +864,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
 
     private fun doBoot() {
         paths.bin.mkdirs()
+        RecoveryFailStaging.cleanupOnNormalBoot(paths.root, paths.bin)
         x86Proto8AtBoot = BinderProtocol.x86Learned8(paths.bin)
         runCatching { logFile.writeText("") }
         log("image \"${img.name}\": ${img.displayVersion}, ${img.skin}, engine ${engine.title}")
@@ -1138,10 +1141,11 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             for ((k, v) in derived) if (k !in extraBoot) { overrides[k] = v; log("props: $k=$v (derived from the imported partition properties)") }
         }.onFailure { log("props: imports not read: ${it.message ?: it.cause?.message ?: it.javaClass.name}" + (it.cause?.let { c -> " (cause ${c.javaClass.simpleName})" } ?: "")) }
         val avbState = AvbState.fromId(s.avbState)
-        if (avbState.isNonGreen) {
-            val avbProps = avbState.bootProperties()
+        RecoveryFailStaging.applyAvbProcCmdline(paths.root, paths.bin, avbState, img.api)
+        if (avbState.isNonGreen && img.api >= AvbState.MIN_API) {
+            val avbProps = avbState.bootProperties(img.api, isSamsungDevice())
             for ((k, v) in avbProps) if (k !in extraBoot) overrides[k] = v
-            log("avb: simulated verified boot state ${avbState.id} (${avbProps.entries.joinToString { "${it.key}=${it.value}" }})")
+            log("avb: verified boot state ${avbState.id} (${avbProps.entries.joinToString { "${it.key}=${it.value}" }})")
         }
         overrides.putAll(extraBoot)
         // Added for AEmulator Plus (2026-12-02): ro.crypto.state. On a phone init's mount_all sets it ("unencrypted" / "encrypted")
@@ -3970,9 +3974,24 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (ril.setNetworkType(tech) && ril.modernHal && settings.sim.present) applyPreferredNetworkType()
     }
 
-    /** True when this VM represents a Samsung firmware (Samsung Upload Mode / Smart Switch fail scenarios). */
+    /** True when this VM represents a Samsung firmware. */
     fun isSamsungDevice(): Boolean =
         FailScenarioPolicy.isSamsungDevice(img.brand, img.skin, img.model, CscImport.isSamsung(paths.root))
+
+    /** Inspects the currently open firmware to determine which real failure triggers it supports. */
+    fun failSupport(): FirmwareFailSupport = FirmwareFailInspector.inspect(
+        root = paths.root,
+        recoveryDir = RecoveryImage.dir(paths),
+        api = img.api,
+        brand = img.brand,
+        skin = img.skin,
+        model = img.model,
+        buildPropSamsung = CscImport.isSamsung(paths.root),
+        radioEnabled = settings.radio,
+        inRecovery = recoveryMode,
+        lowPowerBoot = lowPowerBoot,
+        nativeBoot = nativeBoot,
+    )
 
     /** True while a simulated CP/modem crash is holding telephony offline. */
     @Volatile var modemCrashed: Boolean = false

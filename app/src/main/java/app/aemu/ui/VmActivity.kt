@@ -197,29 +197,20 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.aemu.core.ActiveFailScreen
 import app.aemu.core.AvbState
 import app.aemu.core.BluetoothPermissions
-import app.aemu.core.BootFailMode
 import app.aemu.core.Engine
-import app.aemu.core.FailScenarioPolicy
-import app.aemu.core.FailedUpdateReason
-import app.aemu.core.FailedUpdateStyle
 import app.aemu.core.GuestLog
 import app.aemu.core.GuestVm
-import app.aemu.core.ModemCrashMode
 import app.aemu.core.NetworkType
 import app.aemu.core.ImageStore
 import app.aemu.core.InputService
-import app.aemu.core.RecoveryCorruptReason
+import app.aemu.core.RecoveryFailStaging
 import app.aemu.core.SplitLayout
 import app.aemu.core.TabRegistry
-import app.aemu.core.UploadCause
-import app.aemu.core.VmSettings
 import app.aemu.core.VmSlots
 import app.aemu.core.Keeper
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlin.concurrent.thread
 import app.aemu.core.DisplayGeometry
 import androidx.compose.runtime.DisposableEffect
@@ -360,130 +351,8 @@ open class VmActivity : ComponentActivity() {
         }
     }
 
-    private var activeFailScreen by mutableStateOf<ActiveFailScreen?>(null)
     private var modemCrashed by mutableStateOf(false)
     private var modemListener: ((Boolean) -> Unit)? = null
-    private val failKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 16)
-    private var failScreenView: ComposeView? = null
-
-    private fun setFailScreen(screen: ActiveFailScreen?) {
-        activeFailScreen = screen
-        failScreenView?.visibility = if (screen != null) View.VISIBLE else View.GONE
-    }
-
-    private fun effectiveBaseband(): String =
-        vm.settings.baseband.ifBlank { VmSettings.defaultBaseband(vm.img.api) }
-
-    private fun effectiveSerial(): String =
-        vm.settings.serial.ifBlank { VmSettings.DEFAULT_SERIAL }
-
-    private fun effectiveKernel(): String =
-        vm.settings.kernel.ifBlank { VmSettings.DEFAULT_KERNEL }
-
-    private fun effectiveSocName(): String =
-        vm.settings.socCustom?.model?.takeIf { it.isNotBlank() }
-            ?: vm.settings.soc.takeIf { it.isNotBlank() && it != "custom" }
-            ?: vm.settings.hardware.takeIf { it.isNotBlank() }
-            ?: if (vm.isSamsungDevice()) "Exynos" else "Snapdragon"
-
-    private fun is64BitGuest(): Boolean =
-        vm.img.abi.contains("64") || vm.img.arch.name.contains("64")
-
-    private fun buildAvbScreen(avb: AvbState, isBootGate: Boolean): ActiveFailScreen.AvbWarning =
-        ActiveFailScreen.AvbWarning(
-            state = avb,
-            model = vm.img.model.ifBlank { vm.img.name },
-            keyFingerprint = FailScenarioPolicy.avbKeyFingerprint(vm.img.id, vm.img.buildId),
-            isBootGate = isBootGate,
-        )
-
-    private fun buildFailScreenForBootFail(mode: BootFailMode): ActiveFailScreen? = when (mode) {
-        BootFailMode.NONE -> null
-        BootFailMode.CANT_LOAD_ANDROID -> ActiveFailScreen.CantLoadAndroidSystem(
-            reason = RecoveryCorruptReason.DATA_CORRUPT,
-            brand = vm.img.brand,
-            model = vm.img.model.ifBlank { vm.img.name },
-            release = vm.img.release,
-            buildId = vm.img.buildId,
-            serial = effectiveSerial(),
-            allowRealDataWipe = false,
-        )
-        BootFailMode.SAMSUNG_UPLOAD -> ActiveFailScreen.SamsungUploadMode(
-            cause = UploadCause.KERNEL_PANIC,
-            model = vm.img.model.ifBlank { vm.img.name },
-            buildId = vm.img.buildId,
-            baseband = effectiveBaseband(),
-            serial = effectiveSerial(),
-            kernel = effectiveKernel(),
-            is64Bit = is64BitGuest(),
-        )
-        BootFailMode.FAILED_UPDATE -> ActiveFailScreen.FailedUpdate(
-            style = FailedUpdateStyle.AUTO,
-            reason = FailedUpdateReason.SIGNATURE_FAILED,
-            model = vm.img.model.ifBlank { vm.img.name },
-            buildId = vm.img.buildId,
-            release = vm.img.release,
-            isSamsung = vm.isSamsungDevice(),
-            simulateProgressFirst = true,
-        )
-    }
-
-    private fun triggerFailScreen(screen: ActiveFailScreen) {
-        heldNavKeys.releaseAll()
-        val label = when (screen) {
-            is ActiveFailScreen.SamsungUploadMode -> "Samsung Upload Mode (${screen.cause.banner})"
-            is ActiveFailScreen.ModemCrashDump -> "Modem/CP CrashDump (${screen.reason})"
-            is ActiveFailScreen.CantLoadAndroidSystem -> "Can't load Android system (${screen.reason.id})"
-            is ActiveFailScreen.AvbWarning -> "AVB ${screen.state.id} warning (bootGate=${screen.isBootGate})"
-            is ActiveFailScreen.FailedUpdate -> "Failed update (${screen.style.id}, ${screen.reason.code})"
-        }
-        vm.log("fail-sim: entering $label")
-        setFailScreen(screen)
-        if (FailScenarioPolicy.haltsGuest(screen) &&
-            (vm.state == GuestVm.State.RUNNING || vm.state == GuestVm.State.BOOTING || vm.state == GuestVm.State.PREPARING)
-        ) {
-            thread(name = "vm-fail-halt") { runCatching { vm.stop() } }
-        }
-    }
-
-    private fun continueFromAvbGate() {
-        val current = activeFailScreen as? ActiveFailScreen.AvbWarning ?: return
-        setFailScreen(null)
-        if (!current.isBootGate) return
-        val bootFail = BootFailMode.fromId(vm.settings.bootFailMode)
-        if (bootFail != BootFailMode.NONE) {
-            buildFailScreenForBootFail(bootFail)?.let { triggerFailScreen(it); return }
-        }
-        if (vm.state == GuestVm.State.STOPPED || vm.state == GuestVm.State.FAILED) {
-            thread(name = "vm-boot") { vm.boot() }
-        }
-    }
-
-    private fun clearBootFailureAndReboot() {
-        if (!endingVm.compareAndSet(false, true)) return
-        heldNavKeys.releaseAll()
-        val id = vm.img.id
-        val ctx = applicationContext
-        thread(name = "vm-fail-clear-reboot") {
-            runCatching { vm.stop() }
-            VmHost.vm = null
-            runCatching {
-                ImageStore.update(ctx, id) { img ->
-                    if (AvbState.fromId(img.settings.avbState).isNonGreen ||
-                        BootFailMode.fromId(img.settings.bootFailMode) != BootFailMode.NONE
-                    ) {
-                        img.copy(
-                            settings = img.settings.copy(
-                                avbState = AvbState.GREEN.id,
-                                bootFailMode = BootFailMode.NONE.id,
-                            ),
-                        )
-                    } else img
-                }
-            }
-            runOnUiThread { restartProcess(id, false) }
-        }
-    }
 
     private fun applyAvbAndReboot(newState: AvbState) {
         if (!endingVm.compareAndSet(false, true)) return
@@ -502,43 +371,9 @@ open class VmActivity : ComponentActivity() {
         }
     }
 
-    private fun handleWipeDataAndReboot(realWipe: Boolean) {
-        if (!endingVm.compareAndSet(false, true)) return
-        heldNavKeys.releaseAll()
-        val id = vm.img.id
-        val ctx = applicationContext
-        thread(name = "vm-fail-wipe-reboot") {
-            runCatching { vm.stop() }
-            VmHost.vm = null
-            if (realWipe) {
-                vm.log("fail-sim: wiping /data for $id (factory data reset)")
-                runCatching { ImageStore.resetData(ctx, id) }
-            }
-            runCatching {
-                ImageStore.update(ctx, id) { img ->
-                    if (BootFailMode.fromId(img.settings.bootFailMode) == BootFailMode.CANT_LOAD_ANDROID) {
-                        img.copy(settings = img.settings.copy(bootFailMode = BootFailMode.NONE.id))
-                    } else img
-                }
-            }
-            runOnUiThread { restartProcess(id, false) }
-        }
-    }
-
     private fun bootIfStopped() {
         if (vm.state == GuestVm.State.STOPPED || vm.state == GuestVm.State.FAILED) {
             if (vm.recoveryMode) app.aemu.core.OtaRecovery.pending(vm.paths)?.let { installPendingOta(it); return }
-            if (!vm.recoveryMode && !vm.lowPowerBoot) {
-                val avb = AvbState.fromId(vm.settings.avbState)
-                if (avb.isNonGreen) {
-                    triggerFailScreen(buildAvbScreen(avb, isBootGate = true))
-                    return
-                }
-                val bootFail = BootFailMode.fromId(vm.settings.bootFailMode)
-                if (bootFail != BootFailMode.NONE) {
-                    buildFailScreenForBootFail(bootFail)?.let { triggerFailScreen(it); return }
-                }
-            }
             thread(name = "vm-boot") { vm.boot() }
         }
     }
@@ -706,25 +541,6 @@ open class VmActivity : ComponentActivity() {
         }
         box.addView(textureView, FrameLayout.LayoutParams(-1, -1))
         box.addView(guest, FrameLayout.LayoutParams(-1, -1))
-        failScreenView = ComposeView(this).apply {
-            visibility = View.GONE
-            setContent {
-                AemuTheme(forceDark = true) {
-                    activeFailScreen?.let { screen ->
-                        FailScenarioScreen(
-                            screen = screen,
-                            keyEvents = failKeyEvents,
-                            hasRecovery = app.aemu.core.RecoveryImage.installed(vm.paths),
-                            onContinueBoot = { continueFromAvbGate() },
-                            onReboot = { rec -> rebootVm(rec) },
-                            onPowerOff = { stopVm() },
-                            onWipeDataAndReboot = { realWipe -> handleWipeDataAndReboot(realWipe) },
-                        )
-                    }
-                }
-            }
-        }
-        box.addView(failScreenView, FrameLayout.LayoutParams(-1, -1))
         // the theme's frame picture, behind the guest screen
         frameView = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }
         root.addView(frameView, FrameLayout.LayoutParams(-1, -1))
@@ -900,7 +716,7 @@ open class VmActivity : ComponentActivity() {
                 when (VmUiPolicy.back(showLog, vm.settings.hideMenuButton)) {
                     VmUiPolicy.BackAction.CLOSE_LOG -> { showLog = false; menuOpen = false }
                     VmUiPolicy.BackAction.OPEN_MENU -> menuOpen = true
-                    VmUiPolicy.BackAction.GUEST_BACK -> if (activeFailScreen == null) vm.input.press(InputService.KEY_BACK)
+                    VmUiPolicy.BackAction.GUEST_BACK -> vm.input.press(InputService.KEY_BACK)
                 }
             }
         })
@@ -1071,22 +887,15 @@ open class VmActivity : ComponentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val code = map(keyCode) ?: return super.onKeyDown(keyCode, event)
-        if (activeFailScreen != null) {
-            if (event.repeatCount == 0) failKeyEvents.tryEmit(code)
-            return true
-        }
         if (event.repeatCount == 0) vm.input.key(code, true)
         return true
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         val code = map(keyCode) ?: return super.onKeyUp(keyCode, event)
-        if (activeFailScreen != null) return true
         vm.input.key(code, false)
         return true
     }
-
-    private fun recoveryKeys() = ::vm.isInitialized && (vm.recoveryMode || activeFailScreen != null)
 
     private fun map(k: Int): Int? = if (::vm.isInitialized && LegacyFirmware.isPreRelease(vm.img.release)) LegacyKeys.fromAndroid(k) else when (k) {
         KeyEvent.KEYCODE_VOLUME_UP -> InputService.KEY_VOLUMEUP
@@ -1094,10 +903,10 @@ open class VmActivity : ComponentActivity() {
         KeyEvent.KEYCODE_MENU -> InputService.KEY_MENU
         KeyEvent.KEYCODE_SEARCH -> InputService.KEY_SEARCH
         // a keyboard or D-pad on the host drives the recovery's menu (CWM and stock take arrows/Enter as well as volume/power)
-        KeyEvent.KEYCODE_DPAD_UP -> if (recoveryKeys()) InputService.KEY_UP else null
-        KeyEvent.KEYCODE_DPAD_DOWN -> if (recoveryKeys()) InputService.KEY_DOWN else null
+        KeyEvent.KEYCODE_DPAD_UP -> if (::vm.isInitialized && vm.recoveryMode) InputService.KEY_UP else null
+        KeyEvent.KEYCODE_DPAD_DOWN -> if (::vm.isInitialized && vm.recoveryMode) InputService.KEY_DOWN else null
         KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER ->
-            if (recoveryKeys()) InputService.KEY_ENTER else null
+            if (::vm.isInitialized && vm.recoveryMode) InputService.KEY_ENTER else null
         else -> null
     }
 
@@ -1113,7 +922,6 @@ open class VmActivity : ComponentActivity() {
             ledListener?.let { vm.lights.removeOnChange(it) }
             modemListener?.let { vm.removeOnModemCrash(it) }
         }
-        failScreenView = null
         tabCloseReceiver?.let { runCatching { unregisterReceiver(it) } }
         tabCloseReceiver = null
         tabStripView = null
@@ -1563,18 +1371,6 @@ open class VmActivity : ComponentActivity() {
     private fun screenshot() {
         val g = guest
         val vmId = vm.img.id
-        val fsv = failScreenView
-        if (activeFailScreen != null && fsv != null && fsv.width > 0 && fsv.height > 0) {
-            val bmp = android.graphics.Bitmap.createBitmap(fsv.width, fsv.height, android.graphics.Bitmap.Config.ARGB_8888)
-            val canvas = android.graphics.Canvas(bmp)
-            fsv.draw(canvas)
-            thread {
-                val saved = runCatching { app.aemu.core.Screenshot.takeBitmap(this, vmId, bmp, g.w, g.h) }.getOrNull()
-                bmp.recycle()
-                toast(if (saved != null) getString(R.string.m_screenshot_saved, saved) else getString(R.string.m_failed))
-            }
-            return
-        }
         val fmt = if (vm.recoveryMode) vm.recoveryFormat else g.format
         // in-app GPU bridge: the guest never writes fb0, the frame only exists on the SurfaceView
         if (g.passthrough && gpuFrameReady()) {
@@ -2243,12 +2039,12 @@ open class VmActivity : ComponentActivity() {
             }
         }
         // recovery is "running" too, but has no Android behind am/pm/settings
-        val running = state == GuestVm.State.RUNNING && !vm.recoveryMode && activeFailScreen == null
+        val running = state == GuestVm.State.RUNNING && !vm.recoveryMode
         // shell and adb only need the guest's adbd, which is up long before the boot is over
-        val adbReady = app.aemu.core.VmUiPolicy.adbAvailable(state.name, adbdUp, vm.recoveryMode) && activeFailScreen == null
+        val adbReady = app.aemu.core.VmUiPolicy.adbAvailable(state.name, adbdUp, vm.recoveryMode)
         // screenshots and recordings only read the frame that is on the screen (fb0 or the GL surface): they need no booted Android,
         // so they work through the boot animation and in recovery too
-        val canCapture = state == GuestVm.State.BOOTING || state == GuestVm.State.RUNNING || activeFailScreen != null
+        val canCapture = state == GuestVm.State.BOOTING || state == GuestVm.State.RUNNING
         var seconds by remember { mutableStateOf(0L) }
         var romNote by remember { mutableStateOf(vm.pendingNote) }
         LaunchedEffect(vm) { while (true) { romNote = vm.pendingNote; delay(500) } }
@@ -2293,12 +2089,11 @@ open class VmActivity : ComponentActivity() {
         val preparing = state == GuestVm.State.PREPARING
         val booting = state == GuestVm.State.BOOTING
         val preparationMinimized = preparing && cardOverride == true
-        val bootCard = state != GuestVm.State.RUNNING && !showLog && !preparationMinimized && activeFailScreen == null
+        val bootCard = state != GuestVm.State.RUNNING && !showLog && !preparationMinimized
         // MMI/FTM builds ignore Back/Home/Recents/Menu: unless the user chose buttons, show volume + power
-        // Recovery and simulated failure screens are driven by hardware keys too (and the strip must exist even when the user hid the navbar)
-        val failModeKeys = activeFailScreen != null
+        // Recovery is driven by hardware keys too (and the strip must exist even when the user hid the navbar)
         val navSetting = when {
-            (vm.recoveryMode || failModeKeys) && vm.settings.navButtons == NavControls.DEFAULT_BUTTONS -> NavControls.RECOVERY_BUTTONS
+            vm.recoveryMode && vm.settings.navButtons == NavControls.DEFAULT_BUTTONS -> NavControls.RECOVERY_BUTTONS
             vm.nativeBoot && vm.settings.navButtons == NavControls.DEFAULT_BUTTONS -> NavControls.MMI_BUTTONS
             else -> vm.settings.navButtons
         }
@@ -2316,7 +2111,7 @@ open class VmActivity : ComponentActivity() {
         val skinKeypad = themeKeys.any { it is SkinAction.Pad && it.group == PadGroup.KEYPAD }
         val skinGamepad = themeKeys.any { it is SkinAction.Pad && it.group == PadGroup.GAMEPAD }
         val skinSpen = themeKeys.any { it is SkinAction.SPen || it is SkinAction.SPenButton }
-        val showButtons = (vm.settings.showNavBar || vm.recoveryMode || failModeKeys || softButtons) && buttons.isNotEmpty() && (!skinNav || vm.recoveryMode || failModeKeys)
+        val showButtons = (vm.settings.showNavBar || vm.recoveryMode || softButtons) && buttons.isNotEmpty() && (!skinNav || vm.recoveryMode)
         // "Go to recovery" (leave the stock recovery's "No command" screen): only in a stock recovery, whatever the settings
         val stockRecovery = remember(vm.recoveryMode) { vm.recoveryMode && app.aemu.core.RecoveryImage.kind(vm.paths) == app.aemu.core.RecoveryImage.Kind.STOCK }
         // Extra input methods (VM settings): the keypad is always available; mouse and keyboard needs the shim engine
@@ -2395,7 +2190,7 @@ open class VmActivity : ComponentActivity() {
                 }
             }
 
-            if (!showLog && activeFailScreen == null && (preparationMinimized || (booting && vm.screenUpAt == 0L))) {
+            if (!showLog && (preparationMinimized || (booting && vm.screenUpAt == 0L))) {
                 val expandPreparation = if (preparationMinimized) Modifier.clickable { cardOverride = false } else Modifier
 
                 Row(
@@ -2460,13 +2255,13 @@ open class VmActivity : ComponentActivity() {
                         onClick = { menu = false; minimizeTab() })
                     HorizontalDivider()
                     DropdownMenuItem(text = { Text(stringResource(R.string.vol_up)) }, leadingIcon = { Icon(Icons.Rounded.VolumeUp, null) },
-                        onClick = { if (activeFailScreen != null) failKeyEvents.tryEmit(InputService.KEY_VOLUMEUP) else vm.input.press(InputService.KEY_VOLUMEUP) })
+                        onClick = { vm.input.press(InputService.KEY_VOLUMEUP) })
                     DropdownMenuItem(text = { Text(stringResource(R.string.vol_down)) }, leadingIcon = { Icon(Icons.Rounded.VolumeDown, null) },
-                        onClick = { if (activeFailScreen != null) failKeyEvents.tryEmit(InputService.KEY_VOLUMEDOWN) else vm.input.press(InputService.KEY_VOLUMEDOWN) })
+                        onClick = { vm.input.press(InputService.KEY_VOLUMEDOWN) })
                     DropdownMenuItem(text = { Text(stringResource(R.string.power)) }, leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, null) },
-                        onClick = { menu = false; if (activeFailScreen != null) failKeyEvents.tryEmit(InputService.KEY_POWER) else vm.input.press(InputService.KEY_POWER) })
+                        onClick = { menu = false; vm.input.press(InputService.KEY_POWER) })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_power_menu)) }, leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, null) },
-                        onClick = { menu = false; if (activeFailScreen != null) failKeyEvents.tryEmit(InputService.KEY_POWER) else vm.input.press(InputService.KEY_POWER, 1500) })
+                        onClick = { menu = false; vm.input.press(InputService.KEY_POWER, 1500) })
                     if (!vm.settings.motionSensors) DropdownMenuItem(text = { Text(stringResource(R.string.m_rotate_screen)) }, leadingIcon = { Icon(Icons.Rounded.ScreenRotation, null) },
                         enabled = running && vm.img.api in 9..25 && !vm.img.sensorsOff && !vm.recoveryMode && !vm.nativeUi,
                         onClick = { menu = false; rotateScreen() })
@@ -2529,8 +2324,6 @@ open class VmActivity : ComponentActivity() {
                                 toast(getString(R.string.fail_modem_recovered_toast))
                             }
                         })
-                    if (activeFailScreen != null) DropdownMenuItem(text = { Text(stringResource(R.string.m_fail_clear_reboot)) }, leadingIcon = { Icon(Icons.Rounded.RestartAlt, null) },
-                        onClick = { menu = false; clearBootFailureAndReboot() })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_netdebug)) }, leadingIcon = { Icon(Icons.Rounded.Lan, null) },
                         enabled = vm.settings.netDebug, onClick = { menu = false; dialog = Dlg.NETDEBUG })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_adb)) }, leadingIcon = { Icon(Icons.Rounded.Lan, null) },
@@ -2600,108 +2393,68 @@ open class VmActivity : ComponentActivity() {
                     dialog = Dlg.NONE
                     installHostApp(hostApp)
                 }
-                Dlg.FAIL_SIM -> FailScenarioDialog(
-                    isSamsung = vm.isSamsungDevice(),
-                    radioEnabled = vm.settings.radio,
-                    inRecovery = vm.recoveryMode,
-                    modemCrashed = modemCrashed,
-                    hasActiveFailScreen = activeFailScreen != null,
-                    currentAvbState = AvbState.fromId(vm.settings.avbState),
-                    onTriggerSamsungUpload = { cause ->
-                        dialog = Dlg.NONE
-                        triggerFailScreen(
-                            ActiveFailScreen.SamsungUploadMode(
-                                cause = cause,
-                                model = vm.img.model.ifBlank { vm.img.name },
-                                buildId = vm.img.buildId,
-                                baseband = effectiveBaseband(),
-                                serial = effectiveSerial(),
-                                kernel = effectiveKernel(),
-                                is64Bit = is64BitGuest(),
-                            ),
-                        )
-                    },
-                    onTriggerModemCrash = { mode ->
-                        dialog = Dlg.NONE
-                        if (mode == ModemCrashMode.FATAL_CRASH_SCREEN) {
-                            if (vm.isSamsungDevice()) {
-                                triggerFailScreen(
-                                    ActiveFailScreen.SamsungUploadMode(
-                                        cause = UploadCause.CP_CRASH,
-                                        model = vm.img.model.ifBlank { vm.img.name },
-                                        buildId = vm.img.buildId,
-                                        baseband = effectiveBaseband(),
-                                        serial = effectiveSerial(),
-                                        kernel = effectiveKernel(),
-                                        is64Bit = is64BitGuest(),
-                                    ),
-                                )
-                            } else {
-                                triggerFailScreen(
-                                    ActiveFailScreen.ModemCrashDump(
-                                        model = vm.img.model.ifBlank { vm.img.name },
-                                        baseband = effectiveBaseband(),
-                                        soc = effectiveSocName(),
-                                        reason = "err_fatal: modem_proc/rrc/lte_rrc_controller.c:1428",
-                                    ),
-                                )
+                Dlg.FAIL_SIM -> {
+                    val support = remember(vm.img.id, vm.recoveryMode, vm.settings.radio) { vm.failSupport() }
+                    FailScenarioDialog(
+                        support = support,
+                        modemCrashed = modemCrashed,
+                        currentAvbState = AvbState.fromId(vm.settings.avbState),
+                        onTriggerSamsungUpload = { flag ->
+                            dialog = Dlg.NONE
+                            thread(name = "vm-stage-upload") {
+                                runCatching { RecoveryFailStaging.stageRecoveryFlag(vm.paths.root, vm.paths.bin, flag) }
+                                runOnUiThread { rebootVm(recovery = true) }
                             }
-                        } else {
+                        },
+                        onTriggerModemCrash = { mode ->
+                            dialog = Dlg.NONE
                             thread(name = "vm-modem-crash") {
                                 vm.simulateModemCrash(mode)
                                 toast(getString(R.string.fail_modem_crashed_toast))
                             }
-                        }
-                    },
-                    onRecoverModem = {
-                        dialog = Dlg.NONE
-                        thread(name = "vm-modem-recover") {
-                            vm.recoverModem()
-                            toast(getString(R.string.fail_modem_recovered_toast))
-                        }
-                    },
-                    onTriggerCantLoadRecovery = { reason, allowRealWipe ->
-                        dialog = Dlg.NONE
-                        triggerFailScreen(
-                            ActiveFailScreen.CantLoadAndroidSystem(
-                                reason = reason,
-                                brand = vm.img.brand,
-                                model = vm.img.model.ifBlank { vm.img.name },
-                                release = vm.img.release,
-                                buildId = vm.img.buildId,
-                                serial = effectiveSerial(),
-                                allowRealDataWipe = allowRealWipe,
-                            ),
-                        )
-                    },
-                    onPreviewAvb = { avb ->
-                        dialog = Dlg.NONE
-                        triggerFailScreen(buildAvbScreen(avb, isBootGate = false))
-                    },
-                    onApplyAvbAndReboot = { avb ->
-                        dialog = Dlg.NONE
-                        applyAvbAndReboot(avb)
-                    },
-                    onTriggerFailedUpdate = { style, reason, simulateProgress ->
-                        dialog = Dlg.NONE
-                        triggerFailScreen(
-                            ActiveFailScreen.FailedUpdate(
-                                style = style,
-                                reason = reason,
-                                model = vm.img.model.ifBlank { vm.img.name },
-                                buildId = vm.img.buildId,
-                                release = vm.img.release,
-                                isSamsung = vm.isSamsungDevice(),
-                                simulateProgressFirst = simulateProgress,
-                            ),
-                        )
-                    },
-                    onExitFailScreenReboot = {
-                        dialog = Dlg.NONE
-                        clearBootFailureAndReboot()
-                    },
-                    onDismiss = { dialog = Dlg.NONE },
-                )
+                        },
+                        onRecoverModem = {
+                            dialog = Dlg.NONE
+                            thread(name = "vm-modem-recover") {
+                                vm.recoverModem()
+                                toast(getString(R.string.fail_modem_recovered_toast))
+                            }
+                        },
+                        onTriggerCantLoadRecovery = { reason ->
+                            dialog = Dlg.NONE
+                            thread(name = "vm-stage-corrupt") {
+                                runCatching {
+                                    RecoveryFailStaging.stageCantLoadRecovery(
+                                        rootDir = vm.paths.root,
+                                        binDir = vm.paths.bin,
+                                        reason = reason,
+                                        caps = support.recovery,
+                                    )
+                                }
+                                runOnUiThread { rebootVm(recovery = true) }
+                            }
+                        },
+                        onApplyAvbAndReboot = { avb ->
+                            dialog = Dlg.NONE
+                            applyAvbAndReboot(avb)
+                        },
+                        onTriggerFailedUpdate = { kind ->
+                            dialog = Dlg.NONE
+                            thread(name = "vm-stage-fail-update") {
+                                runCatching {
+                                    RecoveryFailStaging.stageFailedUpdate(
+                                        rootDir = vm.paths.root,
+                                        binDir = vm.paths.bin,
+                                        kind = kind,
+                                        caps = support.recovery,
+                                    )
+                                }
+                                runOnUiThread { rebootVm(recovery = true) }
+                            }
+                        },
+                        onDismiss = { dialog = Dlg.NONE },
+                    )
+                }
                 Dlg.NONE -> {}
             }
 
@@ -2740,9 +2493,9 @@ open class VmActivity : ComponentActivity() {
                     }
                     key(button, code) {
                         HoloNavButton(button, stringResource(button.labelRes()),
-                            onClick = { if (activeFailScreen != null) failKeyEvents.tryEmit(code) else vm.input.press(code) },
-                            onDown = { if (activeFailScreen != null) failKeyEvents.tryEmit(code) else heldNavKeys.down(code) },
-                            onUp = { if (activeFailScreen == null) heldNavKeys.up(code) },
+                            onClick = { vm.input.press(code) },
+                            onDown = { heldNavKeys.down(code) },
+                            onUp = { heldNavKeys.up(code) },
                             iconRotation = keyRotation, theme = vmTheme, compact = compact)
                     }
                 }
@@ -2905,13 +2658,8 @@ open class VmActivity : ComponentActivity() {
             .pointerInput(code) {
                 detectTapGestures(onPress = {
                     view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                    if (activeFailScreen != null) {
-                        failKeyEvents.tryEmit(code)
-                        tryAwaitRelease()
-                    } else {
-                        heldNavKeys.down(code)
-                        try { tryAwaitRelease() } finally { heldNavKeys.up(code) }
-                    }
+                    heldNavKeys.down(code)
+                    try { tryAwaitRelease() } finally { heldNavKeys.up(code) }
                 })
             })
     }

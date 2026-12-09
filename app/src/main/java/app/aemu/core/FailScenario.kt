@@ -1,148 +1,97 @@
-/* Added for AEmulator Plus, 2026-12-08: simulated device failure scenarios (Samsung upload mode,
- * modem/CP crashes, "Can't load Android system" recovery, Android Verified Boot non-green states,
- * and failed system update screens). GPL-3.0; see LICENSE and NOTICE.md. */
+/* Added for AEmulator Plus, 2026-12-08: firmware-verified device failure scenarios
+ * (Samsung upload mode probe, live modem/CP crashes, real /sbin/recovery corrupt-data &
+ * failed-update boots, and real Android Verified Boot properties / /proc/cmdline).
+ * GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.core
 
-import java.security.MessageDigest
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
- * Android Verified Boot (AVB 2.0) boot states.
+ * Android Verified Boot (Verified Boot 1.0 on API 23–25, AVB 2.0 on API 26+) boot states.
  *
- * GREEN is normal verified boot (default: no warning screen, no property overrides).
- * Non-green states show the corresponding AVB boot warning screen before Android starts
- * and expose standard `ro.boot.verifiedbootstate` / `ro.boot.vbmeta.device_state` /
- * `ro.boot.flash.locked` / `ro.boot.veritymode` properties to the guest.
+ * GREEN is normal verified boot (default: no overrides). Non-green states inject the real
+ * bootloader `ro.boot.*` system properties and `/proc/cmdline` flags (`androidboot.*`) so
+ * the guest firmware itself observes the non-green verified boot state on reboot.
  */
 enum class AvbState(val id: String) {
     GREEN("green"),
     YELLOW("yellow"),
     ORANGE("orange"),
-    RED_CORRUPT("red_corrupt"),
-    RED_NO_OS("red_no_os");
+    RED("red");
 
     val isNonGreen: Boolean get() = this != GREEN
 
-    /** True when the bootloader refuses to boot Android at all (AVB Red - no valid OS). */
-    val blocksBoot: Boolean get() = this == RED_NO_OS
-
-    /** True when the user must press Power to acknowledge and continue booting (AVB Red - corrupt). */
-    val requiresPowerToContinue: Boolean get() = this == RED_CORRUPT
-
-    /** Seconds before Yellow/Orange automatically continue booting unless paused with Power. */
-    val autoContinueSeconds: Int get() = when (this) {
-        YELLOW, ORANGE -> 5
-        else -> 0
+    /** Real bootloader properties injected into the guest when this AVB state is active. */
+    fun bootProperties(api: Int = 26, isSamsung: Boolean = false): Map<String, String> {
+        if (this == GREEN || api < MIN_API) return emptyMap()
+        val props = LinkedHashMap<String, String>()
+        when (this) {
+            GREEN -> return emptyMap()
+            YELLOW -> {
+                props["ro.boot.verifiedbootstate"] = "yellow"
+                props["ro.boot.flash.locked"] = "1"
+                props["ro.boot.veritymode"] = "enforcing"
+                if (api >= 26) props["ro.boot.vbmeta.device_state"] = "locked"
+            }
+            ORANGE -> {
+                props["ro.boot.verifiedbootstate"] = "orange"
+                props["ro.boot.flash.locked"] = "0"
+                props["ro.boot.veritymode"] = "enforcing"
+                if (api >= 26) props["ro.boot.vbmeta.device_state"] = "unlocked"
+            }
+            RED -> {
+                props["ro.boot.verifiedbootstate"] = "red"
+                props["ro.boot.flash.locked"] = "1"
+                props["ro.boot.veritymode"] = "eio"
+                if (api >= 26) props["ro.boot.vbmeta.device_state"] = "locked"
+            }
+        }
+        if (isSamsung) props["ro.boot.warranty_bit"] = "1"
+        return props
     }
 
-    /** Seconds before Red states automatically power off if not acknowledged / rebooted. */
-    val powerOffTimeoutSeconds: Int get() = when (this) {
-        RED_CORRUPT, RED_NO_OS -> 30
-        else -> 0
-    }
-
-    /** Bootloader properties injected into the guest when this AVB state is active. */
-    fun bootProperties(): Map<String, String> = when (this) {
-        GREEN -> emptyMap()
-        YELLOW -> mapOf(
-            "ro.boot.verifiedbootstate" to "yellow",
-            "ro.boot.vbmeta.device_state" to "locked",
-            "ro.boot.flash.locked" to "1",
-            "ro.boot.veritymode" to "enforcing",
-        )
-        ORANGE -> mapOf(
-            "ro.boot.verifiedbootstate" to "orange",
-            "ro.boot.vbmeta.device_state" to "unlocked",
-            "ro.boot.flash.locked" to "0",
-            "ro.boot.veritymode" to "enforcing",
-        )
-        RED_CORRUPT, RED_NO_OS -> mapOf(
-            "ro.boot.verifiedbootstate" to "red",
-            "ro.boot.vbmeta.device_state" to "locked",
-            "ro.boot.flash.locked" to "1",
-            "ro.boot.veritymode" to "eio",
-        )
+    /** Kernel `/proc/cmdline` tokens matching this verified boot state. */
+    fun cmdlineString(api: Int = 26): String = when (this) {
+        GREEN -> "androidboot.verifiedbootstate=green androidboot.veritymode=enforcing"
+        YELLOW -> buildString {
+            append("androidboot.verifiedbootstate=yellow androidboot.veritymode=enforcing androidboot.flash.locked=1")
+            if (api >= 26) append(" androidboot.vbmeta.device_state=locked")
+        }
+        ORANGE -> buildString {
+            append("androidboot.verifiedbootstate=orange androidboot.veritymode=enforcing androidboot.flash.locked=0")
+            if (api >= 26) append(" androidboot.vbmeta.device_state=unlocked")
+        }
+        RED -> buildString {
+            append("androidboot.verifiedbootstate=red androidboot.veritymode=eio androidboot.flash.locked=1")
+            if (api >= 26) append(" androidboot.vbmeta.device_state=locked")
+        }
     }
 
     companion object {
-        fun fromId(id: String?): AvbState =
-            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: GREEN
+        /** Android 6.0 (Marshmallow) introduced Verified Boot `ro.boot.verifiedbootstate`. */
+        const val MIN_API = 23
+
+        /** Android 8.0 (Oreo) introduced AVB 2.0 `ro.boot.vbmeta.*` properties. */
+        const val AVB2_API = 26
+
+        fun fromId(id: String?): AvbState {
+            val normalized = id?.trim()?.lowercase() ?: return GREEN
+            if (normalized == "red_corrupt" || normalized == "red_no_os") return RED
+            return entries.firstOrNull { it.id == normalized } ?: GREEN
+        }
     }
 }
 
-/**
- * Boot-time failure mode optionally persisted in [VmSettings] so the VM boots straight into
- * the selected failure screen on startup (in addition to live triggering from the VM menu).
- */
-enum class BootFailMode(val id: String) {
-    NONE("none"),
-    CANT_LOAD_ANDROID("cant_load_android"),
-    SAMSUNG_UPLOAD("samsung_upload"),
-    FAILED_UPDATE("failed_update");
-
-    companion object {
-        fun fromId(id: String?): BootFailMode =
-            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: NONE
-    }
-}
-
-/** Samsung Upload Mode (RAMDUMP) cause banners and diagnostic codes. */
-enum class UploadCause(
-    val id: String,
-    val code: String,
-    val rstStat: String,
-    val banner: String,
-    val panicLine: String,
-) {
-    KERNEL_PANIC(
-        id = "kernel_panic",
-        code = "0xc8 (KERNEL_PANIC)",
-        rstStat = "0x20000000",
-        banner = "KERNEL PANIC",
-        panicLine = "Kernel panic - not syncing: Fatal exception in interrupt",
-    ),
-    CP_CRASH(
-        id = "cp_crash",
-        code = "0xca (CP_CRASH)",
-        rstStat = "0x40000000",
-        banner = "CP CRASH UPLOAD MODE",
-        panicLine = "[CP] Modem subsystem fatal error: LTE RRC crash (RAMDUMP)",
-    ),
-    FORCED_UPLOAD(
-        id = "forced_upload",
-        code = "0xab (FORCED_UPLOAD)",
-        rstStat = "0x10000000",
-        banner = "FORCED UPLOAD by KEY PRESSING",
-        panicLine = "Forced upload triggered by key pressing (s2mpu_key_panic)",
-    ),
-    WATCHDOG_RESET(
-        id = "watchdog_reset",
-        code = "0xba (WATCHDOG_RESET)",
-        rstStat = "0x00000004",
-        banner = "WATCHDOG RESET",
-        panicLine = "Watchdog bark! AP watchdog timeout on CPU0",
-    ),
-    UNKNOWN(
-        id = "unknown",
-        code = "0xc9 (UNKNOWN_RESET)",
-        rstStat = "0x00000001",
-        banner = "UPLOAD MODE",
-        panicLine = "Unknown reset cause: entering RAMDUMP mode",
-    );
-
-    companion object {
-        fun fromId(id: String?): UploadCause =
-            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: KERNEL_PANIC
-    }
-}
-
-/** How a simulated modem / CP (Communication Processor) crash behaves. */
+/** How a real RIL / Radio HAL modem (CP) crash behaves. */
 enum class ModemCrashMode(val id: String) {
-    /** Live RIL/Radio HAL crash: signal drops to No Service, then modem automatically restarts. */
+    /** Subsystem Restart (SSR): crashes RIL/Radio HAL, then automatically restarts after [FailScenarioPolicy.MODEM_SSR_RECOVER_MS]. */
     SSR_RECOVER("ssr"),
-    /** Live RIL/Radio HAL crash: modem stays offline / baseband unavailable until recovered or rebooted. */
-    PERMANENT("permanent"),
-    /** Fatal CP crash: halts the VM into Samsung CP Crash Upload Mode or Qualcomm/generic CP CrashDump. */
-    FATAL_CRASH_SCREEN("fatal");
+    /** Persistent crash: keeps RIL/Radio HAL down until recovered manually or the VM reboots. */
+    PERMANENT("permanent");
 
     companion object {
         fun fromId(id: String?): ModemCrashMode =
@@ -150,12 +99,12 @@ enum class ModemCrashMode(val id: String) {
     }
 }
 
-/** Diagnostic reason shown at the bottom of the "Can't load Android system" recovery screen. */
-enum class RecoveryCorruptReason(val id: String, val logLine: String) {
-    DATA_CORRUPT("data_corrupt", "E:Failed to mount /data (Invalid argument)"),
-    RESCUE_PARTY("rescue_party", "Reason: RescueParty"),
-    INIT_USER0_FAILED("init_user0_failed", "Reason: init_user0_failed"),
-    FS_MGR_MOUNT_ALL("fs_mgr_mount_all", "Reason: fs_mgr_mount_all");
+/** Standard `--reason=` argument passed to real `/sbin/recovery` alongside `--prompt_and_wipe_data`. */
+enum class RecoveryCorruptReason(val id: String, val flagValue: String) {
+    DATA_CORRUPT("data_corrupt", "data_corrupt"),
+    RESCUE_PARTY("rescue_party", "RescueParty"),
+    INIT_USER0_FAILED("init_user0_failed", "init_user0_failed"),
+    FS_MGR_MOUNT_ALL("fs_mgr_mount_all", "fs_mgr_mount_all");
 
     companion object {
         fun fromId(id: String?): RecoveryCorruptReason =
@@ -163,116 +112,78 @@ enum class RecoveryCorruptReason(val id: String, val logLine: String) {
     }
 }
 
-/** Visual style of a simulated failed system update screen. */
-enum class FailedUpdateStyle(val id: String) {
-    /** Automatically picks Samsung Update Error on Samsung VMs and AOSP Recovery Error on others. */
-    AUTO("auto"),
-    /** Classic black Android Recovery lying-down robot with red exclamation mark ("Error!"). */
-    AOSP_ERROR("aosp_error"),
-    /** Samsung blue/teal "Installing system update..." transitioning to dead-robot "Error!". */
-    SAMSUNG_UPDATE_ERROR("samsung_update"),
-    /** Samsung Odin / Smart Switch emergency recovery screen ("An error has occurred while updating..."). */
-    SAMSUNG_SMART_SWITCH("samsung_smart_switch"),
-    /** Android A/B seamless update failure with slot fallback log. */
-    AB_SLOT_FAIL("ab_slot_fail");
+/** Real failing update package staged in `/cache/recovery/` for the firmware's own `/sbin/recovery` to fail on. */
+enum class FailedUpdateKind(val id: String, val fileName: String) {
+    /** Valid ZIP without a valid OEM whole-file signature (triggers real signature verification error in stock recovery). */
+    SIGNATURE_FAILED("sig", "aemu-fail-update-sig.zip"),
+    /** Truncated/corrupt non-ZIP file (triggers real failed-to-map / corrupt archive error in recovery). */
+    CORRUPT_PACKAGE("corrupt", "aemu-fail-update-corrupt.zip"),
+    /** Points `--update_package` to a nonexistent file (triggers real "Can't open ..." error in recovery). */
+    MISSING_PACKAGE("missing", "aemu-fail-update-missing.zip"),
+    /** Valid ZIP whose `update-binary` prints an assert failure and exits with status 7 (real ERROR: 7 on custom/eng recoveries, signature error on release stock recoveries). */
+    UPDATER_ERROR_7("status7", "aemu-fail-update-status7.zip");
+
+    val guestPath: String get() = "/cache/recovery/$fileName"
 
     companion object {
-        fun fromId(id: String?): FailedUpdateStyle =
-            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: AUTO
-    }
-}
-
-/** Failure details printed on the simulated failed update screen. */
-enum class FailedUpdateReason(val id: String, val code: String, val detail: String) {
-    SIGNATURE_FAILED(
-        id = "sig",
-        code = "E:error: 21",
-        detail = "Finding update package...\nOpening update package...\nVerifying update package...\nE:footer is wrong\nE:Signature verification failed\nE:error: 21\nInstallation aborted.",
-    ),
-    STATUS_7(
-        id = "status7",
-        code = "ERROR: 7",
-        detail = "Verifying current system...\nassert failed: apply_patch_check(\"/system/build.prop\")\nUpdater process ended with ERROR: 7\nError installing zip file '/cache/recovery/update.zip'",
-    ),
-    CORRUPT_PACKAGE(
-        id = "corrupt",
-        code = "E:error: 2",
-        detail = "Finding update package...\nOpening update package...\nE:Failed to map file\nE:Update package is corrupt\nInstallation aborted.",
-    ),
-    AB_PAYLOAD_HASH(
-        id = "ab_hash",
-        code = "kDownloadPayloadVerificationError (12)",
-        detail = "update_engine: Verifying payload metadata...\nupdate_engine: Hash mismatch on partition 'system'\nupdate_engine: ErrorCode::kDownloadPayloadVerificationError (12)\nSlot _b marked unbootable; reverting to slot _a.",
-    );
-
-    companion object {
-        fun fromId(id: String?): FailedUpdateReason =
+        fun fromId(id: String?): FailedUpdateKind =
             entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: SIGNATURE_FAILED
     }
 }
 
-/**
- * Active simulated failure screen displayed over the VM's framebuffer/surface inside the guest frame.
- */
-sealed class ActiveFailScreen {
-    data class SamsungUploadMode(
-        val cause: UploadCause,
-        val model: String,
-        val buildId: String,
-        val baseband: String,
-        val serial: String,
-        val kernel: String,
-        val is64Bit: Boolean,
-        val timestampMs: Long = System.currentTimeMillis(),
-    ) : ActiveFailScreen()
-
-    data class ModemCrashDump(
-        val model: String,
-        val baseband: String,
-        val soc: String,
-        val reason: String,
-        val timestampMs: Long = System.currentTimeMillis(),
-    ) : ActiveFailScreen()
-
-    data class CantLoadAndroidSystem(
-        val reason: RecoveryCorruptReason,
-        val brand: String,
-        val model: String,
-        val release: String,
-        val buildId: String,
-        val serial: String,
-        val allowRealDataWipe: Boolean = false,
-    ) : ActiveFailScreen()
-
-    data class AvbWarning(
-        val state: AvbState,
-        val model: String,
-        val keyFingerprint: String,
-        /** True when gating an actual VM startup; false when previewed live over an already-booted VM. */
-        val isBootGate: Boolean,
-    ) : ActiveFailScreen()
-
-    data class FailedUpdate(
-        val style: FailedUpdateStyle,
-        val reason: FailedUpdateReason,
-        val model: String,
-        val buildId: String,
-        val release: String,
-        val isSamsung: Boolean,
-        val simulateProgressFirst: Boolean = true,
-    ) : ActiveFailScreen()
+/** Structured explanation for why a failure scenario is disabled on the currently open firmware. */
+enum class FailUnsupportedReason {
+    NOT_SAMSUNG,
+    SAMSUNG_UPLOAD_BOOTLOADER_ONLY,
+    NOT_IN_ANDROID_MODE,
+    RADIO_DISABLED,
+    NO_TELEPHONY_STACK,
+    NO_RECOVERY_INSTALLED,
+    RECOVERY_NO_PROMPT_AND_WIPE,
+    RECOVERY_NO_UPDATE_PACKAGE,
+    AVB_REQUIRES_API_23,
 }
 
-/** Pure helper functions and policies for simulated device failure scenarios. */
+/** Whether a specific failure scenario is genuinely supported by the currently open firmware. */
+data class ScenarioSupport(
+    val supported: Boolean,
+    val reason: FailUnsupportedReason? = null,
+    /** Optional technical detail shown when supported (or recovery name when unsupported). */
+    val detail: String? = null,
+)
+
+/** Capabilities detected directly from the VM's unpacked `/sbin/recovery` binary. */
+data class RecoveryCapabilities(
+    val installed: Boolean = false,
+    val kind: RecoveryImage.Kind = RecoveryImage.Kind.STOCK,
+    val supportsPromptAndWipe: Boolean = false,
+    val supportsUpdatePackage: Boolean = false,
+    val supportsReason: Boolean = false,
+    val supportsLocale: Boolean = false,
+    /** Genuine CLI flag (e.g. `"--upload_mode"`) if this recovery binary actually exposes one; usually null. */
+    val uploadFlag: String? = null,
+)
+
+/** Complete capability matrix probed from the currently open VM's firmware. */
+data class FirmwareFailSupport(
+    val isSamsung: Boolean,
+    val api: Int,
+    val recovery: RecoveryCapabilities,
+    val samsungUpload: ScenarioSupport,
+    val modemCrash: ScenarioSupport,
+    val cantLoadRecovery: ScenarioSupport,
+    val verifiedBoot: ScenarioSupport,
+    val failedUpdate: ScenarioSupport,
+)
+
+/** Pure helper functions and policies for firmware failure scenarios. */
 object FailScenarioPolicy {
     /** Default automatic recovery delay for Subsystem Restart (SSR) modem crashes. */
     const val MODEM_SSR_RECOVER_MS = 6_000L
 
     private val SAMSUNG_MODEL_PREFIXES = listOf("SM-", "GT-", "SHV-", "SCH-", "SGH-", "SPH-", "SC-", "SCV", "SHW-", "EK-")
 
-    /**
-     * True when the VM represents a Samsung device (manufacturer/brand, TouchWiz/One UI skin, or Samsung model code).
-     */
+    /** True when the VM represents a Samsung firmware (brand, TouchWiz/One UI skin, model prefix, or CSC). */
     fun isSamsungDevice(
         brand: String,
         skin: String,
@@ -288,69 +199,394 @@ object FailScenarioPolicy {
         val upperModel = model.trim().uppercase()
         return SAMSUNG_MODEL_PREFIXES.any { upperModel.startsWith(it) }
     }
+}
 
-    /** Resolves [FailedUpdateStyle.AUTO] to the concrete style appropriate for this device. */
-    fun resolveUpdateStyle(requested: FailedUpdateStyle, isSamsung: Boolean): FailedUpdateStyle =
-        if (requested != FailedUpdateStyle.AUTO) requested
-        else if (isSamsung) FailedUpdateStyle.SAMSUNG_UPDATE_ERROR
-        else FailedUpdateStyle.AOSP_ERROR
+/**
+ * Inspects a VM's actual firmware tree and unpacked recovery binary to determine which
+ * failure mechanisms the firmware genuinely implements and can execute in user-mode emulation.
+ */
+object FirmwareFailInspector {
 
-    /** Deterministic 8-hex-character AVB public key fingerprint displayed on AVB Yellow screens. */
-    fun avbKeyFingerprint(vmId: String, buildId: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$vmId:$buildId:aemu-avb".toByteArray(Charsets.UTF_8))
-        return digest.take(4).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    /**
+     * Scans `<recoveryDir>/sbin/recovery` for the actual getopt option strings compiled into
+     * the firmware's recovery binary (`prompt_and_wipe_data`, `update_package`, `reason`, `locale`).
+     */
+    fun inspectRecovery(recoveryDir: File): RecoveryCapabilities {
+        val bin = File(recoveryDir, "sbin/recovery")
+        if (!bin.isFile) return RecoveryCapabilities(installed = false)
+        val kind = RecoveryImage.kindOf(recoveryDir)
+        val bytes = runCatching { bin.readBytes() }.getOrNull() ?: return RecoveryCapabilities(installed = true, kind = kind)
+        val supportsPrompt = containsAscii(bytes, "prompt_and_wipe_data")
+        val supportsUpdate = containsAscii(bytes, "update_package")
+        val supportsReason = containsAscii(bytes, "reason")
+        val supportsLocale = containsAscii(bytes, "locale")
+        val uploadFlag = when {
+            containsAscii(bytes, "--upload_mode") -> "--upload_mode"
+            containsAscii(bytes, "upload_mode\u0000") && containsAscii(bytes, "--") && kind == RecoveryImage.Kind.STOCK -> null
+            else -> null
+        }
+        return RecoveryCapabilities(
+            installed = true,
+            kind = kind,
+            supportsPromptAndWipe = supportsPrompt,
+            supportsUpdatePackage = supportsUpdate,
+            supportsReason = supportsReason,
+            supportsLocale = supportsLocale,
+            uploadFlag = uploadFlag,
+        )
     }
 
-    /** True when the failure screen represents a halted/crashed OS (as opposed to an AVB boot warning). */
-    fun haltsGuest(screen: ActiveFailScreen): Boolean = when (screen) {
-        is ActiveFailScreen.SamsungUploadMode,
-        is ActiveFailScreen.ModemCrashDump,
-        is ActiveFailScreen.CantLoadAndroidSystem,
-        is ActiveFailScreen.FailedUpdate -> true
-        is ActiveFailScreen.AvbWarning -> screen.state.blocksBoot
-    }
-
-    /** Realistic CPU register lines shown in Samsung Upload Mode. */
-    fun uploadRegisterDump(is64Bit: Boolean, cause: UploadCause): List<String> =
-        if (is64Bit) {
-            when (cause) {
-                UploadCause.CP_CRASH -> listOf(
-                    "PC : 0xffffffc0108a4120 [cpif_modem_crash+0x44/0x90]",
-                    "LR : 0xffffffc0108a40ec [mif_handle_cp_crash+0x38/0x70]",
-                    "SP : 0xffffffc014203d40  PSTATE: 0x600001c5",
-                    "X0 : 0x00000000000000ca  X1 : 0xffffff80c804a000",
-                    "X2 : 0x00000000deadc0de  X3 : 0xffffffc011294b10",
-                )
-                UploadCause.WATCHDOG_RESET -> listOf(
-                    "PC : 0xffffffc010098410 [s3c2410wdt_irq+0x28/0x60]",
-                    "LR : 0xffffffc010081c44 [handle_irq_event+0x54/0x98]",
-                    "SP : 0xffffffc014003e10  PSTATE: 0x200001c5",
-                    "X0 : 0x00000000000000ba  X1 : 0xffffff8004120000",
-                    "X2 : 0x0000000000000001  X3 : 0xffffffc010f82100",
-                )
-                else -> listOf(
-                    "PC : 0xffffffc0100851f4 [sec_debug_panic_handler+0x68/0xd4]",
-                    "LR : 0xffffffc0100851d0 [panic+0x148/0x2c0]",
-                    "SP : 0xffffffc014183cf0  PSTATE: 0x600001c5",
-                    "X0 : 0x00000000000000c8  X1 : 0xffffffc011a42080",
-                    "X2 : 0x0000000000000000  X3 : 0xffffff80d0419200",
-                )
+    /**
+     * Returns true when the firmware's root tree actually contains a telephony / RIL stack
+     * (and does not declare `ro.radio.noril=true` on API > 8).
+     */
+    fun hasTelephonyStack(root: File, api: Int): Boolean {
+        if (api > 8) {
+            val noRil = readProp(root, "ro.radio.noril")?.trim()?.lowercase()
+            if (noRil == "true" || noRil == "yes" || noRil == "1") return false
+        }
+        val probes = listOf(
+            "system/bin/rild",
+            "vendor/bin/rild",
+            "system/bin/hw/rild",
+            "vendor/bin/hw/rild",
+            "system/lib/libril.so",
+            "system/lib64/libril.so",
+            "vendor/lib/libril.so",
+            "vendor/lib64/libril.so",
+            "system/framework/telephony-common.jar",
+            "system/priv-app/TeleService",
+            "system/priv-app/TeleService.apk",
+            "system/priv-app/SecTeleService",
+            "system/app/Phone.apk",
+            "system/app/SecPhone.apk",
+            "system/app/TeleService",
+            "system/app/TeleService.apk",
+        )
+        if (probes.any { File(root, it).exists() }) return true
+        if (api >= 26) {
+            for (manifest in listOf("vendor/etc/vintf/manifest.xml", "system/etc/vintf/manifest.xml", "vendor/manifest.xml")) {
+                val f = File(root, manifest)
+                if (f.isFile && runCatching { f.readText().contains("android.hardware.radio") }.getOrDefault(false)) {
+                    return true
+                }
             }
-        } else {
-            when (cause) {
-                UploadCause.CP_CRASH -> listOf(
-                    "PC : 0xc04821a4 [modem_crash_handler+0x34/0x78]",
-                    "LR : 0xc0482180 [ipc_cp_crash+0x24/0x50]",
-                    "SP : 0xdf821e60  CPSR: 0x60000193",
-                    "R0 : 0x000000ca  R1 : 0xde04a000  R2 : 0xdeadc0de",
-                )
-                else -> listOf(
-                    "PC : 0xc0042f18 [sec_debug_panic_handler+0x48/0x9c]",
-                    "LR : 0xc0042ef4 [panic+0x110/0x220]",
-                    "SP : 0xdf813e20  CPSR: 0x60000193",
-                    "R0 : 0x000000c8  R1 : 0xc07b4120  R2 : 0x00000000",
-                )
+            val vintfDir = File(root, "vendor/etc/vintf/manifest")
+            if (vintfDir.isDirectory && vintfDir.listFiles().orEmpty().any {
+                    it.isFile && runCatching { it.readText().contains("android.hardware.radio") }.getOrDefault(false)
+                }
+            ) return true
+        }
+        return false
+    }
+
+    /** Probes all five failure scenarios against the currently open firmware. */
+    fun inspect(
+        root: File,
+        recoveryDir: File,
+        api: Int,
+        brand: String,
+        skin: String,
+        model: String,
+        buildPropSamsung: Boolean,
+        radioEnabled: Boolean,
+        inRecovery: Boolean,
+        lowPowerBoot: Boolean,
+        nativeBoot: Boolean,
+    ): FirmwareFailSupport {
+        val isSamsung = FailScenarioPolicy.isSamsungDevice(brand, skin, model, buildPropSamsung)
+        val rec = inspectRecovery(recoveryDir)
+
+        val samsungUpload = when {
+            !isSamsung -> ScenarioSupport(false, FailUnsupportedReason.NOT_SAMSUNG)
+            rec.installed && rec.uploadFlag != null -> ScenarioSupport(true, detail = rec.uploadFlag)
+            else -> ScenarioSupport(false, FailUnsupportedReason.SAMSUNG_UPLOAD_BOOTLOADER_ONLY)
+        }
+
+        val modemCrash = when {
+            inRecovery || lowPowerBoot || nativeBoot ->
+                ScenarioSupport(false, FailUnsupportedReason.NOT_IN_ANDROID_MODE)
+            !radioEnabled ->
+                ScenarioSupport(false, FailUnsupportedReason.RADIO_DISABLED)
+            !hasTelephonyStack(root, api) ->
+                ScenarioSupport(false, FailUnsupportedReason.NO_TELEPHONY_STACK)
+            else -> ScenarioSupport(
+                supported = true,
+                detail = if (api >= 26) "Radio HAL (aemu-radio)" else "RIL (/dev/socket/rild)",
+            )
+        }
+
+        val cantLoadRecovery = when {
+            !rec.installed ->
+                ScenarioSupport(false, FailUnsupportedReason.NO_RECOVERY_INSTALLED)
+            !rec.supportsPromptAndWipe ->
+                ScenarioSupport(false, FailUnsupportedReason.RECOVERY_NO_PROMPT_AND_WIPE, detail = recoveryKindName(rec.kind))
+            else -> ScenarioSupport(
+                supported = true,
+                detail = "${recoveryKindName(rec.kind)} (--prompt_and_wipe_data)",
+            )
+        }
+
+        val verifiedBoot = when {
+            api < AvbState.MIN_API ->
+                ScenarioSupport(false, FailUnsupportedReason.AVB_REQUIRES_API_23)
+            else -> ScenarioSupport(
+                supported = true,
+                detail = if (api >= AvbState.AVB2_API) "AVB 2.0 (ro.boot.vbmeta.*)" else "Verified Boot 1.0 (ro.boot.verifiedbootstate)",
+            )
+        }
+
+        val failedUpdate = when {
+            !rec.installed ->
+                ScenarioSupport(false, FailUnsupportedReason.NO_RECOVERY_INSTALLED)
+            !rec.supportsUpdatePackage ->
+                ScenarioSupport(false, FailUnsupportedReason.RECOVERY_NO_UPDATE_PACKAGE, detail = recoveryKindName(rec.kind))
+            else -> ScenarioSupport(
+                supported = true,
+                detail = "${recoveryKindName(rec.kind)} (--update_package)",
+            )
+        }
+
+        return FirmwareFailSupport(
+            isSamsung = isSamsung,
+            api = api,
+            recovery = rec,
+            samsungUpload = samsungUpload,
+            modemCrash = modemCrash,
+            cantLoadRecovery = cantLoadRecovery,
+            verifiedBoot = verifiedBoot,
+            failedUpdate = failedUpdate,
+        )
+    }
+
+    private fun recoveryKindName(kind: RecoveryImage.Kind): String = when (kind) {
+        RecoveryImage.Kind.TWRP -> "TWRP"
+        RecoveryImage.Kind.ORANGEFOX -> "OrangeFox"
+        RecoveryImage.Kind.CWM -> "ClockworkMod"
+        RecoveryImage.Kind.STOCK -> "Stock recovery"
+    }
+
+    private fun readProp(root: File, key: String): String? {
+        val prefix = "$key="
+        for (rel in listOf("vendor/build.prop", "system/build.prop", "default.prop", "prop.default")) {
+            val f = File(root, rel)
+            if (!f.isFile) continue
+            val value = runCatching {
+                f.useLines { lines ->
+                    lines.map { it.trim() }
+                        .firstOrNull { it.startsWith(prefix) }
+                        ?.removePrefix(prefix)
+                }
+            }.getOrNull()
+            if (value != null) return value
+        }
+        return null
+    }
+
+    internal fun containsAscii(haystack: ByteArray, needle: String): Boolean {
+        val n = needle.toByteArray(Charsets.US_ASCII)
+        if (n.isEmpty() || haystack.size < n.size) return false
+        val first = n[0]
+        val max = haystack.size - n.size
+        var i = 0
+        while (i <= max) {
+            if (haystack[i] == first) {
+                var j = 1
+                while (j < n.size && haystack[i + j] == n[j]) j++
+                if (j == n.size) return true
+            }
+            i++
+        }
+        return false
+    }
+}
+
+/**
+ * Stages real recovery arguments and failing OTA packages for the firmware's own `/sbin/recovery`,
+ * and cleans up temporary test artifacts on the next normal Android boot.
+ */
+object RecoveryFailStaging {
+    const val FAIL_UPDATE_PREFIX = "aemu-fail-update-"
+    private const val RECOVERY_ARGS_FILE = "recovery-args"
+    private const val BYPASS_OTA_FILE = "recovery-bypass-ota"
+    private const val AVB_CMDLINE_MARKER = "avb-cmdline.marker"
+
+    fun argsFile(binDir: File): File = File(binDir, RECOVERY_ARGS_FILE)
+    fun bypassOtaFile(binDir: File): File = File(binDir, BYPASS_OTA_FILE)
+    fun avbCmdlineMarker(binDir: File): File = File(binDir, AVB_CMDLINE_MARKER)
+
+    /**
+     * Stages real arguments for `/sbin/recovery` to show its native "Can't load Android system"
+     * (`--prompt_and_wipe_data`) screen. Returns the staged argument list.
+     */
+    fun stageCantLoadRecovery(
+        rootDir: File,
+        binDir: File,
+        reason: RecoveryCorruptReason,
+        caps: RecoveryCapabilities,
+    ): List<String> {
+        val args = mutableListOf("--prompt_and_wipe_data")
+        if (caps.supportsReason) args += "--reason=${reason.flagValue}"
+        if (caps.supportsLocale) args += "--locale=en-US"
+        writeRecoveryCommandAndArgs(rootDir, binDir, args, bypassHostOta = false)
+        return args
+    }
+
+    /**
+     * Stages a real recovery flag (such as `--upload_mode`) if the firmware's recovery binary supports it.
+     */
+    fun stageRecoveryFlag(rootDir: File, binDir: File, flag: String): List<String> {
+        val args = listOf(flag)
+        writeRecoveryCommandAndArgs(rootDir, binDir, args, bypassHostOta = false)
+        return args
+    }
+
+    /**
+     * Stages a real failing update artifact in `/cache/recovery/` and writes `--update_package=...`
+     * so the firmware's own `/sbin/recovery` runs and genuinely fails (bypassing host-side `DeltaOta`).
+     */
+    fun stageFailedUpdate(
+        rootDir: File,
+        binDir: File,
+        kind: FailedUpdateKind,
+        caps: RecoveryCapabilities,
+    ): List<String> {
+        val cacheRec = File(rootDir, "cache/recovery").apply { mkdirs() }
+        val pkg = File(cacheRec, kind.fileName)
+        when (kind) {
+            FailedUpdateKind.SIGNATURE_FAILED -> writeUnsignedOtaZip(pkg, exitCode = 0)
+            FailedUpdateKind.UPDATER_ERROR_7 -> writeUnsignedOtaZip(pkg, exitCode = 7)
+            FailedUpdateKind.CORRUPT_PACKAGE -> {
+                // Invalid ZIP header & truncated payload so minzip / ZipArchive fails opening/mapping.
+                pkg.writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0xFF.toByte(), 0xEE.toByte(), 0xDD.toByte(), 0xCC.toByte()))
+                pkg.setReadable(true, false)
+            }
+            FailedUpdateKind.MISSING_PACKAGE -> {
+                pkg.delete()
             }
         }
+        val args = mutableListOf("--update_package=${kind.guestPath}")
+        if (caps.supportsLocale) args += "--locale=en-US"
+        writeRecoveryCommandAndArgs(rootDir, binDir, args, bypassHostOta = true)
+        return args
+    }
+
+    /**
+     * Consumes and deletes the one-shot recovery CLI arguments before launching `/sbin/recovery`.
+     */
+    fun consumeRecoveryArgs(binDir: File): List<String> {
+        val f = argsFile(binDir)
+        bypassOtaFile(binDir).delete()
+        if (!f.isFile) return emptyList()
+        val lines = runCatching {
+            f.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }
+        }.getOrDefault(emptyList())
+        f.delete()
+        return lines
+    }
+
+    /**
+     * True when `/cache/recovery/command` belongs to a deliberate failed-update recovery boot
+     * that must be handled by the firmware's own `/sbin/recovery` rather than host-side [OtaRecovery] / [DeltaOta].
+     */
+    fun isFailUpdateBypassed(binDir: File, commandText: String?): Boolean {
+        if (bypassOtaFile(binDir).isFile) return true
+        return commandText != null && commandText.contains(FAIL_UPDATE_PREFIX)
+    }
+
+    /**
+     * Removes temporary failed-update test packages and stale fail-scenario recovery command files
+     * when the VM boots normally into Android.
+     */
+    fun cleanupOnNormalBoot(rootDir: File, binDir: File) {
+        argsFile(binDir).delete()
+        bypassOtaFile(binDir).delete()
+        val cacheRec = File(rootDir, "cache/recovery")
+        if (cacheRec.isDirectory) {
+            cacheRec.listFiles().orEmpty()
+                .filter { it.isFile && it.name.startsWith(FAIL_UPDATE_PREFIX) }
+                .forEach { it.delete() }
+            val cmd = File(cacheRec, "command")
+            if (cmd.isFile) {
+                val txt = runCatching { cmd.readText(Charsets.UTF_8) }.getOrDefault("")
+                if (txt.contains(FAIL_UPDATE_PREFIX) || txt.contains("--prompt_and_wipe_data")) {
+                    cmd.delete()
+                }
+            }
+        }
+    }
+
+    /**
+     * Updates `<root>/proc/cmdline` to reflect [avbState] on API >= 23, or cleans up a previously
+     * written non-green cmdline when reset to [AvbState.GREEN].
+     */
+    fun applyAvbProcCmdline(rootDir: File, binDir: File, avbState: AvbState, api: Int) {
+        val cmdline = File(rootDir, "proc/cmdline")
+        val marker = avbCmdlineMarker(binDir)
+        if (avbState.isNonGreen && api >= AvbState.MIN_API) {
+            runCatching {
+                cmdline.parentFile?.mkdirs()
+                cmdline.writeText(avbState.cmdlineString(api) + "\n", Charsets.UTF_8)
+                cmdline.setReadable(true, false)
+                marker.parentFile?.mkdirs()
+                marker.writeText(avbState.id)
+            }
+        } else if (marker.isFile) {
+            runCatching {
+                cmdline.writeText(AvbState.GREEN.cmdlineString(api) + "\n", Charsets.UTF_8)
+                cmdline.setReadable(true, false)
+            }
+            marker.delete()
+        }
+    }
+
+    private fun writeRecoveryCommandAndArgs(
+        rootDir: File,
+        binDir: File,
+        args: List<String>,
+        bypassHostOta: Boolean,
+    ) {
+        val text = args.joinToString("\n") + "\n"
+        val cmd = File(rootDir, "cache/recovery/command")
+        cmd.parentFile?.mkdirs()
+        cmd.writeText(text, Charsets.UTF_8)
+        cmd.setReadable(true, false)
+
+        val argsOut = argsFile(binDir)
+        argsOut.parentFile?.mkdirs()
+        argsOut.writeText(text, Charsets.UTF_8)
+
+        val bypass = bypassOtaFile(binDir)
+        if (bypassHostOta) bypass.writeText("1", Charsets.UTF_8) else bypass.delete()
+    }
+
+    private fun writeUnsignedOtaZip(dest: File, exitCode: Int) {
+        val script = if (exitCode == 7) {
+            """
+            #!/sbin/sh
+            OUTFD=${'$'}2
+            if [ -n "${'$'}OUTFD" ]; then
+              echo "ui_print Verifying current system..." >&${'$'}OUTFD
+              echo "ui_print assert failed: apply_patch_check(\"/system/build.prop\")" >&${'$'}OUTFD
+              echo "ui_print Updater process ended with ERROR: 7" >&${'$'}OUTFD
+            fi
+            exit 7
+            """.trimIndent() + "\n"
+        } else {
+            "#!/sbin/sh\nexit 1\n"
+        }
+        val updaterScript = "ui_print(\"Verifying package...\");\nabort(\"Installation aborted.\");\n"
+        val buf = ByteArrayOutputStream()
+        ZipOutputStream(buf).use { zos ->
+            zos.putNextEntry(ZipEntry("META-INF/com/google/android/update-binary"))
+            zos.write(script.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("META-INF/com/google/android/updater-script"))
+            zos.write(updaterScript.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        dest.parentFile?.mkdirs()
+        FileOutputStream(dest).use { it.write(buf.toByteArray()) }
+        dest.setReadable(true, false)
+    }
 }
