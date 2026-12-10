@@ -222,4 +222,181 @@ class HwcEventControl64Test {
         val base = offs.getValue("_ZN7android12ExHWComposer12eventControlEiii")
         assertEquals(listOf(base + 3 * 4 to base + 5 * 4), ElfPatch.skipNullHwcEventControl64Offsets(d))
     }
+
+    /** Minimal ELF64 with hidden/unnamed code in PT_LOAD PF_X and optionally exported unrelated symbols. */
+    private fun elf64WithHiddenCode(
+        exportedFuncs: List<Pair<String, IntArray>>,
+        hiddenCode: IntArray,
+        includeSections: Boolean = true,
+    ): Pair<ByteArray, Int> {
+        val codeOff = 0x200
+        val symOff = 0x600
+        val strOff = 0x800
+        val shOff = 0xa00
+        val total = 0xc00
+        val d = ByteArray(total)
+        val b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN)
+
+        d[0] = 0x7f; d[1] = 'E'.code.toByte(); d[2] = 'L'.code.toByte(); d[3] = 'F'.code.toByte()
+        d[4] = 2; d[5] = 1; d[6] = 1
+        b.putShort(16, 3) // ET_DYN
+        b.putShort(18, 183) // EM_AARCH64
+        b.putInt(20, 1)
+        b.putLong(32, 64) // e_phoff
+        b.putLong(40, if (includeSections) shOff.toLong() else 0L)
+        b.putShort(52, 64) // e_ehsize
+        b.putShort(54, 56) // e_phentsize
+        b.putShort(56, 1)  // e_phnum
+        b.putShort(58, 64) // e_shentsize
+        b.putShort(60, if (includeSections) 3 else 0)
+
+        // PT_LOAD PF_R | PF_X covering [0, total)
+        b.putInt(64, 1)
+        b.putInt(68, 5)
+        b.putLong(64 + 8, 0)
+        b.putLong(64 + 16, 0)
+        b.putLong(64 + 32, total.toLong())
+        b.putLong(64 + 40, total.toLong())
+
+        var curCode = codeOff
+        var curStr = strOff + 1
+        var curSym = symOff + 24
+        for ((name, words) in exportedFuncs) {
+            for ((idx, w) in words.withIndex()) b.putInt(curCode + idx * 4, w)
+            if (includeSections) {
+                val nameAt = curStr - strOff
+                val nb = name.toByteArray(Charsets.US_ASCII)
+                nb.copyInto(d, curStr)
+                curStr += nb.size + 1
+
+                b.putInt(curSym, nameAt)
+                d[curSym + 4] = ((1 shl 4) or 2).toByte() // STB_GLOBAL | STT_FUNC
+                b.putShort(curSym + 6, 1)
+                b.putLong(curSym + 8, curCode.toLong())
+                b.putLong(curSym + 16, (words.size * 4).toLong())
+                curSym += 24
+            }
+            curCode += words.size * 4
+        }
+
+        val hiddenStart = curCode
+        for ((idx, w) in hiddenCode.withIndex()) b.putInt(hiddenStart + idx * 4, w)
+
+        if (includeSections) {
+            val sh1 = shOff + 64
+            b.putInt(sh1 + 4, 11) // SHT_DYNSYM
+            b.putLong(sh1 + 24, symOff.toLong())
+            b.putLong(sh1 + 32, (curSym - symOff).toLong())
+            b.putInt(sh1 + 40, 2)
+
+            val sh2 = shOff + 128
+            b.putInt(sh2 + 4, 3) // SHT_STRTAB
+            b.putLong(sh2 + 24, strOff.toLong())
+            b.putLong(sh2 + 32, (curStr - strOff).toLong())
+        }
+        return d to hiddenStart
+    }
+
+    @Test
+    fun patchesHiddenVisibilityEventControlInPfX() {
+        // Android 6.0/7.0 libsurfaceflinger.so is built with -fvisibility=hidden and stripped of .symtab:
+        // .dynsym exports only SurfaceFlinger entry points while HWComposer::eventControl is unnamed in PF_X.
+        val sfInit = intArrayOf(bl(-4), ret())
+        val sfRun = intArrayOf(
+            // Even if an exported non-HWComposer function had a +0x88 call, subtracting named non-HWC ranges excludes it.
+            bl(-8),
+            ldrX(0, 19, 0x18),
+            movW(1, 21),
+            movW(2, 23),
+            movW(3, 20),
+            ldrX(8, 0, 0x88),
+            blr(8),
+            ret(),
+        )
+        val hiddenEventControl = intArrayOf(
+            bl(-16), // pthread_mutex_lock
+            ldrX(0, 19, 0x18),
+            movW(1, 21),
+            movW(2, 23),
+            movW(3, 20),
+            ldrX(8, 0, 0x88),
+            blr(8),
+            bl(-20), // pthread_mutex_unlock
+            ret(),
+        )
+        val (d, hiddenBase) = elf64WithHiddenCode(
+            exportedFuncs = listOf(
+                "_ZN7android14SurfaceFlinger4initEv" to sfInit,
+                "_ZN7android14SurfaceFlinger3runEv" to sfRun,
+            ),
+            hiddenCode = hiddenEventControl,
+        )
+        assertEquals(
+            listOf(hiddenBase + 5 * 4 to hiddenBase + 6 * 4),
+            ElfPatch.skipNullHwcEventControl64Offsets(d),
+        )
+    }
+
+    @Test
+    fun patchesSectionlessElf64EventControlInPfX() {
+        val hiddenEventControl = intArrayOf(
+            bl(-16),
+            movW(1, 21),
+            movW(2, 23),
+            movW(3, 20),
+            ldrX(0, 19, 0x18),
+            ldrX(8, 0, 0x88),
+            blr(8),
+            bl(-20),
+            ret(),
+        )
+        val (d, hiddenBase) = elf64WithHiddenCode(
+            exportedFuncs = emptyList(),
+            hiddenCode = hiddenEventControl,
+            includeSections = false,
+        )
+        assertEquals(
+            listOf(hiddenBase + 5 * 4 to hiddenBase + 6 * 4),
+            ElfPatch.skipNullHwcEventControl64Offsets(d),
+        )
+    }
+
+    @Test
+    fun ignoresUnnamedThreeArgPerformCallInPfX() {
+        // Unnamed ANativeWindow::perform(win, op, arg) only writes w1 and w2 (not w3) and lacks the 4-arg eventControl shape
+        val threeArgPerform = intArrayOf(
+            bl(-12),
+            ldrX(0, 19, 0x18),
+            movW(1, 21),
+            movW(2, 23),
+            ldrX(8, 0, 0x88),
+            blr(8),
+            ret(),
+        )
+        val (d, _) = elf64WithHiddenCode(
+            exportedFuncs = emptyList(),
+            hiddenCode = threeArgPerform,
+            includeSections = false,
+        )
+        assertTrue(ElfPatch.skipNullHwcEventControl64Offsets(d).isEmpty())
+    }
+
+    @Test
+    fun scansBundled64BitSurfaceFlingerAssetsWithoutFalsePositives() {
+        val assetsRoot = java.io.File("src/main/assets/engines").let {
+            if (it.isDirectory) it else java.io.File("app/src/main/assets/engines")
+        }
+        for (tag in listOf("n64-21", "n64-23", "n64-25")) {
+            val sf = java.io.File(assetsRoot, "$tag/system#lib64#libsurfaceflinger.so")
+            assertTrue("expected bundled asset $sf", sf.isFile)
+            val hits = ElfPatch.skipNullHwcEventControl64Offsets(sf.readBytes())
+            // n64-21 and n64-23 are HWC1 (at most the single stock HWComposer::eventControl call site);
+            // n64-25 is HWC2 and must have 0 hits.
+            if (tag == "n64-25") {
+                assertTrue("n64-25 (HWC2) should have 0 hits, got $hits", hits.isEmpty())
+            } else {
+                assertTrue("$tag should have at most 1 hit (HWComposer::eventControl), got $hits", hits.size <= 1)
+            }
+        }
+    }
 }

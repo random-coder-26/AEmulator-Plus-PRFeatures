@@ -6858,7 +6858,10 @@ class TreeFixer(
         // dynamic resolution switches (event=10). Skip the call so mEventControlLock unlocks and returns cleanly.
         val lib64 = File(root, "system/lib64/libsurfaceflinger.so")
         if (lib64.isFile && !hasHwcModule64() && ElfPatch.skipNullHwcEventControl64(lib64, dryRun = true) > 0) {
-            backupOnce(lib64, File(root, "system/.aemu-parked/system#lib64#libsurfaceflinger.so"))
+            // Keep the stock backup in .aemu-vintf-orig (in DeltaOta.BACKUP_DIRS) rather than .aemu-parked so
+            // the engine-file restoration pass (which treats .aemu-parked/system#lib64#libsurfaceflinger.so as a
+            // replaced engine file on kernels that do not ship SurfaceFlinger) does not revert the patch every boot.
+            backupOnce(lib64, File(root, "system/.aemu-vintf-orig/system#lib64#libsurfaceflinger.so"))
             val n = ElfPatch.skipNullHwcEventControl64(lib64)
             if (n > 0) log("libsurfaceflinger (64-bit): skipped $n null mHwc->eventControl call${if (n == 1) "" else "s"} (no hwcomposer module)")
         }

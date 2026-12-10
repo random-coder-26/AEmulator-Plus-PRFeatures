@@ -1272,9 +1272,12 @@ object ElfPatch {
     private const val HWC_EVENT_CONTROL_OFF = 0x88
     private const val HWC_EVENT_CONTROL_WINDOW_BACK = 8
     private const val HWC_EVENT_CONTROL_WINDOW_FWD = 4
+    private const val HWC_EVENT_CONTROL_BL_WINDOW = 4
 
     private fun isAarch64LdrXImm(w: Int) = (w and 0xffc00000.toInt()) == 0xf9400000.toInt()
     private fun isAarch64Blr(w: Int) = (w and 0xfffffc1f.toInt()) == 0xd63f0000.toInt()
+    private fun isAarch64Bl(w: Int) = (w and 0xfc000000.toInt()) == 0x94000000.toInt()
+    private fun isAarch64MovX0(w: Int, rm: Int) = w == (0xaa0003e0.toInt() or (rm shl 16))
     private fun isAarch64Branch(w: Int) = ((w ushr 26) and 7) == 5 && w != AARCH64_NOP
     private fun aarch64Imm12(w: Int) = (w ushr 10) and 0xfff
 
@@ -1293,20 +1296,38 @@ object ElfPatch {
         return (w and 31) == reg
     }
 
-    /** File-offset ranges `(start, end)` of defined ELF64 function symbols matching [wanted]. */
-    private fun elf64FuncRanges(d: ByteArray, b: ByteBuffer, wanted: (String) -> Boolean): List<Pair<Int, Int>> {
-        val shoff = b.getLong(40); val shentsize = b.getShort(58).toInt() and 0xffff; val shnum = b.getShort(60).toInt() and 0xffff
+    private class Elf64Load(val off: Long, val va: Long, val size: Long, val flags: Int)
+
+    private fun elf64Loads(d: ByteArray, b: ByteBuffer): List<Elf64Load> {
         val phoff = b.getLong(32); val phentsize = b.getShort(54).toInt() and 0xffff; val phnum = b.getShort(56).toInt() and 0xffff
-        if (shoff <= 0 || shentsize < 64 || shoff + shnum.toLong() * shentsize > d.size) return emptyList()
         if (phoff <= 0 || phentsize < 56 || phoff + phnum.toLong() * phentsize > d.size) return emptyList()
-        class Load(val off: Long, val va: Long, val size: Long)
-        val loads = ArrayList<Load>()
+        val loads = ArrayList<Elf64Load>()
         for (i in 0 until phnum) {
             val ph = (phoff + i.toLong() * phentsize).toInt()
-            if (b.getInt(ph) == 1) loads.add(Load(b.getLong(ph + 8), b.getLong(ph + 16), b.getLong(ph + 32)))
+            if (b.getInt(ph) == 1) {
+                val flags = b.getInt(ph + 4)
+                val off = b.getLong(ph + 8)
+                val va = b.getLong(ph + 16)
+                val size = b.getLong(ph + 32)
+                if (off >= 0 && size >= 8 && off + size <= d.size) loads.add(Elf64Load(off, va, size, flags))
+            }
         }
-        val out = ArrayList<Pair<Int, Int>>()
-        val seen = HashSet<Pair<Int, Int>>()
+        return loads
+    }
+
+    /** File-offset ranges `(start, end)` of defined ELF64 functions, split into matching [wanted] vs other symbols. */
+    private fun elf64FuncRangesSplit(
+        d: ByteArray,
+        b: ByteBuffer,
+        loads: List<Elf64Load>,
+        wanted: (String) -> Boolean,
+    ): Pair<List<Pair<Int, Int>>, List<Pair<Int, Int>>> {
+        val shoff = b.getLong(40); val shentsize = b.getShort(58).toInt() and 0xffff; val shnum = b.getShort(60).toInt() and 0xffff
+        if (shoff <= 0 || shentsize < 64 || shoff + shnum.toLong() * shentsize > d.size) return emptyList<Pair<Int, Int>>() to emptyList()
+        val matched = ArrayList<Pair<Int, Int>>()
+        val others = ArrayList<Pair<Int, Int>>()
+        val seenMatched = HashSet<Pair<Int, Int>>()
+        val seenOthers = HashSet<Pair<Int, Int>>()
         for (i in 0 until shnum) {
             val sh = (shoff + i.toLong() * shentsize).toInt()
             val shType = b.getInt(sh + 4)
@@ -1328,19 +1349,47 @@ object ElfPatch {
                     val strEnd = (strOff + strSize).toInt()
                     while (e < strEnd && d[e] != 0.toByte()) e++
                     val name = String(d, s0, e - s0, Charsets.US_ASCII)
-                    if (wanted(name)) {
-                        loads.firstOrNull { stVal >= it.va && stVal + 8 <= it.va + it.size }?.let { ld ->
-                            val start = (ld.off + (stVal - ld.va)).toInt()
-                            val end = minOf(start.toLong() + stSize, ld.off + ld.size, d.size.toLong()).toInt()
-                            if (start >= 0 && start % 4 == 0 && end - start >= 8) {
-                                val r = start to end
-                                if (seen.add(r)) out.add(r)
+                    loads.firstOrNull { stVal >= it.va && stVal + 8 <= it.va + it.size }?.let { ld ->
+                        val start = (ld.off + (stVal - ld.va)).toInt()
+                        val end = minOf(start.toLong() + stSize, ld.off + ld.size, d.size.toLong()).toInt()
+                        if (start >= 0 && start % 4 == 0 && end - start >= 8) {
+                            val r = start to end
+                            if (wanted(name)) {
+                                if (seenMatched.add(r)) matched.add(r)
+                            } else {
+                                if (seenOthers.add(r)) others.add(r)
                             }
                         }
                     }
                 }
                 o += 24
             }
+        }
+        return matched to others
+    }
+
+    /** Removes [exclude] half-open intervals from [base] intervals, keeping 4-byte-aligned pieces of at least 8 bytes. */
+    private fun subtractCodeRanges(base: List<Pair<Int, Int>>, exclude: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
+        if (exclude.isEmpty()) return base
+        val merged = ArrayList<Pair<Int, Int>>()
+        for (r in exclude.sortedWith(compareBy<Pair<Int, Int>>({ it.first }, { it.second }))) {
+            val s = r.first and 3.inv()
+            val e = (r.second + 3) and 3.inv()
+            if (e <= s) continue
+            if (merged.isEmpty() || s > merged.last().second) merged.add(s to e)
+            else if (e > merged.last().second) merged[merged.lastIndex] = merged.last().first to e
+        }
+        val out = ArrayList<Pair<Int, Int>>()
+        for ((bs, be) in base) {
+            var cur = bs
+            for ((es, ee) in merged) {
+                if (ee <= cur) continue
+                if (es >= be) break
+                if (es > cur && es - cur >= 8) out.add(cur to es)
+                cur = maxOf(cur, ee)
+                if (cur >= be) break
+            }
+            if (cur < be && be - cur >= 8) out.add(cur to be)
         }
         return out
     }
@@ -1360,8 +1409,13 @@ object ElfPatch {
      *
      * When no 64-bit hwcomposer module is present in the tree, mHwc is always NULL; replacing `ldr xT, [xR, #0x88]`
      * with `nop` and the matching `blr xT` with `mov w0, #0` (NO_ERROR) skips the call while letting the epilogue
-     * unlock mEventControlLock and return cleanly. Only member functions of HWComposer (matching [HWC_MEMBER_RE]) in
-     * an AArch64 ELF64 are inspected, so ANativeWindow::perform (also at +0x88 on LP64) in other classes is untouched.
+     * unlock mEventControlLock and return cleanly.
+     *
+     * In Android 6.0+/7.0 `libsurfaceflinger.so` is built with `-fvisibility=hidden` and stripped of `.symtab`, so
+     * `HWComposer::eventControl` is absent from `.dynsym`. Executable `PT_LOAD` (`PF_X`) segments are therefore
+     * scanned as well (minus any exported/named non-HWComposer symbols), requiring the 4-argument C HAL call shape
+     * (`bl` + `x0 = mHwc` + `w1, w2, w3` written before `blr`) in unnamed regions so `ANativeWindow::perform` (also
+     * at `+0x88` on LP64) in other classes is untouched.
      * Returns the `(ldrFileOffset, blrFileOffset)` pairs to patch; empty when not applicable or already patched.
      */
     fun skipNullHwcEventControl64Offsets(d: ByteArray): List<Pair<Int, Int>> {
@@ -1369,11 +1423,19 @@ object ElfPatch {
             d[3] != 'F'.code.toByte() || d[4] != 2.toByte() || d[5] != 1.toByte()) return emptyList()
         val b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN)
         if ((b.getShort(18).toInt() and 0xffff) != EM_AARCH64) return emptyList()
-        val ranges = elf64FuncRanges(d, b) { HWC_MEMBER_RE.containsMatchIn(it) }
-        if (ranges.isEmpty()) return emptyList()
+        val loads = elf64Loads(d, b)
+        val execRanges = loads.filter { (it.flags and 1) != 0 }.mapNotNull { ld ->
+            val start = ((ld.off + 3) and 3L.inv()).toInt()
+            val end = (minOf(ld.off + ld.size, d.size.toLong()) and 3L.inv()).toInt()
+            if (end - start >= 8) start to end else null
+        }
+        if (execRanges.isEmpty()) return emptyList()
+        val (hwcRanges, otherSymRanges) = elf64FuncRangesSplit(d, b, loads) { HWC_MEMBER_RE.containsMatchIn(it) }
+        val unnamedExecRanges = subtractCodeRanges(execRanges, hwcRanges + otherSymRanges)
         val out = ArrayList<Pair<Int, Int>>()
         val seen = HashSet<Int>()
-        for ((start, end) in ranges) {
+
+        fun scanRange(start: Int, end: Int, strict: Boolean) {
             val count = (end - start) / 4
             fun w(i: Int) = b.getInt(start + i * 4)
             for (i in 1 until count - 1) {
@@ -1382,20 +1444,20 @@ object ElfPatch {
                 val fnReg = loadFn and 31
                 val hwcReg = (loadFn ushr 5) and 31
                 if (fnReg !in 4..30 || hwcReg == 31) continue
-                var fromMhwc = false
+                var ldrIdx = -1
                 var j = i - 1
                 val jMin = maxOf(0, i - HWC_EVENT_CONTROL_WINDOW_BACK)
                 while (j >= jMin) {
                     val p = w(j)
                     if (isAarch64LdrXImm(p) && (p and 31) == hwcReg && ((p ushr 5) and 31) != 31) {
                         val off = aarch64Imm12(p) * 8
-                        if (off == 0x18 || off == 0x10) fromMhwc = true
+                        if (off == 0x18 || off == 0x10) ldrIdx = j
                         break
                     }
                     if (isAarch64Branch(p) || clobbersAarch64Gpr(p, hwcReg)) break
                     j--
                 }
-                if (!fromMhwc) continue
+                if (ldrIdx < 0) continue
                 val kMax = minOf(count - 1, i + HWC_EVENT_CONTROL_WINDOW_FWD)
                 var blrIdx = -1
                 for (k in i + 1..kMax) {
@@ -1404,11 +1466,42 @@ object ElfPatch {
                     if (isAarch64Branch(q) || clobbersAarch64Gpr(q, fnReg)) break
                 }
                 if (blrIdx < 0) continue
+                var x0IsHwc = (hwcReg == 0)
+                for (k in ldrIdx + 1 until blrIdx) {
+                    val ins = w(k)
+                    if (isAarch64MovX0(ins, hwcReg)) x0IsHwc = true
+                    else if (clobbersAarch64Gpr(ins, 0)) x0IsHwc = false
+                }
+                if (!x0IsHwc) continue
+                if (strict) {
+                    var blIdx = -1
+                    var m = ldrIdx - 1
+                    val mMin = maxOf(0, i - HWC_EVENT_CONTROL_WINDOW_BACK - HWC_EVENT_CONTROL_BL_WINDOW)
+                    while (m >= mMin) {
+                        val ins = w(m)
+                        if (isAarch64Bl(ins)) { blIdx = m; break }
+                        if (isAarch64Branch(ins)) break
+                        m--
+                    }
+                    if (blIdx < 0) continue
+                    var wroteMask = 0
+                    for (k in blIdx + 1 until blrIdx) {
+                        val ins = w(k)
+                        if (clobbersAarch64Gpr(ins, 1)) wroteMask = wroteMask or 1
+                        if (clobbersAarch64Gpr(ins, 2)) wroteMask = wroteMask or 2
+                        if (clobbersAarch64Gpr(ins, 3)) wroteMask = wroteMask or 4
+                    }
+                    if (wroteMask != 7) continue
+                }
                 val ldrOff = start + i * 4
                 val blrOff = start + blrIdx * 4
                 if (seen.add(ldrOff)) out.add(ldrOff to blrOff)
             }
         }
+
+        for ((start, end) in hwcRanges) scanRange(start, end, strict = false)
+        for ((start, end) in unnamedExecRanges) scanRange(start, end, strict = true)
+        out.sortBy { it.first }
         return out
     }
 
