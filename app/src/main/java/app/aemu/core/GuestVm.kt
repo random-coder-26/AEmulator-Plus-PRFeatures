@@ -4614,6 +4614,10 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         }
         val pairs = listOf("system#bin#surfaceflinger" to "system/bin/surfaceflinger",
             "system#lib64#libsurfaceflinger.so" to "system/lib64/libsurfaceflinger.so")
+        if (pairs.none { it.first in engineFiles }) {
+            log("surfaceflinger: crashed during boot; the firmware's own SurfaceFlinger is already in use (kernel ${kernel.tag} does not ship an engine build)")
+            return false
+        }
         val missing = pairs.filter { !File(dir, it.first).isFile }.map { it.first }
         if (missing.isNotEmpty()) {
             log("surfaceflinger: crashed on the first frame, but the firmware's own copy was not kept aside (missing: ${missing.joinToString()}); cannot swap")

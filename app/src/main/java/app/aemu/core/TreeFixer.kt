@@ -6783,6 +6783,12 @@ class TreeFixer(
         File(root, dir).listFiles()?.any { it.name.startsWith("hwcomposer.") && it.name.endsWith(".so") } == true
     }
 
+    /** a 64-bit hwcomposer HAL in the tree (when none is present, HWComposer::mHwc is NULL) */
+    private fun hasHwcModule64(): Boolean =
+        listOf("system/lib64/hw", "vendor/lib64/hw", "system/vendor/lib64/hw", "odm/lib64/hw").any { dir ->
+            File(root, dir).listFiles()?.any { it.name.startsWith("hwcomposer.") && it.name.endsWith(".so") } == true
+        }
+
     /**
      * AArch64 firmware (Android 10+): a library that asks for BTI but has a function that starts with a plain instruction
      * (a stub, or one this tree's patches overwrote) kills the process with SIGILL at the first PLT call into it
@@ -6846,6 +6852,18 @@ class TreeFixer(
             }
             // Eclair/Froyo: a never-drawn layer (the Launcher's all-apps RenderScript SurfaceView) is cleared to opaque black over the whole home screen
             if (img.api <= 8 && ElfPatch.skipUndrawnLayerClear(lib) > 0) log("libsurfaceflinger: a layer that was never drawn is no longer cleared to black")
+        }
+        // Added for AEmulator Plus (2026-12-09): 64-bit HWC1 SurfaceFlinger without a hwcomposer HAL (e.g. Samsung
+        // SM-G930U Nougat / msm8996): HWComposer::eventControl dereferences NULL mHwc->eventControl (+0x88) on
+        // dynamic resolution switches (event=10). Skip the call so mEventControlLock unlocks and returns cleanly.
+        val lib64 = File(root, "system/lib64/libsurfaceflinger.so")
+        if (lib64.isFile && !hasHwcModule64() && ElfPatch.skipNullHwcEventControl64(lib64, dryRun = true) > 0) {
+            // Keep the stock backup in .aemu-vintf-orig (in DeltaOta.BACKUP_DIRS) rather than .aemu-parked so
+            // the engine-file restoration pass (which treats .aemu-parked/system#lib64#libsurfaceflinger.so as a
+            // replaced engine file on kernels that do not ship SurfaceFlinger) does not revert the patch every boot.
+            backupOnce(lib64, File(root, "system/.aemu-vintf-orig/system#lib64#libsurfaceflinger.so"))
+            val n = ElfPatch.skipNullHwcEventControl64(lib64)
+            if (n > 0) log("libsurfaceflinger (64-bit): skipped $n null mHwc->eventControl call${if (n == 1) "" else "s"} (no hwcomposer module)")
         }
     }.onFailure { log("libsurfaceflinger: patch failed: ${it.message}") }
 
