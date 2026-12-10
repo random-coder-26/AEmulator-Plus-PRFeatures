@@ -335,6 +335,22 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     private fun setStorageState(v: String) { if (img.api in 1..7) props.put(VoldStub.STATE_PROP, v) }
     var onFrame: (() -> Unit)? = null
     @Volatile var screenTiming: (() -> String)? = null
+    private val bootDisplayW get() = if (engine == Engine.GB) 480 else settings.width
+    private val bootDisplayH get() = if (engine == Engine.GB) 800 else settings.height
+    private val displayListeners = CopyOnWriteArrayList<(ActiveDisplayState) -> Unit>()
+    fun onDisplayChange(l: (ActiveDisplayState) -> Unit) { displayListeners.add(l) }
+    fun removeOnDisplayChange(l: (ActiveDisplayState) -> Unit) { displayListeners.remove(l) }
+    @Volatile private var displayMonitor: DisplayResolutionMonitor? = null
+    @Volatile var currentDisplay: ActiveDisplayState = DisplayResolutionPolicy.bootDefault(
+        if (img.engine == Engine.GB) 480 else settings.width,
+        if (img.engine == Engine.GB) 800 else settings.height,
+        settings.density,
+    )
+        private set
+    val currentWidth: Int get() = currentDisplay.logicalWidth
+    val currentHeight: Int get() = currentDisplay.logicalHeight
+    val currentDensity: Int get() = currentDisplay.densityDpi
+    fun notifyGlDisplayViewport() { displayMonitor?.onGlViewportChanged() }
     val frames = FrameBell(paths, ::log) { onFrame?.invoke() }
     private val events = EventsSink(paths, ::log)
     private val logd = LogdSink(paths, ::log)
@@ -1695,6 +1711,27 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (s.nfc && nfcSupported) nfc.serve()
         if (s.gps && gpsSupported) gps.serve()
         frames.serve()
+        displayMonitor?.stop()
+        displayMonitor = null
+        currentDisplay = DisplayResolutionPolicy.bootDefault(bootDisplayW, bootDisplayH, s.density)
+        if (engine != Engine.GB && !recoveryMode && !nativeUi && !LegacyFirmware.isPreRelease(img.release)) {
+            displayMonitor = DisplayResolutionMonitor(
+                root = paths.root,
+                bootWidth = bootDisplayW,
+                bootHeight = bootDisplayH,
+                bootDensity = s.density,
+                screenDiagonal10 = s.screenDiagonal10,
+                isBooted = { everBooted && state == State.RUNNING && !stopping && !recoveryMode && !nativeUi },
+                isStopping = { stopping },
+                guestShell = { cmd, timeout -> guestShell(cmd, timeout) },
+                setProp = { k, v -> props.put(k, v) },
+                log = ::log,
+                onChange = { next ->
+                    currentDisplay = next
+                    displayListeners.forEach { runCatching { it(next) } }
+                },
+            ).also { it.start() }
+        }
         if (s.radio) {
             if (cdmaPlan.cdma) log("radio: CDMA emulation on (" + (if (cdmaPlan.lteOnCdma) "firmware is LTE on CDMA" else "CDMA-only phone") + ")")
             else if (cdmaPlan.firmwareLteOnCdma) log("radio: firmware declares LTE on CDMA, CDMA emulation is off in settings: telephony.lteOnCdmaDevice cleared, GSM phone")
@@ -3168,6 +3205,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
 
     private fun onProp(k: String, v: String) {
         if (k == "sys.powerctl") { powerRequest(v); return }
+        displayMonitor?.onProp(k)
         if (k == "service.bootanim.exit") {
             for ((start, name) in BootMediaServices.triggers(paths.root, k, v)) onCtl(start, name)
             if (v == "1") onCtl(false, "bootanim")
@@ -3748,6 +3786,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (engine == Engine.N64 && kernel.webViewSingleProcess)
             runCatching { guestShell("cmd webviewupdate disable-multiprocess", 30_000) }
         TreeFixer(ctx, paths, img, ::log).noScreenSleep()
+        displayMonitor?.onBootCompleted()
         disableBrokenComponents()
         disableSharedConnectivity()
         skipInternetCheck()
@@ -4901,6 +4940,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             step("nfc") { nfc.stop() }
             step("gps") { gps.stop() }
             step("motion") { motion.stop() }
+            step("displayMonitor") { displayMonitor?.stop(); displayMonitor = null }
             step("sync", 8_000) { guestRunner.run(listOf("/system/bin/sync"), 5_000) }
             step("legacyBootWatch") { stopLegacyBootWatch() }
             step("kill") { killAll() }
