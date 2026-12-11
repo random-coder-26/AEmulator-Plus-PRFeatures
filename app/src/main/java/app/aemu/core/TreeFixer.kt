@@ -2082,6 +2082,7 @@ class TreeFixer(
         parkSensorsHalOfPure32Treble()
         parkBoardAidlSensorsHal()
         parkBoardHidlSensorsHal()
+        parkSensorsMultihalConfig()
         parkSensorsHalWithoutImpl()
         parkBoardIrHal()
         parkBoardCameraProviderBesideEngine()
@@ -4264,6 +4265,29 @@ class TreeFixer(
         if (hwPrograms("android.hardware.sensors@1.0-service").isEmpty()) return
         val n = parkHalServices(listOf("android.hardware.sensors@2.")) { it.name.startsWith("android.hardware.sensors@1.0-service") }
         if (n > 0) log("sensors: the board's HIDL sensors multihal has no sensor hub here (QMI), the engine's sensors@1.0 serves ISensors; it is set aside ($n)")
+    }
+
+    /**
+     * Added for AEmulator Plus (2026-12-10). The engine's android.hardware.sensors@1.0-impl.so is built with AOSP
+     * MultiHal support (hardware/interfaces/sensors/1.0/default/Sensors.cpp): before falling back to
+     * hw_get_module("sensors") (which opens the engine's sensors.default.so), UseMultiHal() checks whether
+     * /vendor/etc/sensors/hals.conf or /system/etc/sensors/hals.conf exists. On Qualcomm boards that ship MultiHal
+     * (Samsung SM-G930U / msm8996 on Android 8.0), hals.conf stays in the tree and routes android.hardware.sensors@1.0-service
+     * directly to vendor libraries outside hw/ (sensors.ssc.so / qti_sensors_hal, sensors.bio.so), bypassing
+     * sensors.default.so. Without a Qualcomm sensor hub (/persist/sensors/sensors_settings, sensor1 open failed),
+     * sensors.ssc.so registers ISensors/default uninitialized and crashes with SIGSEGV (fault addr 0x58) on the first
+     * getSensorsList() call from SensorService; SensorService then aborts system_server ("Abort due to ISensors hidl
+     * service failure, detail: Status(EX_TRANSACTION_FAILED): 'DEAD_OBJECT: '.") and zygote exits with code 137.
+     * Setting hals.conf aside lets the engine's sensors@1.0-impl fall through to hw_get_module("sensors") and load
+     * sensors.default.so. Only when the engine's sensors service and sensors.default.so are in the tree.
+     */
+    private fun parkSensorsMultihalConfig() {
+        if (!kernel.treble || isPure32Tree(root) || img.arch.foreign) return
+        if (hwPrograms("android.hardware.sensors@1.0-service").isEmpty()) return
+        if (!hasSensorsDefaultModule(root)) return
+        var n = 0
+        for (f in sensorsMultihalConfigs(root)) if (parkFile(f)) n++
+        if (n > 0) log("sensors: the board's multihal config (hals.conf) routes android.hardware.sensors@1.0-impl to vendor sensor libraries instead of sensors.default.so; it is set aside ($n)")
     }
 
     /**
@@ -10343,6 +10367,36 @@ val db = settingsDb()
             }
             return out.toList()
         }
+
+        /**
+         * Firmware sensor multihal config files (`hals.conf`) checked by AOSP's `android.hardware.sensors@1.0-impl.so`
+         * before it falls back to `hw_get_module("sensors")`. Regular files resolving to the same canonical path
+         * (e.g. when `/vendor` is a symlink to `/system/vendor`) are returned once.
+         */
+        internal fun sensorsMultihalConfigs(root: File): List<File> {
+            val paths = listOf(
+                "system/vendor/etc/sensors/hals.conf",
+                "vendor/etc/sensors/hals.conf",
+                "system/etc/sensors/hals.conf",
+                "odm/etc/sensors/hals.conf",
+                "system/odm/etc/sensors/hals.conf",
+            )
+            val seen = HashSet<String>()
+            val out = ArrayList<File>()
+            for (rel in paths) {
+                val f = File(root, rel)
+                val link = runCatching { java.nio.file.Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+                if (!f.isFile && !link) continue
+                val key = if (link) f.path else runCatching { f.canonicalPath }.getOrDefault(f.path)
+                if (seen.add(key)) out += f
+            }
+            return out
+        }
+
+        /** True when the 64-bit `sensors.default.so` module (the engine's sensors HAL) is present in the tree. */
+        internal fun hasSensorsDefaultModule(root: File): Boolean =
+            listOf("system/lib64/hw/sensors.default.so", "vendor/lib64/hw/sensors.default.so", "system/vendor/lib64/hw/sensors.default.so")
+                .any { File(root, it).isFile }
 
         private val DBDATA_DIRS = listOf("dbdata", "dbdata/databases", "dbdata/system")
 

@@ -270,9 +270,12 @@ enum class Kernel64(
         // system_server posts that WTF to the ActivityManager thread, whose dropbox code reads Settings before
         // InstallSystemProviders: that thread loads SettingsProvider itself (first boot: dex2oat of SettingsProvider.apk
         // runs under it) while the main thread installs a second instance, both set up the same settings state and
-        // system_server dies ("cannot interact with a closed instance", zygote 137). An empty table (the header line the
-        // reader skips) means "no wakelocks" and no WTF.
-        procFiles = mapOf("wakelocks" to "name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n"),
+        // system_server dies ("cannot interact with a closed instance", zygote 137).
+        // Modified for AEmulator Plus (2026-12-10): like 8.1 below, an empty header-only table still makes BatteryStatsImpl
+        // report "All kernel wakelocks had time of zero" (seen on SM-G930U 8.0); one idle row with a non-zero count and
+        // total_time avoids that path too.
+        procFiles = mapOf("wakelocks" to "name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n" +
+            "aemu-idle\t1\t0\t0\t0\t1000000\t0\t1000000\t0\n"),
         // The engine's codec service is the 64-bit one of the emulator image, whose codec library a phone's system of
         // 8.0 has only as a 32-bit build: a firmware with its own vendor side keeps its own (32-bit) service.
         firmwareOwn = listOf("vendor#bin#hw#android.hardware.media.omx@1.0-service", "vendor#etc#init#android.hardware.media.omx@1.0-service.rc",
