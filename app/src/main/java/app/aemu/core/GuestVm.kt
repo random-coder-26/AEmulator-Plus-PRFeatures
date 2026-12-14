@@ -247,6 +247,11 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     /** Generic gamepad: an evdev node of its own (guest shim on the qemu engines, the runner on the native arm64 engine). */
     val gamepadSupported get() = VirtualInputPolicy.gamepadSupported(recoveryMode, nativeUi, LegacyFirmware.isPreRelease(img.release), img.api)
     val gamepadActive get() = settings.gamepad && gamepadSupported
+    val vrHeadsetSupported get() = !recoveryMode && !nativeUi
+    val vrHeadsetActive get() = settings.vrHeadset && vrHeadsetSupported
+    fun setVrHeadsetConnected(connected: Boolean) {
+        LegacyLogoPatch.provideVrHeadsetState(paths.root, connected, ::log)
+    }
     val cameraSupported get() = CameraSupport.supported(engine, img.api, img.skin) && !recoveryMode && !nativeUi
     /** Added for AEmulator Plus (2026-12-06): what each guest camera is fed with (phone camera, other phone camera, image, video, test pattern). */
     val cameraEmu = CameraEmuStore(CameraEmuStore.fileFor(ctx.filesDir, img.id), CameraEmuStore.mediaDirFor(ctx.filesDir, img.id))
@@ -1251,6 +1256,16 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         log("props: SoC ${fixer.soc.label}" + fixer.soc.props.entries.joinToString("") { ", ${it.key}=${it.value}" })
         if (s.camera && cameraSupported) overrides["ro.hardware.camera"] = HalNames.VARIANT      // (HalNames: camera.oem.so)
         if (img.api in 9..25 && engine != Engine.N64) overrides["ro.hardware.sensors"] = HalNames.VARIANT
+        if (vrHeadsetActive) {
+            overrides["persist.sys.vr.headset"] = "1"
+            overrides["sys.vr.headset"] = "1"
+            overrides["ro.vr.headset"] = "1"
+            overrides["sys.dock.state"] = "9"
+            overrides["persist.sys.dock_state"] = "9"
+            overrides["ro.aemu.vr_headset"] = "1"
+            props.pinned = props.pinned + setOf("persist.sys.vr.headset", "sys.vr.headset", "ro.vr.headset", "sys.dock.state", "persist.sys.dock_state", "ro.aemu.vr_headset")
+            log("vr: headset connected properties active")
+        }
         if (engine == Engine.N64) {
             // the phone runs arm64 code only: the 32-bit zygote and its apps go through qemu-arm when it is there
             if (isPure32Tree(paths.root)) {
@@ -1756,6 +1771,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (btMode() != BtMode.OFF) bluetooth.serve()
         if (s.nfc && nfcSupported) nfc.serve()
         if (s.gps && gpsSupported) gps.serve()
+        LegacyLogoPatch.provideVrHeadsetState(paths.root, vrHeadsetActive, ::log)
         frames.serve()
         displayMonitor?.stop()
         displayMonitor = null
