@@ -221,7 +221,9 @@ enum class Kernel64(
             "Exynos.HWCService" to "system/lib64/libsurfaceflinger.so#Exynos.HWCService",
             "SveService" to "system/lib64/libgui.so,system/lib64/libsveclient.so,system/lib64/libsurfaceflinger.so,system/app/sveservice/sveservice.apk#SveService",
             "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
-        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n")),
+        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n",
+            "wakelocks" to "name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n" +
+                "aemu-idle\t1\t0\t0\t0\t1000000\t0\t1000000\t0\n")),
     // Android 5.1: starts as kernel 23. A board's own infrared HAL (consumerir.<board>.so) is set aside with the other
     // vendor HALs, and 5.1 takes "feature declared, HAL missing" for fatal.
     A5_1("22", 22..22, gpuBridge64 = true, gpuBridgeMode = "2", registeredNetwork = true, dnsLayoutProbe = true, exynosHandles = true, wideAudioFormat = true, bootImageInCache = true, ethernetStandIn = true, eglCfgTags = true, taskMapsIsSelfMaps = true, trafficAccounting = true, treble = false, eglDir = "system/lib64/egl", gles = "1",
@@ -237,7 +239,9 @@ enum class Kernel64(
                 "1552000 1456000 1264000 1068000 828000 676000 543000 416000 348000 276000\n",
             "devices/platform/exynos5-devfreq-mif/devfreq/exynos5-devfreq-mif/available_frequencies" to
                 "825000 728000 633000 543000 413000 275000 206000 165000 138000\n"),
-        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n")),
+        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n",
+            "wakelocks" to "name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n" +
+                "aemu-idle\t1\t0\t0\t0\t1000000\t0\t1000000\t0\n")),
     // Android 6.0
     A6("23", 23..23, gpuBridge32 = "libGLES.so", gpuBridge32Open = true, gpuBridge64 = true, gpuBridgeMode = "3", registeredNetwork = true, exynosHandles = true, qcomHandles = true, irFollowsHal = true, wideAudioFormat = true, xmlSettings = true, bootImageInCache = true, ethernetStandIn = true, treble = false, eglDir = "system/lib64/egl", gles = "1", absentFeatures = emptyList(),
         standInServices = mapOf(
@@ -246,7 +250,9 @@ enum class Kernel64(
             "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
         // Qualcomm's boot animation (MIUI 9) reads the list of sound cards and takes a missing file for an open one
         // (it dies at once and the boot goes on without an animation); the phone's own list is not readable
-        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n"),
+        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n",
+            "wakelocks" to "name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n" +
+                "aemu-idle\t1\t0\t0\t0\t1000000\t0\t1000000\t0\n"),
         // The storage the engine's vold announces is an emulated one. A firmware that kept the SDK emulator's
         // init.goldfish.rc (TouchWiz) declares the primary storage physical there, and its storage service then
         // never mounts the emulated volume: no /sdcard for the apps.
@@ -258,7 +264,9 @@ enum class Kernel64(
             "Exynos.HWCService" to "system/lib64/libsurfaceflinger.so#Exynos.HWCService",
             "SveService" to "system/lib64/libgui.so,system/lib64/libsveclient.so,system/lib64/libsurfaceflinger.so,system/app/sveservice/sveservice.apk#SveService",
             "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
-        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n")),
+        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n",
+            "wakelocks" to "name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n" +
+                "aemu-idle\t1\t0\t0\t0\t1000000\t0\t1000000\t0\n")),
     // Android 7.1: starts as kernel 23
     A7_1("25", 25..25, gpuBridge64 = true, gpuBridgeMode = "1", bridgeAsEmulation = true, registeredNetwork = true, qcomHandles = true, exynosHandles = true, irFollowsHal = true, xmlSettings = true, treble = false, eglDir = "system/lib64/egl", gles = "1", absentFeatures = emptyList(),
         eglName = "emulation",
@@ -266,7 +274,9 @@ enum class Kernel64(
             "Exynos.HWCService" to "system/lib64/libsurfaceflinger.so#Exynos.HWCService",
             "SveService" to "system/lib64/libgui.so,system/lib64/libsveclient.so,system/lib64/libsurfaceflinger.so,system/app/sveservice/sveservice.apk#SveService",
             "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
-        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n"),
+        procFiles = mapOf("asound/cards" to "--- no soundcards ---\n",
+            "wakelocks" to "name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n" +
+                "aemu-idle\t1\t0\t0\t0\t1000000\t0\t1000000\t0\n"),
         // The first boot runs dex2oat over every app that came without compiled code (Google's apps on Xperia), one
         // by one, and the 32-bit ones through the translator: minutes on the boot screen. Verification is left to
         // ART at run time.
