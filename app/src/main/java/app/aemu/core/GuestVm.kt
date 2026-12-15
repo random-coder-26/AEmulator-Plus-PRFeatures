@@ -16,6 +16,7 @@ import dev.lk.m7sense.GlBridge
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** a Java heap below this (a generic system image's 36m) cannot hold system_server of a 64-bit firmware */
@@ -342,6 +343,56 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     private val secondaryRil = if (img.settings.dualSim && settingsRadioHalDual()) newRil(img.settings.sim2, 1) else null
     private fun settingsRadioHalDual(): Boolean = RilStub.secondSlotSupported(img.api) && (img.api < 26 ||
         (img.settings.radio && !isPure32Tree(paths.root) && !img.arch.foreign))
+
+    val wfdPeers = ConcurrentHashMap<Int, InterVmPeer>()
+    val interVm: InterVmMesh = InterVmMesh(
+        slot = slot,
+        vmId = img.id,
+        label = img.name.ifBlank { img.id },
+        phoneNum = img.settings.sim.number.ifBlank { "+1000000000$slot" },
+        autoRouteEnabled = img.settings.autoRouteInterVm,
+        meshNames = { "aemu.intervm.${ctx.packageName}.$it" },
+        handler = object : InterVmHandler {
+            override fun onCall(srcSlot: Int, callerNum: String): Boolean {
+                log("intervm: incoming call from slot $srcSlot ($callerNum)")
+                return ril.ring(callerNum)
+            }
+            override fun onSms(srcSlot: Int, fromNum: String, body: String): Boolean {
+                log("intervm: incoming SMS from slot $srcSlot ($fromNum)")
+                if (ril.deliverSms(fromNum, body)) return true
+                val t0 = System.currentTimeMillis()
+                SmsStore.ensureStored(paths.root, fromNum, body, t0, ::log)
+                return true
+            }
+            override fun onNfcTag(srcSlot: Int, uid: ByteArray, ndef: ByteArray) {
+                log("intervm: incoming NFC tag from slot $srcSlot")
+                val tagSrc = VirtualTag(VirtualKind.NTAG, uid, if (ndef.isNotEmpty()) ndef else null, ApduScript(""))
+                nfc.tap(tagSrc)
+            }
+            override fun onNfcBeam(srcSlot: Int, ndef: ByteArray) {
+                log("intervm: incoming NFC Beam from slot $srcSlot")
+                nfc.beamReceive(ndef)
+            }
+            override fun onWfdPeerAnnounce(srcSlot: Int, peer: InterVmPeer) {
+                log("intervm: Wi-Fi Direct peer slot $srcSlot (${peer.p2pName}) announced")
+                wfdPeers[srcSlot] = peer
+            }
+        },
+        log = ::log
+    )
+
+    init {
+        if (img.settings.autoRouteInterVm) {
+            ril.onOutgoingCall = { number ->
+                log("intervm: routing outgoing call to $number")
+                interVm.routeOutgoingCall(number)
+            }
+            ril.onOutgoingSms = { dest, body ->
+                log("intervm: routing outgoing SMS to $dest")
+                interVm.routeOutgoingSms(dest, body)
+            }
+        }
+    }
     // vold speaks the 6.0 volume protocol when the tree is 6.0 inside, whatever API a preview build reports
     // Added for AEmulator Plus (2026-11-30): MountService 4.x looks every volume vold reports up in the firmware's storage_list.xml and
     // calls volume.getPath() on the result without a null check (NPE in updatePublicVolumeState, "FATAL EXCEPTION IN SYSTEM PROCESS:
@@ -1793,6 +1844,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (btMode() != BtMode.OFF) bluetooth.serve()
         if (s.nfc && nfcSupported) nfc.serve()
         if (s.gps && gpsSupported) gps.serve()
+        interVm.start()
         LegacyLogoPatch.provideVrHeadsetState(paths.root, vrHeadsetActive, vrHeadsetType, ::log)
         frames.serve()
         displayMonitor?.stop()
@@ -5139,6 +5191,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             step("bluetooth") { bluetooth.stop() }
             step("nfc") { nfc.stop() }
             step("gps") { gps.stop() }
+            step("interVm") { interVm.stop() }
             step("motion") { motion.stop() }
             step("displayMonitor") { displayMonitor?.stop(); displayMonitor = null }
             step("sync", 8_000) { guestRunner.run(listOf("/system/bin/sync"), 5_000) }

@@ -98,6 +98,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalContext
 import kotlin.math.roundToInt
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -1625,10 +1626,77 @@ open class VmActivity : ComponentActivity() {
     private fun smsContentValue(value: String): String =
         q(if (vm.img.api >= 30) value.replace("\\", "\\\\").replace(":", "\\:") else value)
 
+    private fun sendSmsToVm(targetSlot: Int, from: String, body: String) {
+        thread {
+            val sender = from.trim()
+            val ok = vm.interVm.sendSms(targetSlot, sender, body)
+            runOnUiThread {
+                toast(getString(if (ok) R.string.m_sms_sent_to_vm else R.string.m_failed))
+            }
+        }
+    }
+
+    private fun sendCallToVm(targetSlot: Int, from: String) {
+        thread {
+            val sender = from.trim()
+            val ok = vm.interVm.sendCall(targetSlot, sender)
+            runOnUiThread {
+                toast(getString(if (ok) R.string.m_call_sent_to_vm else R.string.m_failed))
+            }
+        }
+    }
+
+    private data class VmTargetOption(val slot: Int, val label: String)
+
+    @Composable
+    private fun VmTargetSelector(
+        selectedSlot: Int,
+        onSelectSlot: (Int) -> Unit,
+        currentSlot: Int,
+    ) {
+        val ctx = LocalContext.current
+        val snap = remember { VmSlots.snapshot(ctx) }
+        val thisVmStr = stringResource(R.string.this_vm_current)
+        val targetFmtStr = stringResource(R.string.vm_slot_target_label)
+        val targetVmTitle = stringResource(R.string.target_vm)
+        val runningSlots = remember(snap, thisVmStr, targetFmtStr) {
+            val list = mutableListOf(VmTargetOption(-1, thisVmStr))
+            for (slot in snap.occupied.sorted()) {
+                if (slot != currentSlot) {
+                    val vmId = snap.owner[slot]
+                    val name = if (vmId != null) app.aemu.core.ImageStore.list(ctx).firstOrNull { it.id == vmId }?.name?.ifBlank { vmId } ?: vmId else "VM ${slot + 1}"
+                    list.add(VmTargetOption(slot, String.format(targetFmtStr, slot + 1, name)))
+                }
+            }
+            list
+        }
+        if (runningSlots.size > 1) {
+            var expanded by remember { mutableStateOf(false) }
+            val currentLabel = runningSlots.firstOrNull { it.slot == selectedSlot }?.label ?: thisVmStr
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("$targetVmTitle: $currentLabel")
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    runningSlots.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label) },
+                            onClick = {
+                                onSelectSlot(option.slot)
+                                expanded = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     @Composable
     private fun SmsDialog(onDone: () -> Unit) {
         var from by remember { mutableStateOf("+10000000000") }
         var body by remember { mutableStateOf(getString(R.string.sms_default_body)) }
+        var targetSlot by remember { androidx.compose.runtime.mutableIntStateOf(-1) }
         AlertDialog(onDismissRequest = onDone,
             title = {
                 VmDialogWindowConfig()
@@ -1636,6 +1704,7 @@ open class VmActivity : ComponentActivity() {
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VmTargetSelector(targetSlot, { targetSlot = it }, vm.slot)
                     OutlinedTextField(from, { from = it },
                         label = { Text(stringResource(R.string.m_sms_from)) },
                         supportingText = { Text(stringResource(R.string.m_sms_sender_hint)) },
@@ -1643,7 +1712,12 @@ open class VmActivity : ComponentActivity() {
                     OutlinedTextField(body, { body = it }, label = { Text(stringResource(R.string.m_sms_body)) })
                 }
             },
-            confirmButton = { Button(onClick = { sendSms(from, body); onDone() }) { Text(stringResource(R.string.m_send)) } },
+            confirmButton = { Button(onClick = {
+                val peer = if (targetSlot == -1 && vm.img.settings.autoRouteInterVm) vm.interVm.findPeerByNumber(from.trim()) else null
+                val finalSlot = peer?.slot ?: targetSlot
+                if (finalSlot == -1) sendSms(from, body) else sendSmsToVm(finalSlot, from, body)
+                onDone()
+            }) { Text(stringResource(R.string.m_send)) } },
             dismissButton = { OutlinedButton(onClick = onDone) { Text(stringResource(R.string.close)) } })
     }
 
@@ -1857,14 +1931,26 @@ open class VmActivity : ComponentActivity() {
     @Composable
     private fun CallDialog(onDone: () -> Unit) {
         var from by remember { mutableStateOf("+10000000000") }
+        var targetSlot by remember { androidx.compose.runtime.mutableIntStateOf(-1) }
         AlertDialog(onDismissRequest = onDone,
             title = {
                 VmDialogWindowConfig()
                 Text(stringResource(R.string.m_call))
             },
-            text = { OutlinedTextField(from, { from = it }, label = { Text(stringResource(R.string.m_sms_from)) }, singleLine = true) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VmTargetSelector(targetSlot, { targetSlot = it }, vm.slot)
+                    OutlinedTextField(from, { from = it }, label = { Text(stringResource(R.string.m_sms_from)) }, singleLine = true)
+                }
+            },
             confirmButton = { Button(onClick = {
-                if (!vm.ril.ring(from.trim())) toast(getString(R.string.m_failed))
+                val peer = if (targetSlot == -1 && vm.img.settings.autoRouteInterVm) vm.interVm.findPeerByNumber(from.trim()) else null
+                val finalSlot = peer?.slot ?: targetSlot
+                if (finalSlot == -1) {
+                    if (!vm.ril.ring(from.trim())) toast(getString(R.string.m_failed))
+                } else {
+                    sendCallToVm(finalSlot, from)
+                }
                 onDone()
             }) { Text(stringResource(R.string.m_call_ring)) } },
             dismissButton = { OutlinedButton(onClick = onDone) { Text(stringResource(R.string.close)) } })
