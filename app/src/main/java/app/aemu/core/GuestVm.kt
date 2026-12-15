@@ -2101,16 +2101,14 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             if (!glDone && (svc.name == "surfaceflinger" || svc.name == "zygote" || svc.name == "bootanim")) {
                 glUp(); glDone = true
             }
-            // 5.0-7.x Samsung on the KK engine (32-bit tree): SurfaceFlinger looks "Exynos.HWCService" up on every frame
-            // (HWCService::notifyPSRExit) and libbinder's getService retries 5 times at one second each, so a firmware
-            // whose display HAL is not here (no hwcomposer: the board's own is parked) gets one frame per ~5 s (screen-timing:
-            // framebuffer_updates 1 per 5 s, gpu_frames_submitted 0, 200+ "Waiting for service Exynos.HWCService" in the
-            // log). The stand-in must be up before SurfaceFlinger draws, not at zygote as on the 64-bit engine.
-            if (svc.name == "surfaceflinger" && engine == Engine.KK && !legacyFw && img.api in 21..25 &&
+            // 5.0-7.x Samsung: SurfaceFlinger looks "Exynos.HWCService", "SveService", "display.qservice" up on start
+            // and libbinder's getService retries 5 times at one second each (or times out/fails). The stand-in must
+            // be up before SurfaceFlinger draws.
+            if (svc.name == "surfaceflinger" && !legacyFw && img.api in 21..25 &&
                 File(paths.root, "system/framework/aemu-stubs.jar").isFile) {
                 val names = standInNames()
-                synchronized(procs) { procs.remove("aemu-standin") }?.let { runCatching { it.destroyForcibly() } }
-                if (names.isNotEmpty()) {
+                if (names.isNotEmpty() && synchronized(procs) { procs["aemu-standin"]?.isAlive } != true) {
+                    synchronized(procs) { procs.remove("aemu-standin") }?.let { runCatching { it.destroyForcibly() } }
                     log("stand-in services before SurfaceFlinger: ${names.joinToString()}")
                     startStub(GuestService("aemu-standin", listOf(appProcess,
                         "-Djava.class.path=/system/framework/aemu-stubs.jar", "/system/bin", "app.aemu.stub.StandIn") + names, optional = true))
@@ -2205,9 +2203,11 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             // services the firmware's programs call unchecked and nothing here registers
             if (svc.name == "zygote" && engine == Engine.N64 && File(paths.root, "system/framework/aemu-stubs.jar").isFile) {
                 val names = standInNames()
-                synchronized(procs) { procs.remove("aemu-standin") }?.let { runCatching { it.destroyForcibly() } }
-                if (names.isNotEmpty()) startService(GuestService("aemu-standin", listOf("/system/bin/app_process",
-                    "-Djava.class.path=/system/framework/aemu-stubs.jar", "/system/bin", "app.aemu.stub.StandIn") + names, optional = true))
+                if (names.isNotEmpty() && synchronized(procs) { procs["aemu-standin"]?.isAlive } != true) {
+                    synchronized(procs) { procs.remove("aemu-standin") }?.let { runCatching { it.destroyForcibly() } }
+                    startService(GuestService("aemu-standin", listOf("/system/bin/app_process",
+                        "-Djava.class.path=/system/framework/aemu-stubs.jar", "/system/bin", "app.aemu.stub.StandIn") + names, optional = true))
+                }
             }
             // 6.0-12: system_server's TrustManagerService calls KeyStore.onUserLockedStateChanged at boot phase 600 without a
             // null check. With no keymaster HAL (a 32-bit Qualcomm firmware: the engine's software keymaster cannot load its
