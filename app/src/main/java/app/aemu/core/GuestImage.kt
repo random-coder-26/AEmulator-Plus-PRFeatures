@@ -231,6 +231,8 @@ data class VmSettings(
     /** Second slot: only used with [dualSim] on firmware built for two SIMs. */
     val sim2: SimCard = SimCard(present = false),
     val dualSim: Boolean = false,
+    /** Auto-route calls & SMS to matching VM SIM numbers when another running VM has that number set; default true. */
+    val autoRouteInterVm: Boolean = true,
     /** Bars the emulated Wi-Fi shows, 1..4 (see [WifiEmu.rssiFor]). */
     val wifiSignal: Int = WifiEmu.MAX_BARS,
     /** More joinable networks next to [wifiSsid], each with its own name, password and signal (at most [WifiEmu.MAX_EXTRA]). */
@@ -317,7 +319,7 @@ data class VmSettings(
         .put("hardware", hardware)
         .put("soc", soc).apply { if (socCustom != null) put("socCustom", socCustom.toJson()) }
         .put("wifi", wifi).put("wifiSsid", wifiSsid).put("wifiPassword", wifiPassword).put("wifiSecurity", wifiSecurity.id).put("wifiAutoConnect", wifiAutoConnect).put("wifiSpeed", wifiSpeed).put("wifiBand", wifiBand.id).put("wifiStandard", wifiStandard.id)
-        .put("sim", sim.toJson()).put("sim2", sim2.toJson()).put("dualSim", dualSim)
+        .put("sim", sim.toJson()).put("sim2", sim2.toJson()).put("dualSim", dualSim).put("autoRouteInterVm", autoRouteInterVm)
         .put("wifiSignal", wifiSignal)
         .put("wifiExtra", JSONArray(wifiExtra.map { it.toJson() }))
         .put("thermalPassthrough", thermalPassthrough).put("thermalTemp", thermalTemp ?: JSONObject.NULL)
@@ -652,6 +654,7 @@ data class VmSettings(
                 sim = SimCard.fromJson(o.optJSONObject("sim")),
                 sim2 = o.optJSONObject("sim2")?.let { SimCard.fromJson(it) } ?: d.sim2,
                 dualSim = o.optBoolean("dualSim", false),
+                autoRouteInterVm = o.optBoolean("autoRouteInterVm", d.autoRouteInterVm),
                 wifiSignal = o.optInt("wifiSignal", d.wifiSignal).coerceIn(1, WifiEmu.MAX_BARS),
                 wifiExtra = o.optJSONArray("wifiExtra")?.let { a -> (0 until minOf(a.length(), WifiEmu.MAX_EXTRA)).mapNotNull { a.optJSONObject(it)?.let(WifiNetworkDef::fromJson) } } ?: emptyList(),
                 thermalPassthrough = o.optBoolean("thermalPassthrough", d.thermalPassthrough),

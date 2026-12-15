@@ -1712,7 +1712,9 @@ open class VmActivity : ComponentActivity() {
                 }
             },
             confirmButton = { Button(onClick = {
-                if (targetSlot == -1) sendSms(from, body) else sendSmsToVm(targetSlot, from, body)
+                val peer = if (targetSlot == -1 && vm.img.settings.autoRouteInterVm) vm.interVm.findPeerByNumber(from.trim()) else null
+                val finalSlot = peer?.slot ?: targetSlot
+                if (finalSlot == -1) sendSms(from, body) else sendSmsToVm(finalSlot, from, body)
                 onDone()
             }) { Text(stringResource(R.string.m_send)) } },
             dismissButton = { OutlinedButton(onClick = onDone) { Text(stringResource(R.string.close)) } })
@@ -1941,10 +1943,12 @@ open class VmActivity : ComponentActivity() {
                 }
             },
             confirmButton = { Button(onClick = {
-                if (targetSlot == -1) {
+                val peer = if (targetSlot == -1 && vm.img.settings.autoRouteInterVm) vm.interVm.findPeerByNumber(from.trim()) else null
+                val finalSlot = peer?.slot ?: targetSlot
+                if (finalSlot == -1) {
                     if (!vm.ril.ring(from.trim())) toast(getString(R.string.m_failed))
                 } else {
-                    sendCallToVm(targetSlot, from)
+                    sendCallToVm(finalSlot, from)
                 }
                 onDone()
             }) { Text(stringResource(R.string.m_call_ring)) } },

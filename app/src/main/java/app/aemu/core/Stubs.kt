@@ -239,6 +239,8 @@ class RilStub(
     @Volatile private var callOutgoing = false
     /** bumped by every dial and hang-up so a pending dialing -> alerting -> active timeline of an ended call stops */
     private val callGen = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile var onOutgoingCall: ((String) -> Unit)? = null
+    @Volatile var onOutgoingSms: ((String, String) -> Unit)? = null
 
     /**
      * Simulates a cellular processor (CP) / modem crash on the RIL channel: drops any active call,
@@ -522,7 +524,7 @@ class RilStub(
             RIL_REQUEST_SMS_ACKNOWLEDGE -> 0 to ByteArray(0)
             RIL_REQUEST_GET_SMSC_ADDRESS -> 0 to str("+10000000000")
             RIL_REQUEST_QUERY_FACILITY_LOCK -> 0 to ints(0)
-            RIL_REQUEST_SEND_SMS, RIL_REQUEST_SEND_SMS_EXPECT_MORE -> 0 to (le(1) + str(null) + le(-1))
+            RIL_REQUEST_SEND_SMS, RIL_REQUEST_SEND_SMS_EXPECT_MORE -> handleSendSms(args)
             RIL_REQUEST_DIAL -> dial(args)
             // 5.0+ SIM logical channels (carrier privilege rules): a "success" with channel 0 crashes com.android.phone
             in 114..117 -> E_GENERIC_FAILURE to ByteArray(0)
@@ -556,7 +558,7 @@ class RilStub(
         RIL_REQUEST_CDMA_SET_PREFERRED_VOICE_PRIVACY_MODE -> 0 to ByteArray(0)
         RIL_REQUEST_CDMA_QUERY_PREFERRED_VOICE_PRIVACY_MODE -> 0 to ints(0)
         RIL_REQUEST_CDMA_FLASH, RIL_REQUEST_CDMA_BURST_DTMF, RIL_REQUEST_EXIT_EMERGENCY_CALLBACK_MODE -> 0 to ByteArray(0)
-        RIL_REQUEST_CDMA_SEND_SMS -> 0 to (le(1) + str(null) + le(-1))
+        RIL_REQUEST_CDMA_SEND_SMS -> handleSendSms(args)
         RIL_REQUEST_CDMA_SMS_ACKNOWLEDGE -> 0 to ByteArray(0)
         RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE -> {
             runCatching { args.position(12); preferredNetwork = args.getInt() }
@@ -616,6 +618,7 @@ class RilStub(
             if (n <= 0 || n > 128) "" else CharArray(n) { args.getChar() }.concatToString()
         }.getOrDefault("")
         val number = raw.filter { it.isDigit() || it in "+*#" }.ifEmpty { "0" }
+        onOutgoingCall?.invoke(number)
         val gen = callGen.incrementAndGet()
         callOutgoing = true
         call = number to CALL_DIALING
@@ -629,6 +632,64 @@ class RilStub(
             }
         }.apply { isDaemon = true; name = "aemu-fake-call" }.start()
         return 0 to ByteArray(0)
+    }
+
+    private fun handleSendSms(args: ByteBuffer): Pair<Int, ByteArray> {
+        runCatching {
+            val smsc = readParcelString(args)
+            val pduHex = readParcelString(args)
+            val (dest, body) = parsePduDestAndBody(pduHex)
+            if (dest.isNotEmpty()) onOutgoingSms?.invoke(dest, body)
+        }
+        return 0 to (le(1) + str(null) + le(-1))
+    }
+
+    private fun readParcelString(buf: ByteBuffer): String {
+        val len = runCatching { buf.getInt() }.getOrDefault(0)
+        if (len <= 0 || len > 1024 || buf.remaining() < len * 2) return ""
+        val chars = CharArray(len) { buf.getChar() }
+        val rem = (4 - ((len * 2) and 3)) and 3
+        if (buf.remaining() >= rem) buf.position(buf.position() + rem)
+        return String(chars).trimEnd('\u0000')
+    }
+
+    private fun parsePduDestAndBody(hexStr: String): Pair<String, String> {
+        val clean = hexStr.filter { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        if (clean.length < 10) return "" to ""
+        return try {
+            val bytes = clean.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            var pos = 0
+            val smscLen = bytes[pos++].toInt() and 0xff
+            pos += smscLen
+            if (pos >= bytes.size) return "" to ""
+            pos++ // first octet
+            pos++ // MR
+            val addrLen = bytes[pos++].toInt() and 0xff
+            val addrType = bytes[pos++].toInt() and 0xff
+            val numBytes = (addrLen + 1) / 2
+            if (pos + numBytes > bytes.size) return "" to ""
+            val sb = StringBuilder(if (addrType == 0x91) "+" else "")
+            for (i in 0 until numBytes) {
+                val b = bytes[pos + i].toInt() and 0xff
+                val low = b and 0x0f
+                val high = (b ushr 4) and 0x0f
+                if (low in 0..9) sb.append(low)
+                if (high in 0..9 && sb.length < addrLen + (if (addrType == 0x91) 1 else 0)) sb.append(high)
+            }
+            val dest = sb.toString()
+            pos += numBytes
+            pos++ // PID
+            val dcs = bytes[pos++].toInt() and 0xff
+            pos++ // UDL
+            val body = if (pos < bytes.size) {
+                val remaining = bytes.copyOfRange(pos, bytes.size)
+                if (dcs == 0x08) String(remaining, Charsets.UTF_16BE)
+                else String(remaining, Charsets.UTF_8).filter { !it.isISOControl() }
+            } else ""
+            dest to body
+        } catch (_: Exception) {
+            "" to ""
+        }
     }
 
     private fun callList(): ByteArray {

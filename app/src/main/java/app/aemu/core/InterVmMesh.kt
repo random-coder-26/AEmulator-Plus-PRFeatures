@@ -16,6 +16,7 @@ data class InterVmPeer(
     val phoneNum: String,
     val p2pAddress: String,
     val p2pName: String,
+    val autoRouteEnabled: Boolean = true,
 )
 
 interface InterVmHandler {
@@ -48,6 +49,7 @@ class InterVmMesh internal constructor(
     val vmId: String,
     val label: String,
     val phoneNum: String = "+1000000000$slot",
+    val autoRouteEnabled: Boolean = true,
     internal val transport: MeshTransport = AndroidMeshTransport(),
     private val meshNames: (Int) -> String = { "aemu.intervm.$it" },
     private val handler: InterVmHandler,
@@ -90,6 +92,28 @@ class InterVmMesh internal constructor(
     }
 
     fun peers(): List<InterVmPeer> = peers.values.mapNotNull { it.peerInfo }.sortedBy { it.slot }
+
+    fun findPeerByNumber(targetNumber: String): InterVmPeer? {
+        val targetDigits = targetNumber.filter(Char::isDigit)
+        if (targetDigits.isEmpty()) return null
+        return peers().firstOrNull { peer ->
+            if (!peer.autoRouteEnabled) return@firstOrNull false
+            val peerDigits = peer.phoneNum.filter(Char::isDigit)
+            peerDigits.isNotEmpty() && (peerDigits == targetDigits || peerDigits.endsWith(targetDigits) || targetDigits.endsWith(peerDigits))
+        }
+    }
+
+    fun routeOutgoingCall(dialNumber: String): Boolean {
+        if (!autoRouteEnabled) return false
+        val peer = findPeerByNumber(dialNumber) ?: return false
+        return sendCall(peer.slot, phoneNum.ifBlank { "+1000000000$slot" })
+    }
+
+    fun routeOutgoingSms(destNumber: String, body: String): Boolean {
+        if (!autoRouteEnabled) return false
+        val peer = findPeerByNumber(destNumber) ?: return false
+        return sendSms(peer.slot, phoneNum.ifBlank { "+1000000000$slot" }, body)
+    }
 
     fun sendCall(targetSlot: Int, callerNum: String): Boolean {
         val conn = peers[targetSlot] ?: return false
@@ -144,7 +168,7 @@ class InterVmMesh internal constructor(
         peers.values.forEach { it.send(InterVmOp.WFD_ANNOUNCE, 0, payload) }
     }
 
-    private fun myPeerInfo() = InterVmPeer(slot, vmId, label, phoneNum, p2pAddress, p2pName)
+    private fun myPeerInfo() = InterVmPeer(slot, vmId, label, phoneNum, p2pAddress, p2pName, autoRouteEnabled)
 
     private fun connectLower() {
         for (s in 0 until minOf(slot, slots)) {
@@ -266,6 +290,7 @@ class InterVmMesh internal constructor(
             .string(p.phoneNum)
             .string(p.p2pAddress)
             .string(p.p2pName)
+            .u8(if (p.autoRouteEnabled) 1 else 0)
             .build()
 
     private fun decodePeer(r: BtReader): InterVmPeer =
@@ -276,5 +301,6 @@ class InterVmMesh internal constructor(
             phoneNum = r.string(),
             p2pAddress = r.string(),
             p2pName = r.string(),
+            autoRouteEnabled = if (r.remaining > 0) r.u8() != 0 else true,
         )
 }

@@ -324,7 +324,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         slot = slot,
         vmId = img.id,
         label = img.name.ifBlank { img.id },
-        phoneNum = "+1000000000$slot",
+        phoneNum = img.settings.sim.number.ifBlank { "+1000000000$slot" },
+        autoRouteEnabled = img.settings.autoRouteInterVm,
         meshNames = { "aemu.intervm.${ctx.packageName}.$it" },
         handler = object : InterVmHandler {
             override fun onCall(srcSlot: Int, callerNum: String): Boolean {
@@ -354,6 +355,19 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         },
         log = ::log
     )
+
+    init {
+        if (img.settings.autoRouteInterVm) {
+            ril.onOutgoingCall = { number ->
+                log("intervm: routing outgoing call to $number")
+                interVm.routeOutgoingCall(number)
+            }
+            ril.onOutgoingSms = { dest, body ->
+                log("intervm: routing outgoing SMS to $dest")
+                interVm.routeOutgoingSms(dest, body)
+            }
+        }
+    }
     // vold speaks the 6.0 volume protocol when the tree is 6.0 inside, whatever API a preview build reports
     // Added for AEmulator Plus (2026-11-30): MountService 4.x looks every volume vold reports up in the firmware's storage_list.xml and
     // calls volume.getPath() on the result without a null check (NPE in updatePublicVolumeState, "FATAL EXCEPTION IN SYSTEM PROCESS:

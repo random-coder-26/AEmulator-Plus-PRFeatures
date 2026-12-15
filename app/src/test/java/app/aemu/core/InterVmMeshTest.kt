@@ -81,8 +81,8 @@ class InterVmMeshTest {
         val h0 = TestHandler()
         val h1 = TestHandler()
 
-        val vm0 = InterVmMesh(0, "vm0", "Pixel 8", "+10000000000", transport, { "mesh-$it" }, h0, retryMs = 50)
-        val vm1 = InterVmMesh(1, "vm1", "Nexus 5", "+10000000001", transport, { "mesh-$it" }, h1, retryMs = 50)
+        val vm0 = InterVmMesh(0, "vm0", "Pixel 8", "+10000000000", true, transport, { "mesh-$it" }, h0, retryMs = 50)
+        val vm1 = InterVmMesh(1, "vm1", "Nexus 5", "+10000000001", true, transport, { "mesh-$it" }, h1, retryMs = 50)
 
         vm0.start()
         vm1.start()
@@ -130,6 +130,41 @@ class InterVmMeshTest {
             val peer0In1 = h1.wfdPeers[0]!!
             assertEquals("AEmulator-VM-0", peer0In1.p2pName)
             assertEquals("02:15:5d:ae:00:01", peer0In1.p2pAddress)
+        } finally {
+            vm0.stop()
+            vm1.stop()
+        }
+    }
+
+    @Test
+    fun testAutoRoutingByPhoneNumber() {
+        val transport = MemTransport()
+        val h0 = TestHandler()
+        val h1 = TestHandler()
+
+        val vm0 = InterVmMesh(0, "vm0", "Pixel 8", "+15550001", true, transport, { "mesh-$it" }, h0, retryMs = 50)
+        val vm1 = InterVmMesh(1, "vm1", "Nexus 5", "+15550002", true, transport, { "mesh-$it" }, h1, retryMs = 50)
+
+        vm0.start()
+        vm1.start()
+
+        try {
+            waitFor("VM1 connects to VM0") { vm0.peers().size == 1 && vm1.peers().size == 1 }
+
+            // Auto-route call from VM0 to VM1 by phone number (+15550002)
+            val callRouted = vm0.routeOutgoingCall("+15550002")
+            assertTrue(callRouted)
+            waitFor("VM1 receives routed call") { synchronized(h1.calls) { h1.calls.isNotEmpty() } }
+            assertEquals(0, h1.calls[0].first)
+            assertEquals("+15550001", h1.calls[0].second)
+
+            // Auto-route SMS from VM1 to VM0 by phone number (+15550001)
+            val smsRouted = vm1.routeOutgoingSms("+15550001", "Auto-routed SMS")
+            assertTrue(smsRouted)
+            waitFor("VM0 receives routed SMS") { synchronized(h0.smsList) { h0.smsList.isNotEmpty() } }
+            assertEquals(1, h0.smsList[0].first)
+            assertEquals("+15550002", h0.smsList[0].second)
+            assertEquals("Auto-routed SMS", h0.smsList[0].third)
         } finally {
             vm0.stop()
             vm1.stop()

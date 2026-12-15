@@ -859,6 +859,8 @@
     <string name="vm_slot_target_label" tools:ignore="MissingTranslation">Slot %1$d: %2$s</string>
     <string name="m_sms_sent_to_vm" tools:ignore="MissingTranslation">SMS sent to target VM</string>
     <string name="m_call_sent_to_vm" tools:ignore="MissingTranslation">Call sent to target VM</string>
+    <string name="vs_sim_autoroute_intervm" tools:ignore="MissingTranslation">Auto-route calls &amp; SMS between VMs</string>
+    <string name="vs_sim_autoroute_intervm_sub" tools:ignore="MissingTranslation">When calling or texting a phone number set on another running VM, automatically route the action to that VM</string>
     <string name="storage_ignore_title">Are you sure you want to ignore?</string>
     <string name="storage_ignore_text">This might cause unexpected issues</string>
 </resources>
