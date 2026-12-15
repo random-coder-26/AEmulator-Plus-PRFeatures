@@ -2779,10 +2779,14 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
      * a 64-bit tree (system/lib64/...); a 32-bit-only tree keeps the same file under system/lib/.
      */
     private fun standInNames(): Set<String> = Kernel64.standInServices(img.api).filter { (name, user) ->
-        val file = user.substringBefore('#')
+        val fileSpec = user.substringBefore('#')
         val text = user.substringAfter('#', name)
-        listOf(file, file.replace("/lib64/", "/lib/")).distinct().any { f ->
-            runCatching { String(File(paths.root, f).readBytes(), Charsets.ISO_8859_1).contains(text) }.getOrDefault(false) }
+        fileSpec.split(',').any { rawFile ->
+            val file = rawFile.trim()
+            listOf(file, file.replace("/lib64/", "/lib/")).distinct().any { f ->
+                runCatching { String(File(paths.root, f).readBytes(), Charsets.ISO_8859_1).contains(text) }.getOrDefault(false)
+            }
+        }
     }.keys
 
     /** app_process, or app_process32 on firmware that has only that. */

@@ -217,13 +217,19 @@ enum class Kernel64(
 ) {
     // Android 5.0: starts as kernel 23
     A5_0("21", 21..21, registeredNetwork = true, eglCfgTags = true, trafficAccounting = true, treble = false, eglDir = "system/lib64/egl", gles = "1", absentFeatures = emptyList(),
-        standInServices = mapOf("Exynos.HWCService" to "system/lib64/libsurfaceflinger.so", "SveService" to "system/lib64/libgui.so", "display.qservice" to "system/lib64/libgui.so"),
+        standInServices = mapOf(
+            "Exynos.HWCService" to "system/lib64/libsurfaceflinger.so#Exynos.HWCService",
+            "SveService" to "system/lib64/libgui.so,system/lib64/libsveclient.so,system/lib64/libsurfaceflinger.so,system/app/sveservice/sveservice.apk#SveService",
+            "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
         procFiles = mapOf("asound/cards" to "--- no soundcards ---\n")),
     // Android 5.1: starts as kernel 23. A board's own infrared HAL (consumerir.<board>.so) is set aside with the other
     // vendor HALs, and 5.1 takes "feature declared, HAL missing" for fatal.
     A5_1("22", 22..22, gpuBridge64 = true, gpuBridgeMode = "2", registeredNetwork = true, dnsLayoutProbe = true, exynosHandles = true, wideAudioFormat = true, bootImageInCache = true, ethernetStandIn = true, eglCfgTags = true, taskMapsIsSelfMaps = true, trafficAccounting = true, treble = false, eglDir = "system/lib64/egl", gles = "1",
         absentFeatures = listOf("consumerir"),
-        standInServices = mapOf("Exynos.HWCService" to "system/lib64/libsurfaceflinger.so", "SveService" to "system/lib64/libgui.so", "display.qservice" to "system/lib64/libgui.so"),
+        standInServices = mapOf(
+            "Exynos.HWCService" to "system/lib64/libsurfaceflinger.so#Exynos.HWCService",
+            "SveService" to "system/lib64/libgui.so,system/lib64/libsveclient.so,system/lib64/libsurfaceflinger.so,system/app/sveservice/sveservice.apk#SveService",
+            "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
         sysFiles = mapOf(
             "power/cpufreq_table" to "1500000 1400000 1300000 1200000 1100000 1000000 900000 800000 700000 600000 500000 400000\n",
             "devices/14ac0000.mali/dvfs_table" to "772 700 600 544 420 350 266\n",
@@ -234,7 +240,10 @@ enum class Kernel64(
         procFiles = mapOf("asound/cards" to "--- no soundcards ---\n")),
     // Android 6.0
     A6("23", 23..23, gpuBridge32 = "libGLES.so", gpuBridge32Open = true, gpuBridge64 = true, gpuBridgeMode = "3", registeredNetwork = true, exynosHandles = true, qcomHandles = true, irFollowsHal = true, wideAudioFormat = true, xmlSettings = true, bootImageInCache = true, ethernetStandIn = true, treble = false, eglDir = "system/lib64/egl", gles = "1", absentFeatures = emptyList(),
-        standInServices = mapOf("Exynos.HWCService" to "system/lib64/libsurfaceflinger.so", "SveService" to "system/lib64/libgui.so", "display.qservice" to "system/lib64/libgui.so"),
+        standInServices = mapOf(
+            "Exynos.HWCService" to "system/lib64/libsurfaceflinger.so#Exynos.HWCService",
+            "SveService" to "system/lib64/libgui.so,system/lib64/libsveclient.so,system/lib64/libsurfaceflinger.so,system/app/sveservice/sveservice.apk#SveService",
+            "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
         // Qualcomm's boot animation (MIUI 9) reads the list of sound cards and takes a missing file for an open one
         // (it dies at once and the boot goes on without an animation); the phone's own list is not readable
         procFiles = mapOf("asound/cards" to "--- no soundcards ---\n"),
@@ -245,12 +254,18 @@ enum class Kernel64(
     // Android 7.0: starts as kernel 23
     A7_0("24", 24..24, gpuBridge64 = true, gpuBridgeMode = "2", bridgeAsEmulation = true, registeredNetwork = true, qcomHandles = true, exynosHandles = true, irFollowsHal = true, xmlSettings = true, treble = false, eglDir = "system/lib64/egl", gles = "1", absentFeatures = emptyList(),
         eglName = "emulation",
-        standInServices = mapOf("Exynos.HWCService" to "system/lib64/libsurfaceflinger.so", "SveService" to "system/lib64/libgui.so", "display.qservice" to "system/lib64/libgui.so"),
+        standInServices = mapOf(
+            "Exynos.HWCService" to "system/lib64/libsurfaceflinger.so#Exynos.HWCService",
+            "SveService" to "system/lib64/libgui.so,system/lib64/libsveclient.so,system/lib64/libsurfaceflinger.so,system/app/sveservice/sveservice.apk#SveService",
+            "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
         procFiles = mapOf("asound/cards" to "--- no soundcards ---\n")),
     // Android 7.1: starts as kernel 23
     A7_1("25", 25..25, gpuBridge64 = true, gpuBridgeMode = "1", bridgeAsEmulation = true, registeredNetwork = true, qcomHandles = true, exynosHandles = true, irFollowsHal = true, xmlSettings = true, treble = false, eglDir = "system/lib64/egl", gles = "1", absentFeatures = emptyList(),
         eglName = "emulation",
-        standInServices = mapOf("Exynos.HWCService" to "system/lib64/libsurfaceflinger.so", "SveService" to "system/lib64/libgui.so", "display.qservice" to "system/lib64/libgui.so"),
+        standInServices = mapOf(
+            "Exynos.HWCService" to "system/lib64/libsurfaceflinger.so#Exynos.HWCService",
+            "SveService" to "system/lib64/libgui.so,system/lib64/libsveclient.so,system/lib64/libsurfaceflinger.so,system/app/sveservice/sveservice.apk#SveService",
+            "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
         procFiles = mapOf("asound/cards" to "--- no soundcards ---\n"),
         // The first boot runs dex2oat over every app that came without compiled code (Google's apps on Xperia), one
         // by one, and the 32-bit ones through the translator: minutes on the boot screen. Verification is left to
@@ -261,7 +276,10 @@ enum class Kernel64(
         absentFeatures = listOf("consumerir", "fingerprint", "nfc", "nfc.hce", "nfc.hcef"), trafficAccounting = true, noQemuPipe = true,
         // TouchWiz on Exynos, as on 5.0-7.1: without the display HAL's service SurfaceFlinger waits seconds for it each
         // time it looks it up, and hardly any frame gets to the screen (SM-G930F, 8.0).
-        standInServices = mapOf("Exynos.HWCService" to "system/lib64/libsurfaceflinger.so", "SveService" to "system/lib64/libgui.so", "display.qservice" to "system/lib64/libgui.so"),
+        standInServices = mapOf(
+            "Exynos.HWCService" to "system/lib64/libsurfaceflinger.so#Exynos.HWCService",
+            "SveService" to "system/lib64/libgui.so,system/lib64/libsveclient.so,system/lib64/libsurfaceflinger.so,system/app/sveservice/sveservice.apk#SveService",
+            "display.qservice" to "system/lib64/libgui.so,system/lib64/libdisplayconfig.so,system/lib64/libqservice.so,system/lib64/libsurfaceflinger.so,system/lib64/libservices.qti.so#display.qservice"),
         // 8.0's Skia pipeline of hwui is experimental and stops system_server with "GL errors!" (SkiaOpenGLPipeline):
         // 8.0 draws with its OpenGL pipeline
         // (a Pixel 2 image says ro.cp_system_other_odex=1: PackageManagerService then asks init to copy its second slot's
