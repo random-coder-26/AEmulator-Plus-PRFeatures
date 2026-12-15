@@ -771,6 +771,12 @@
     <string name="vs_gps_sub">Gives the guest a GPS receiver and adds a GPS manager to the ⋮ menu: type coordinates, pick a point on a map or let the position move, while the VM runs. Apps get a real GPS fix with satellites and NMEA, not a mock location. If they report no GPS, switch Location on in the guest. Android 1.0–17.</string>
     <string name="vs_vr_headset" tools:ignore="MissingTranslation">VR headset</string>
     <string name="vs_vr_headset_sub" tools:ignore="MissingTranslation">Emulate a VR headset connected to the VM. Configures VR dock and headset sysfs switch state and system properties.</string>
+    <string name="m_vr_headset" tools:ignore="MissingTranslation">VR headset manager</string>
+    <string name="vr_connected" tools:ignore="MissingTranslation">VR headset connected</string>
+    <string name="vr_connected_sub" tools:ignore="MissingTranslation">Connect or disconnect the emulated VR headset</string>
+    <string name="vr_type_title" tools:ignore="MissingTranslation">VR headset model</string>
+    <string name="vr_status_connected" tools:ignore="MissingTranslation">Connected as %1$s</string>
+    <string name="vr_status_disconnected" tools:ignore="MissingTranslation">VR headset disconnected</string>
     <string name="gps_guest_linked">Guest GPS receiver connected.</string>
     <string name="gps_guest_waiting">Waiting for the guest\'s GPS receiver (it connects once the guest has booted).</string>
     <string name="gps_now">Guest is at %1$s</string>

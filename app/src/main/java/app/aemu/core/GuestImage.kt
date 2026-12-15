@@ -109,6 +109,8 @@ data class VmSettings(
     val gpsFix: String = "",
     /** Added for AEmulator Plus: emulate VR headset connected to VM; sets dock/vr switch state and VR properties. */
     val vrHeadset: Boolean = false,
+    /** The type of VR headset emulated ([VrHeadsetType.id]); default generic. */
+    val vrHeadsetType: String = VrHeadsetType.GENERIC.id,
     /** Debug: let SurfaceFlinger's fatal signals reach the firmware's own crash handler (tombstone in logcat) instead of the runner's short report. */
     val sfTombstone: Boolean = false,
     val rootMethod: RootMethod = RootMethod.NONE,
@@ -308,7 +310,7 @@ data class VmSettings(
         .put("bluetoothEmulated", bluetoothEmulated)
         .put("nfc", nfc).put("nfcMode", nfcMode)
         .put("gps", gps).put("gpsFix", gpsFix)
-        .put("vrHeadset", vrHeadset)
+        .put("vrHeadset", vrHeadset).put("vrHeadsetType", vrHeadsetType)
         .put("sfTombstone", sfTombstone)
         .put("rootMethod", rootMethod.id)
         .put("motionSensors", motionSensors).put("disableSensors", disableSensors).put("guestNavBar", guestNavBar).put("gyroLock", gyroLock).put("hostResolution", hostResolution).put("skinResolution", skinResolution).put("scale1x", scale1x)
@@ -588,6 +590,7 @@ data class VmSettings(
                 gps = o.optBoolean("gps", d.gps),
                 gpsFix = o.optString("gpsFix", d.gpsFix),
                 vrHeadset = o.optBoolean("vrHeadset", d.vrHeadset),
+                vrHeadsetType = VrHeadsetType.byId(o.optString("vrHeadsetType", d.vrHeadsetType)).id,
                 sfTombstone = o.optBoolean("sfTombstone", d.sfTombstone),
                 rootMethod = RootMethod.fromId(o.optString("rootMethod",
                     if (o.optBoolean("magisk")) RootMethod.MAGISK.id else d.rootMethod.id)),

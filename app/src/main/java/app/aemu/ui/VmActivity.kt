@@ -52,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.ui.layout.boundsInRoot
@@ -1126,7 +1127,7 @@ open class VmActivity : ComponentActivity() {
         }
     }
 
-    private enum class Dlg { NONE, NFC, GPS, SMS, CALL, WEA, BATTERY, FINGERPRINT, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG, INSTALL_APP, BLUETOOTH, CAMERA, FAIL_SIM }
+    private enum class Dlg { NONE, NFC, GPS, SMS, CALL, WEA, BATTERY, FINGERPRINT, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG, INSTALL_APP, BLUETOOTH, CAMERA, FAIL_SIM, VR_HEADSET }
 
     // position of the floating menu button; only lasts until the emulator is started again (see resetMenuOffset)
     private var menuOffset by mutableStateOf(Offset.Zero)
@@ -2384,6 +2385,8 @@ open class VmActivity : ComponentActivity() {
                         enabled = running, onClick = { menu = false; dialog = Dlg.NFC })
                     if (vm.gpsActive) DropdownMenuItem(text = { Text(stringResource(R.string.m_gps)) }, leadingIcon = { Icon(Icons.Rounded.LocationOn, null) },
                         enabled = running, onClick = { menu = false; dialog = Dlg.GPS })
+                    if (vm.settings.vrHeadset) DropdownMenuItem(text = { Text(stringResource(R.string.m_vr_headset)) }, leadingIcon = { Icon(Icons.Rounded.ViewInAr, null) },
+                        enabled = running, onClick = { menu = false; dialog = Dlg.VR_HEADSET })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_call)) }, leadingIcon = { Icon(Icons.Rounded.Call, null) },
                         enabled = running, onClick = { menu = false; dialog = Dlg.CALL })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_wea)) }, leadingIcon = { Icon(Icons.Rounded.Warning, null) },
@@ -2464,6 +2467,7 @@ open class VmActivity : ComponentActivity() {
             when (dialog) {
                 Dlg.NFC -> NfcManagerDialog(vm) { dialog = Dlg.NONE }
                 Dlg.GPS -> GpsManagerDialog(vm) { dialog = Dlg.NONE }
+                Dlg.VR_HEADSET -> VrHeadsetManagerDialog(vm) { dialog = Dlg.NONE }
                 Dlg.SMS -> SmsDialog { dialog = Dlg.NONE }
                 Dlg.CALL -> CallDialog { dialog = Dlg.NONE }
                 Dlg.WEA -> WeaDialog { dialog = Dlg.NONE }
