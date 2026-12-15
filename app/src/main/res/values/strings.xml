@@ -853,6 +853,12 @@
     <string name="nfc_log_empty">Nothing yet. Output of the guest (what it writes, sends or asks the tag) appears here.</string>
     <string name="nfc_copy">Copy</string>
     <string name="nfc_clear">Clear</string>
+    <string name="nfc_send_to_vm" tools:ignore="MissingTranslation">Send to running VM</string>
+    <string name="target_vm" tools:ignore="MissingTranslation">Target VM</string>
+    <string name="this_vm_current" tools:ignore="MissingTranslation">This VM (Current)</string>
+    <string name="vm_slot_target_label" tools:ignore="MissingTranslation">Slot %1$d: %2$s</string>
+    <string name="m_sms_sent_to_vm" tools:ignore="MissingTranslation">SMS sent to target VM</string>
+    <string name="m_call_sent_to_vm" tools:ignore="MissingTranslation">Call sent to target VM</string>
     <string name="storage_ignore_title">Are you sure you want to ignore?</string>
     <string name="storage_ignore_text">This might cause unexpected issues</string>
 </resources>
