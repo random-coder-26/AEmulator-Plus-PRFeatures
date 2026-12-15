@@ -410,6 +410,7 @@ class TreeFixer(
             dst.setReadable(true, false)
         }
         installCameraHal()
+        samsungDownloadableKeystorePark()
         protectOat()
         fixThemeXml()
         parkWhetstone()
@@ -7231,10 +7232,10 @@ class TreeFixer(
         if (!isSamsungFirmware()) return@runCatching
         var count = 0
         val tlcLibs = listOf(
-            "libtlc_tz_keystore.so", "libtlc_tz_ccm.so", "libtlc_tima_atn.so",
-            "libtlc_tima_pkm.so", "libtlc_tima_tui.so", "libtlc_comm.so",
-            "libtlc_direct_comm.so", "libkeymaster_mdfpp.so", "hw/keystore.mdfpp.so",
-            "hw/gatekeeper.mdfpp.so"
+            "libtlc_tz_keystore.so", "libtlc_tz_ccm.so", "libtlc_tz_ccm_inapptwo.so",
+            "libtlc_tima_atn.so", "libtlc_tima_pkm.so", "libtlc_tima_tui.so",
+            "libtlc_comm.so", "libtlc_direct_comm.so", "libkeymaster_mdfpp.so",
+            "hw/keystore.mdfpp.so", "hw/gatekeeper.mdfpp.so"
         )
         for (dir in listOf("system/lib64", "system/lib", "vendor/lib64", "vendor/lib")) {
             for (libName in tlcLibs) {
@@ -7251,6 +7252,24 @@ class TreeFixer(
         }
         if (count > 0) log("samsung: $count functions neutralized across TLC/TIMA/MDFPP libraries")
     }.onFailure { log("samsung: TLC guard failed: ${it.message}") }
+
+    /**
+     * Samsung firmware (e.g. SM-G950U Android 7.0): at PHASE_BOOT_COMPLETED, TimaKeystoreService binds to
+     * com.sec.downloadablekeystore (DownloadableKeystoreService) and invokes startTimaKeystoreServices() from
+     * TimaKeystoreService$4.onServiceConnected() on system_server's main thread. Inside DownloadableKeystoreService,
+     * ClientCertificateManager.<init> calls DKSUtils.hasTKSTAVersionUpdate(), which fails without TrustZone CCM TA
+     * files (/data/misc/tz_ccm/version.txt) and throws a NullPointerException (File.exists() on a null reference).
+     * Binder propagates that NPE back into system_server's main thread, killing system_server and causing zygote to
+     * exit with code 137 in a ~30 s loop after every boot.
+     * DownloadableKeystore only hosts TrustZone CCM/TKS services backed by /dev/qseecom (absent in the emulator), and
+     * TimaKeystoreService handles a missing service cleanly during boot. Park the package in system/.aemu-parked so
+     * PackageManager drops it and Delta OTA can still recover the stock files.
+     */
+    private fun samsungDownloadableKeystorePark() = runCatching {
+        if (!isSamsungFirmware()) return@runCatching
+        val moved = parkSamsungDownloadableKeystore(root)
+        if (moved > 0) log("samsung: DownloadableKeystore parked ($moved item(s); TrustZone CCM TA unavailable)")
+    }.onFailure { log("samsung: could not park DownloadableKeystore: ${it.message}") }
 
     /**
      * Google Glass (XE): GlassSystemServer creates the DMP gesture detector inside system_server's ServerThread.
@@ -10726,6 +10745,62 @@ val db = settingsDb()
         internal fun dbdataDirs(rcTexts: List<String>, initDirs: List<String>, legacySamsung: Boolean = false, alreadyThere: Boolean = false): List<String> =
             // the framework hardcodes /dbdata on Samsung 2.x/3.x even when the ramdisk's init.rc never mentions it (the mount lives in a vendor script)
             if (legacySamsung || alreadyThere || initDirs.any { it.contains("dbdata") } || rcTexts.any { it.contains("/dbdata") }) DBDATA_DIRS else emptyList()
+
+        private val SAMSUNG_DOWNLOADABLE_KEYSTORE_PATHS = listOf(
+            "system/app/DownloadableKeystore",
+            "system/priv-app/DownloadableKeystore",
+            "system/app/DownloadableKeystore.apk",
+            "system/app/DownloadableKeystore.odex",
+            "system/priv-app/DownloadableKeystore.apk",
+            "system/priv-app/DownloadableKeystore.odex",
+        )
+
+        /**
+         * Moves Samsung's DownloadableKeystore package out of /system/app (or /system/priv-app) into
+         * `system/.aemu-parked/` using `#`-delimited paths (compatible with [DeltaOta]) and removes stale
+         * dalvik-cache entries so PackageManager drops the package cleanly. Returns the number of items parked.
+         */
+        internal fun parkSamsungDownloadableKeystore(root: File): Int {
+            fun isSymlink(f: File): Boolean =
+                runCatching { java.nio.file.Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+            fun wipeTree(f: File) {
+                if (!isSymlink(f) && f.isDirectory) {
+                    f.setWritable(true, true)
+                    f.listFiles()?.forEach { wipeTree(it) }
+                } else {
+                    f.setWritable(true, true)
+                }
+                f.delete()
+            }
+            val parked = File(root, "system/.aemu-parked")
+            var moved = 0
+            for (rel in SAMSUNG_DOWNLOADABLE_KEYSTORE_PATHS) {
+                val src = File(root, rel)
+                if (!src.exists() && !isSymlink(src)) continue
+                parked.mkdirs()
+                val dst = File(parked, rel.replace('/', '#'))
+                if (dst.exists() || isSymlink(dst)) wipeTree(dst)
+                if (src.renameTo(dst)) moved++
+            }
+            if (moved > 0) {
+                for (cacheDir in listOf(
+                    "data/dalvik-cache",
+                    "data/dalvik-cache/arm",
+                    "data/dalvik-cache/arm64",
+                    "data/dalvik-cache/x86",
+                    "data/dalvik-cache/x86_64",
+                    "cache/dalvik-cache",
+                )) {
+                    File(root, cacheDir).listFiles()?.forEach { f ->
+                        val n = f.name
+                        if (n.contains("@DownloadableKeystore@") || n.contains("@DownloadableKeystore.apk@")) {
+                            f.delete()
+                        }
+                    }
+                }
+            }
+            return moved
+        }
 
         val QCOM_PARK = listOf(
             "system/etc/permissions/qti_permissions.xml",
