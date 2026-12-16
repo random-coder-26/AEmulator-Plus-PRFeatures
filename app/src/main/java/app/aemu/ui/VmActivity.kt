@@ -452,6 +452,7 @@ open class VmActivity : ComponentActivity() {
         } }
         // this window is a tab; the slot file says which machine this process runs
         VmSlots.adopt(applicationContext, vm.img.id)
+        if (cur == null) VmSlots.publishStatus(applicationContext, vm.img.id, VmSlots.Status.BOOTING, vm.slot)
         TabRegistry.open(applicationContext, vm.img.id)
         TabRegistry.entryOf(applicationContext, vm.img.id)?.let { tab ->
             if (tab.isOverlay(vm.img.id) != overlayVariant) { TabNav.openTab(this, tab); finish(); return }
