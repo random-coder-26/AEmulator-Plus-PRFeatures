@@ -401,6 +401,13 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                 if (app.aemu.core.NfcEmu.offered(img.copy(settings = s))) Toggle(stringResource(R.string.vs_nfc), stringResource(R.string.vs_nfc_sub), s.nfc) { s = s.copy(nfc = it) }
                 if (app.aemu.core.GpsEmu.offered(img.copy(settings = s))) Toggle(stringResource(R.string.vs_gps), stringResource(R.string.vs_gps_sub), s.gps) { s = s.copy(gps = it) }
                 Toggle(stringResource(R.string.vs_vr_headset), stringResource(R.string.vs_vr_headset_sub), s.vrHeadset) { s = s.copy(vrHeadset = it) }
+                if (app.aemu.core.SamsungDex.isSupported(img)) {
+                    Toggle(stringResource(R.string.vs_samsung_dex), stringResource(R.string.vs_samsung_dex_sub), s.dexEmulation) { s = s.copy(dexEmulation = it) }
+                }
+                val desktopGuestRoot = remember(img.id) { app.aemu.core.VmPaths(ctx, img.id).root }
+                if (app.aemu.core.DesktopMode.isSupported(img, desktopGuestRoot)) {
+                    Toggle(stringResource(R.string.vs_desktop_mode), stringResource(R.string.vs_desktop_mode_sub), s.desktopModeEmulation) { s = s.copy(desktopModeEmulation = it) }
+                }
                 if (img.api >= 16) Toggle(stringResource(R.string.vs_skip_setup), stringResource(R.string.vs_skip_setup_sub), s.skipSetupWizard) { s = s.copy(skipSetupWizard = it) }
                 if (img.api in 9..25) Toggle(stringResource(R.string.vs_disable_google), stringResource(R.string.vs_disable_google_sub), s.disableGoogleApps) { s = s.copy(disableGoogleApps = it) }
                 if (img.api in 9..25) Toggle(stringResource(R.string.vs_no_sensors), stringResource(R.string.vs_no_sensors_sub), img.sensorsOff(s)) { s = s.copy(disableSensors = it) }

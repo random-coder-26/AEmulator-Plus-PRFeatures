@@ -61,6 +61,7 @@ class Analyzer(private val ctx: Context, private val paths: VmPaths, private val
             "system_ext/etc/build.prop", "system_ext/build.prop", "system/system_ext/etc/build.prop", "system/system_ext/build.prop")) runCatching {
             File(root, n).takeIf { it.isFile }?.let { f -> PropArea.parseProps(f.readText()).forEach { (k, v) -> ident.putIfAbsent(k, v) } }
         }
+        val apiMinor = app.aemu.core.DesktopMode.parseApiMinor(all).let { if (it > 0) it else app.aemu.core.DesktopMode.parseApiMinor(ident) }
         fun product(what: String) = ident["ro.product.$what"]
             ?: listOf("product", "odm", "vendor", "system").firstNotNullOfOrNull { ident["ro.product.$it.$what"]?.takeIf { v -> v.isNotEmpty() } }
         val brand = (product("brand") ?: product("manufacturer") ?: "").replaceFirstChar { it.uppercase() }
@@ -177,6 +178,7 @@ class Analyzer(private val ctx: Context, private val paths: VmPaths, private val
             warnings = warnings,
             profileVersion = VERSION,
             buildId = (all["ro.build.id"] ?: "").trim(),
+            apiMinor = apiMinor,
         )
     }
 

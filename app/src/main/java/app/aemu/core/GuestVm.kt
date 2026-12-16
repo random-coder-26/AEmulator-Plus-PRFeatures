@@ -273,6 +273,46 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             onProp("persist.sys.vr.type", "none")
         }
     }
+    /** Samsung DeX emulation (compatible Samsung devices on API 24+, non-recovery / framework boots). */
+    val dexSupported get() = !recoveryMode && !nativeUi && SamsungDex.isSupported(img)
+    /** The ⋮ menu offers Samsung DeX emulation when enabled in VM settings on a compatible Samsung device. */
+    val dexMenuAvailable get() = settings.dexEmulation && dexSupported
+    @Volatile var dexConnected: Boolean = settings.dexEmulation && settings.dexConnected
+        private set
+    @Volatile var dexConnectionType: DexConnectionType = DexConnectionType.byId(settings.dexConnectionType)
+        private set
+    val dexActive get() = settings.dexEmulation && dexConnected && dexSupported
+    fun setDexState(connected: Boolean, type: DexConnectionType = dexConnectionType) {
+        dexConnected = connected
+        dexConnectionType = type
+        SamsungDex.provideSysfsState(paths.root, connected, type, ::log)
+        SamsungDex.properties(connected, type).forEach { (k, v) -> props.put(k, v) }
+        log("dex: ${if (connected) "connected (${type.label})" else "disconnected"}")
+        if (state == State.RUNNING && !recoveryMode && !nativeUi) {
+            kotlin.concurrent.thread(name = "vm-dex") {
+                runCatching { guestShell(SamsungDex.guestCommand(connected, type), 10_000) }
+                    .onFailure { log("dex: guest command failed: ${it.message}") }
+            }
+        }
+    }
+    /** Android Desktop Mode emulation on guests running Android 16 QPR3 (SDK 36.1) or newer. */
+    val desktopModeSupported get() = !recoveryMode && !nativeUi && DesktopMode.isSupported(img, paths.root)
+    /** The ⋮ menu offers Android desktop mode toggle when enabled in VM settings on SDK 36.1+ guests. */
+    val desktopModeMenuAvailable get() = settings.desktopModeEmulation && desktopModeSupported
+    @Volatile var desktopModeEnabled: Boolean = settings.desktopModeEmulation && settings.desktopModeEnabled
+        private set
+    val desktopModeActive get() = settings.desktopModeEmulation && desktopModeEnabled && desktopModeSupported
+    fun setDesktopModeEnabled(enabled: Boolean) {
+        desktopModeEnabled = enabled
+        DesktopMode.properties(enabled).forEach { (k, v) -> props.put(k, v) }
+        log("desktop_mode: ${if (enabled) "enabled" else "disabled"}")
+        if (state == State.RUNNING && !recoveryMode && !nativeUi) {
+            kotlin.concurrent.thread(name = "vm-desktop-mode") {
+                runCatching { guestShell(DesktopMode.guestCommand(enabled), 10_000) }
+                    .onFailure { log("desktop_mode: guest command failed: ${it.message}") }
+            }
+        }
+    }
     val cameraSupported get() = CameraSupport.supported(engine, img.api, img.skin) && !recoveryMode && !nativeUi
     /** Added for AEmulator Plus (2026-12-06): what each guest camera is fed with (phone camera, other phone camera, image, video, test pattern). */
     val cameraEmu = CameraEmuStore(CameraEmuStore.fileFor(ctx.filesDir, img.id), CameraEmuStore.mediaDirFor(ctx.filesDir, img.id))
@@ -1339,6 +1379,16 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             props.pinned = props.pinned + setOf("persist.sys.vr.headset", "sys.vr.headset", "ro.vr.headset", "sys.dock.state", "persist.sys.dock_state", "ro.aemu.vr_headset", "sys.vr.type", "persist.sys.vr.type")
             log("vr: headset connected properties active (type=${vrHeadsetType.id})")
         }
+        if (dexMenuAvailable) {
+            overrides["ro.aemu.dex"] = "1"
+            SamsungDex.properties(dexConnected, dexConnectionType).forEach { (k, v) -> overrides[k] = v }
+            log("dex: emulation enabled (connected=$dexConnected, type=${dexConnectionType.id})")
+        }
+        if (desktopModeMenuAvailable) {
+            overrides["ro.aemu.desktop_mode"] = "1"
+            DesktopMode.properties(desktopModeEnabled).forEach { (k, v) -> overrides[k] = v }
+            log("desktop_mode: emulation enabled (active=$desktopModeEnabled)")
+        }
         if (engine == Engine.N64) {
             // the phone runs arm64 code only: the 32-bit zygote and its apps go through qemu-arm when it is there
             if (isPure32Tree(paths.root)) {
@@ -1649,7 +1699,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         // Modified for AEmulator Plus (2026-10-31): "Enable navigation bar/taskbar" (VM setting, yes/no; set to yes at import for desktop builds)
         // keeps the guest's own bar: without it the Android 17 desktop launcher destroys its taskbar at once
         // ("No taskbar due to SYSUI_STATE_NAVIGATION_BAR_DISABLED").
-        overrides["qemu.hw.mainkeys"] = if (s.guestNavBar || !(s.showNavBar && !(engine == Engine.N64 && kernel.navBarRequired))) "0" else "1"
+        overrides["qemu.hw.mainkeys"] = if (s.guestNavBar || desktopModeMenuAvailable || !(s.showNavBar && !(engine == Engine.N64 && kernel.navBarRequired))) "0" else "1"
         // отладка: run/props.extra — строки ключ=значение поверх всего остального
         File(paths.bin, "props.extra").takeIf { it.isFile }?.readLines()?.forEach { l ->
             val k = l.substringBefore('=').trim()
@@ -1846,6 +1896,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (s.gps && gpsSupported) gps.serve()
         interVm.start()
         LegacyLogoPatch.provideVrHeadsetState(paths.root, vrHeadsetActive, vrHeadsetType, ::log)
+        if (dexSupported) SamsungDex.provideSysfsState(paths.root, dexActive, dexConnectionType, ::log)
         frames.serve()
         displayMonitor?.stop()
         displayMonitor = null
@@ -4013,6 +4064,14 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (img.api >= 34) runCatching { switchToFullUserOnHsum() }.onFailure { log("headless system user check failed: $it") }
         ensureDialerRole()
         if (img.api >= 24) runCatching { enableHome() }.onFailure { log("home screen check failed: $it") }
+        if (dexActive) runCatching {
+            guestShell(SamsungDex.guestCommand(true, dexConnectionType), 15_000)
+            log("dex: applied initial DeX state (${dexConnectionType.label}) after boot")
+        }.onFailure { log("dex: post-boot activation failed: ${it.message}") }
+        if (desktopModeActive) runCatching {
+            guestShell(DesktopMode.guestCommand(true), 15_000)
+            log("desktop_mode: applied initial Android desktop mode after boot")
+        }.onFailure { log("desktop_mode: post-boot activation failed: ${it.message}") }
         runCatching {
             ImageStore.update(ctx, img.id) { it.copy(lastBootMs = bootDoneAt - bootAt, bootCount = it.bootCount + 1) }
         }.onFailure { log("boot statistics: could not save: ${it.message}") }
