@@ -193,6 +193,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         state = s
         runCatching { liveStatus.publish(img.id, VmUiPolicy.active(s.name)) }
             .onFailure { log("library status: ${it.message}") }
+        runCatching { VmSlots.publishStatus(ctx, img.id, VmSlots.Status.fromVmState(s.name), slot) }
         stateListeners.forEach { runCatching { it(s) } }
     }
 
