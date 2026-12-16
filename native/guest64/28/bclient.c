@@ -261,11 +261,16 @@ static long btxn(struct bth *t, u32 cmd, struct btd *d, u32 flags, u32 read_size
         S4(NR_pwrite64, mf, d->buffer, d->data_size, 0);
         S4(NR_pwrite64, mf, d->offsets, d->offsets_size, dsz);
         u64 at = dsz + d->offsets_size;
+        u64 end = d->offsets_size ? at : d->data_size;
         if (extra) for (u64 i = 0; i < no; i++) {
             struct bbo *o = (struct bbo *)(d->buffer + offs[i]);
             if (offs[i] + 40 > d->data_size || o->type != T_PTR) continue;
-            if (o->length) S4(NR_pwrite64, mf, o->buffer, o->length, at);
+            if (o->length) { S4(NR_pwrite64, mf, o->buffer, o->length, at); end = at + o->length; }
             at += A8(o->length);
+        }
+        if (end < total) {
+            static const char z = 0;
+            S4(NR_pwrite64, mf, &z, 1, total - 1);
         }
         m.h.flags |= F_BIG; fds[0] = (int)mf;
         long r = bsend(t->sock, &m, sizeof m, 0, 0, 0, 0, fds, nfds + 1);

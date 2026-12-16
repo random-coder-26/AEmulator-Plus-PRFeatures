@@ -223,7 +223,8 @@ object InitPlan {
         // system_server wait for the ones the vendor manifest lists: they go up right after the service managers
         // (Added 2026-11-18: Oplus's MMListService goes up with the HALs: audioserver asks for it for every playback thread)
         val (mmList, extras2) = extrasWithHealth.partition { isOplusMmList(it.argv.first()) }
-        val (hals, rest) = extras2.partition { it.argv.first().substringBeforeLast('/').endsWith("/bin/hw") }
+        val (halsRaw, rest) = extras2.partition { it.argv.first().substringBeforeLast('/').endsWith("/bin/hw") }
+        val hals = deduplicateHalServices(halsRaw)
         val sf = out.indexOfFirst { it.name == "surfaceflinger" }.let { if (it < 0) out.size else it }
         out.addAll(sf, hals.map { it.copy(delayMs = 100, optional = false) })
         out.addAll(sf + hals.size, mmList.map { it.copy(delayMs = 100) })
@@ -287,6 +288,28 @@ object InitPlan {
             return GuestService("vendor.health-default", listOf("/$d/${f.name}"), delayMs = 200, optional = true)
         }
         return null
+    }
+
+    /**
+     * Added for AEmulator Plus (2026-12-16): when two init .rc files declare different service names for the exact same
+     * `/bin/hw` binary and argument list (e.g. engine's `mediacodec` alongside Qualcomm's `vendor.media.omx`, both
+     * launching `/vendor/bin/hw/android.hardware.media.omx@1.0-service`), starting both causes a race on
+     * hwservicemanager registration. Keeps one entry per unique argv, preferring eager services over onDemand and
+     * `vendor.`-prefixed board entries over generic names.
+     */
+    internal fun deduplicateHalServices(hals: List<GuestService>): List<GuestService> {
+        val chosen = LinkedHashMap<List<String>, GuestService>()
+        for (svc in hals) {
+            val prev = chosen[svc.argv]
+            if (prev == null) {
+                chosen[svc.argv] = svc
+            } else {
+                val replace = (prev.onDemand && !svc.onDemand) ||
+                    (prev.onDemand == svc.onDemand && !prev.name.startsWith("vendor.") && svc.name.startsWith("vendor."))
+                if (replace) chosen[svc.argv] = svc
+            }
+        }
+        return chosen.values.toList()
     }
 
     /** Marvell's file monitor binder service, when the tree has the daemon and its library and nothing in [planned] runs it already */

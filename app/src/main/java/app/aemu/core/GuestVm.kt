@@ -52,6 +52,60 @@ private val N64_SKIP = setOf("audiod", "ATFWD-daemon", "imsqmidaemon", "loc_laun
     "qti", "netmgrd", "port-bridge", "ims_rtp_daemon", "imsdatadaemon", "wcnss_service", "msm_irqbalance", "energy-awareness", "sscrpcd", "adsprpcd", "cdsprpcd", "audioadsprpcd")
 
 /**
+ * Added for AEmulator Plus (2026-12-16): Samsung One UI / TouchWiz Pageboost (com.android.server.am.Pageboost) runs
+ * DelayedInitPageboost -> getFileMapFromCmd() after boot and crashes system_server with ArrayIndexOutOfBoundsException
+ * (length=0; index=0) when the kernel/pageboostd/vramdiskd file-map interface is absent, killing zygote (exit 137) in
+ * a loop. Returns property overrides that disable Pageboost and its vramdisk / active-launch subsystems on Samsung
+ * firmware (both known keys and any firmware-specific *pageboost* flags discovered in build.prop / vendor props).
+ */
+internal fun samsungPageboostOverrides(
+    root: File,
+    extraProps: Map<String, String> = emptyMap(),
+    samsungSkin: Boolean = false,
+): Map<String, String> {
+    val buildProps = runCatching {
+        val f = File(root, "system/build.prop")
+        if (f.isFile) PropArea.parseProps(f.readText()) else emptyMap()
+    }.getOrDefault(emptyMap())
+    val hasPageboostFiles = File(root, "system/bin/pageboostd").isFile || File(root, "system/bin/vramdiskd").isFile
+    val hasPageboostProp = buildProps.keys.any { it.contains("pageboost", true) } ||
+        extraProps.keys.any { it.contains("pageboost", true) }
+    if (!samsungSkin && !hasPageboostFiles && !hasPageboostProp) return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    for (k in listOf(
+        "ro.config.pageboost.enabled",
+        "ro.config.pageboost.io_prefetch.enabled",
+        "ro.config.pageboost.vramdisk.enabled",
+        "ro.config.pageboost.vramdisk.hotfile.enabled",
+        "ro.config.pageboost.vramdisk.fixedapp.enabled",
+        "ro.config.pageboost.vramdisk.bootfile.enabled",
+        "ro.config.pageboost.vramdisk.auto_mlock.enabled",
+        "ro.config.pageboost.vramdisk.without_predict",
+        "ro.config.pageboost.vramdisk.shrinkable",
+        "ro.config.pageboost.vramdisk.minimize",
+        "ro.config.pageboost.active_launch.enabled",
+        "ro.config.pageboost.mem_prepare.enabled",
+        "ro.config.pageboost.bootfile.enabled",
+        "ro.config.pageboost.alp.enabled",
+        "ro.config.pageboost.capturing_net.enabled",
+        "ro.config.pageboost.filemap.enabled",
+        "ro.config.pageboost.kernel.enabled",
+        "ro.config.pageboost.daemon.enabled",
+        "sys.config.pageboost.io_prefetch.enabled",
+        "sys.config.activelaunch_enable",
+    )) out[k] = "false"
+    out["ro.config.pageboost.io_prefetch.level"] = "0"
+    for (k in buildProps.keys + extraProps.keys) {
+        if (!k.contains("pageboost", true) || k in out) continue
+        when {
+            k.endsWith(".enabled", true) || k.endsWith("_enable", true) || k.endsWith(".enable", true) -> out[k] = "false"
+            k.endsWith(".level", true) -> out[k] = "0"
+        }
+    }
+    return out
+}
+
+/**
  * Одна запущенная виртуальная машина. Живёт в процессе :vm (одна на процесс: GL-мост нельзя
  * поднять дважды), заменяет собой init: готовит дерево, поднимает службы хоста (свойства, ввод,
  * звук, заглушки радио и накопителя), binderd, GL-мост и службы гостя в порядке загрузки Android.
@@ -1803,6 +1857,17 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             PropArea.parseProps(File(paths.root, "system/build.prop").readText())["ro.system.build.fingerprint"]?.let { fp ->
                 overrides["ro.vendor.build.fingerprint"] = fp; overrides["ro.bootimage.build.fingerprint"] = fp
             }
+        }
+        // Added for AEmulator Plus (2026-12-16): disable Samsung Pageboost / vramdisk in system_server
+        // (DelayedInitPageboost -> getFileMapFromCmd throws ArrayIndexOutOfBoundsException without kernel support)
+        val isSamsungSkin = img.skin.contains("TouchWiz", true) || img.skin.contains("One UI", true)
+        samsungPageboostOverrides(paths.root, later, samsungSkin = isSamsungSkin).forEach { (k, v) -> overrides.putIfAbsent(k, v) }
+        // Added for AEmulator Plus (2026-12-16): when the engine replaced vendor/etc/media_codecs.xml with its Google
+        // software codec list, clear ro.media.xml_variant.codecs* so MediaCodecsXmlParser does not redirect to
+        // Qualcomm's board media_codecs_vendor.xml (whose oversized hardware codec list overflows INLINE_MAX in IOmxStore)
+        if (File(paths.root, "system/.aemu-parked/vendor#etc#media_codecs.xml").isFile) {
+            overrides.putIfAbsent("ro.media.xml_variant.codecs", "")
+            overrides.putIfAbsent("ro.media.xml_variant.codecs_performance", "")
         }
         synchronized(this) { trebleOriginals = emptyMap() }
         if (!props.prepare(overrides, later, if (engine == Engine.N64) kernel.propAreaSize else PropArea.SIZE)) error("property area not ready")
@@ -4701,6 +4766,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                                 failure = Msg("system_server died at the end of the boot: its connect to a zygote socket failed with ENOENT (\"Failed to inform zygote of boot_completed\") although the socket files exist, so the boot finished but the system was killed; zygote exited with 137 as a result. Run with strace on to see which path the connect used")
                             if (code == 137 && guestLogHas("WiFi display was requested, but there is no WiFi Direct feature"))
                                 failure = Msg("system_server died in WifiDisplayAdapter: WiFi display is enabled by the firmware but android.hardware.wifi.direct is not declared (zygote exited with 137 as a result)")
+                            if (code == 137 && guestLogHas("com.android.server.am.Pageboost"))
+                                failure = Msg("system_server died in Samsung Pageboost (DelayedInitPageboost): pageboost must be disabled via ro.config.pageboost.* properties (zygote exited with 137 as a result)")
                             log("✖ $failure"); setState(State.FAILED)
                         } else if (plannedRestart) {
                             plannedRestart = false
@@ -4722,6 +4789,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                                 if (code == 137 && guestLogHas("android.security.KeyStore.state"))
                                     log("keymaster: system_server died in KeyStore.state(): the \"android.security.keystore\" service gave getState an answer " +
                                         "it does not know (the stand-in must say NO_ERROR; the real keystore needs the keymaster HAL, see the \"keymaster:\" lines)")
+                                if (code == 137 && guestLogHas("com.android.server.am.Pageboost"))
+                                    log("pageboost: system_server died in com.android.server.am.Pageboost (DelayedInitPageboost)")
                                 log("✖ $name crashed (code $code), restarting system ($zygoteRestarts)")
                                 restartZygote()
                             }

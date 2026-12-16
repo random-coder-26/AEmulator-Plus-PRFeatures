@@ -365,7 +365,7 @@ enum class Kernel64(
         procFiles = mapOf("tp_lockdown_info" to "4636320131320200\n",
             "wakelocks" to "name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n" +
                 "aemu-idle\t1\t0\t0\t0\t1000000\t0\t1000000\t0\n"),
-        absentFeatures = listOf("consumerir", "fingerprint", "nfc", "nfc.hce", "nfc.hcef"), trafficAccounting = true, noQemuPipe = true, binderVold = true,
+        absentFeatures = listOf("consumerir", "fingerprint", "nfc", "nfc.hce", "nfc.hcef", "bluetooth", "bluetooth_le"), trafficAccounting = true, noQemuPipe = true, binderVold = true,
         // (property protocol 2 and unpack-only first boot: a vendor's firmware needs them as on 8.1)
         props = mapOf("ro.treble.enabled" to "false", "ro.property_service.version" to "2",
             "pm.dexopt.first-boot" to "extract", "pm.dexopt.boot" to "extract"),

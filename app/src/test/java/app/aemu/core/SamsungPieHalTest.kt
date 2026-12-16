@@ -191,4 +191,130 @@ class SamsungPieHalTest {
         assertFalse(re.matches("android.hardware.keymaster@3.0-service"))
         assertFalse(re.matches("android.hardware.keymaster@3.0-service.aemu"))
     }
+
+    @Test
+    fun samsungPageboostOverridesDisablesKnownAndFirmwareSpecificFlags() {
+        val root = tmp.newFolder("pageboost-samsung")
+        writeFile(
+            root,
+            "system/build.prop",
+            """
+                ro.config.pageboost.io_prefetch.enabled=true
+                ro.config.pageboost.io_prefetch.level=3
+                ro.config.pageboost.custom_feature.enabled=true
+                ro.config.pageboost.custom_feature.level=2
+            """.trimIndent() + "\n",
+        )
+        val overrides = samsungPageboostOverrides(
+            root = root,
+            extraProps = mapOf("ro.config.pageboost.vendor_extra.enabled" to "true"),
+            samsungSkin = true,
+        )
+        assertEquals("false", overrides["ro.config.pageboost.enabled"])
+        assertEquals("false", overrides["ro.config.pageboost.io_prefetch.enabled"])
+        assertEquals("0", overrides["ro.config.pageboost.io_prefetch.level"])
+        assertEquals("false", overrides["ro.config.pageboost.vramdisk.enabled"])
+        assertEquals("false", overrides["ro.config.pageboost.active_launch.enabled"])
+        assertEquals("false", overrides["ro.config.pageboost.custom_feature.enabled"])
+        assertEquals("0", overrides["ro.config.pageboost.custom_feature.level"])
+        assertEquals("false", overrides["ro.config.pageboost.vendor_extra.enabled"])
+
+        // Non-Samsung tree without pageboost binaries or properties must stay untouched
+        val aospRoot = tmp.newFolder("pageboost-aosp")
+        writeFile(aospRoot, "system/build.prop", "ro.product.brand=google\n")
+        assertTrue(samsungPageboostOverrides(aospRoot, emptyMap(), samsungSkin = false).isEmpty())
+    }
+
+    @Test
+    fun deduplicateEngineOmxRcSkipsAndDeletesStaleEngineCopyWhenBoardVariantExists() {
+        val root = tmp.newFolder("omx-rc-dedup")
+        val qcomRc = writeFile(
+            root,
+            "vendor/etc/init/android.hardware.media.omx@1.0-service_qcom.rc",
+            "service vendor.media.omx /vendor/bin/hw/android.hardware.media.omx@1.0-service\n    class main\n",
+        )
+        val staleEngineRc = writeFile(
+            root,
+            "vendor/etc/init/android.hardware.media.omx@1.0-service.rc",
+            "service mediacodec /vendor/bin/hw/android.hardware.media.omx@1.0-service\n    class main\n",
+        )
+        val files = linkedMapOf(
+            "vendor#etc#init#android.hardware.media.omx@1.0-service.rc" to "engines/n64-28/vendor#etc#init#android.hardware.media.omx@1.0-service.rc",
+            "vendor#etc#media_codecs.xml" to "engines/n64-28/vendor#etc#media_codecs.xml",
+        )
+
+        assertTrue(TreeFixer.deduplicateEngineOmxRc(root, files))
+        assertFalse("engine OMX rc asset must be dropped", files.containsKey("vendor#etc#init#android.hardware.media.omx@1.0-service.rc"))
+        assertTrue("unrelated engine asset must remain", files.containsKey("vendor#etc#media_codecs.xml"))
+        assertFalse("stale engine OMX rc from earlier boot must be removed", staleEngineRc.exists())
+        assertTrue("board _qcom.rc must stay in place", qcomRc.isFile)
+
+        // When no board variant exists, the engine rc asset stays
+        val plainRoot = tmp.newFolder("omx-rc-plain")
+        val plainFiles = linkedMapOf(
+            "vendor#etc#init#android.hardware.media.omx@1.0-service.rc" to "engines/n64-28/vendor#etc#init#android.hardware.media.omx@1.0-service.rc",
+        )
+        assertFalse(TreeFixer.deduplicateEngineOmxRc(plainRoot, plainFiles))
+        assertTrue(plainFiles.containsKey("vendor#etc#init#android.hardware.media.omx@1.0-service.rc"))
+    }
+
+    @Test
+    fun parkBoardVendorMediaCodecsBesideEngineParksUnreferencedBoardXmlsOnly() {
+        val root = tmp.newFolder("vendor-codecs-park")
+        writeFile(root, "system/.aemu-parked/vendor#etc#media_codecs.xml", "<MediaCodecs/>")
+        val engineMain = writeFile(
+            root,
+            "vendor/etc/media_codecs.xml",
+            """
+                <MediaCodecs>
+                    <Include href="media_codecs_google_audio.xml" />
+                    <Include href="media_codecs_google_video.xml" />
+                </MediaCodecs>
+            """.trimIndent(),
+        )
+        val googleVideo = writeFile(root, "vendor/etc/media_codecs_google_video.xml", "<MediaCodecs/>")
+        val perf = writeFile(root, "vendor/etc/media_codecs_performance.xml", "<MediaCodecs/>")
+        val qcomVendor = writeFile(root, "vendor/etc/media_codecs_vendor.xml", "<MediaCodecs/>")
+        val qcomVendorAudio = writeFile(root, "vendor/etc/media_codecs_vendor_audio.xml", "<MediaCodecs/>")
+        val dolby = writeFile(root, "vendor/etc/media_codecs_dolby_audio.xml", "<MediaCodecs/>")
+        val qcomMpeg2 = writeFile(root, "vendor/etc/media_codecs_qcom_video_mpeg2.xml", "<MediaCodecs/>")
+
+        assertEquals(4, TreeFixer.parkBoardVendorMediaCodecsBesideEngine(root))
+        assertTrue(engineMain.isFile)
+        assertTrue(googleVideo.isFile)
+        assertTrue(perf.isFile)
+        assertFalse(qcomVendor.exists())
+        assertFalse(qcomVendorAudio.exists())
+        assertFalse(dolby.exists())
+        assertFalse(qcomMpeg2.exists())
+        assertTrue(File(root, "system/.aemu-parked/vendor#etc#media_codecs_vendor.xml").isFile)
+        assertTrue(File(root, "system/.aemu-parked/vendor#etc#media_codecs_vendor_audio.xml").isFile)
+        // Idempotent second run
+        assertEquals(0, TreeFixer.parkBoardVendorMediaCodecsBesideEngine(root))
+
+        // Without parked main media_codecs.xml (firmware kept its own), vendor xml must NOT be parked
+        val untouchedRoot = tmp.newFolder("vendor-codecs-untouched")
+        writeFile(untouchedRoot, "vendor/etc/media_codecs.xml", "<MediaCodecs/>")
+        val untouchedVendor = writeFile(untouchedRoot, "vendor/etc/media_codecs_vendor.xml", "<MediaCodecs/>")
+        assertEquals(0, TreeFixer.parkBoardVendorMediaCodecsBesideEngine(untouchedRoot))
+        assertTrue(untouchedVendor.isFile)
+    }
+
+    @Test
+    fun initPlanDeduplicatesSameArgvHalServicesAndPrefersVendorName() {
+        val omxArgv = listOf("/vendor/bin/hw/android.hardware.media.omx@1.0-service")
+        val radio1 = GuestService("vendor.radio-aemu-1", listOf("/vendor/bin/hw/android.hardware.radio@1.0-service.aemu"))
+        val radio2 = GuestService("vendor.radio-aemu-2", listOf("/vendor/bin/hw/android.hardware.radio@1.0-service.aemu", "2"))
+        val engineOmx = GuestService("mediacodec", omxArgv)
+        val boardOmx = GuestService("vendor.media.omx", omxArgv)
+
+        val deduped = InitPlan.deduplicateHalServices(listOf(engineOmx, radio1, boardOmx, radio2))
+        assertEquals(listOf("vendor.media.omx", "vendor.radio-aemu-1", "vendor.radio-aemu-2"), deduped.map { it.name })
+    }
+
+    @Test
+    fun kernelA9DeclaresBluetoothAbsentLikeA10() {
+        assertTrue("Kernel64.A9 must declare bluetooth absent (aemu-bt answers bluetooth_manager)", "bluetooth" in Kernel64.A9.absentFeatures)
+        assertTrue("Kernel64.A9 must declare bluetooth_le absent", "bluetooth_le" in Kernel64.A9.absentFeatures)
+    }
 }

@@ -1385,6 +1385,10 @@ class TreeFixer(
             if (parked.isFile) { own.delete(); if (parked.renameTo(own)) log("${own.name}: the firmware's own file is back") }
             if (own.isFile) files.remove(n)
         }
+        // Added for AEmulator Plus (2026-12-16): Qualcomm/Samsung firmwares name their OMX init file with a board suffix
+        // (e.g. android.hardware.media.omx@1.0-service_qcom.rc), so the exact filename check above missed it and copied
+        // the engine's android.hardware.media.omx@1.0-service.rc alongside it, starting two competing OMX HAL daemons.
+        if (ownVendor) deduplicateEngineOmxRc(root, files, log)
         if (ownVendor) for (n in kernel.firmwareAside) {
             val own = File(root, n.replace('#', '/'))
             val parked = File(root, "system/.aemu-parked/$n")
@@ -2198,6 +2202,7 @@ class TreeFixer(
         useSoftwareGrallocOnX86()
         useEngineComposerOnPure32()
         parkBoardGraphicsMapperBesideEngine()
+        parkBoardVendorMediaCodecsBesideEngine()
         if (!pure32 && img.arch == GuestArch.ARM && img.api in 26..32) installHybrid32GpuBridge(files)
         // Android 15-17 without a hwservicemanager: the engine's own one is put in place and the composer stays a hwbinder
         // service; only when that cannot be done (no binary in the engine set) does the composer fall back to passthrough
@@ -5270,6 +5275,19 @@ class TreeFixer(
     private fun parkBoardGraphicsMapperBesideEngine() {
         if (!kernel.treble || isPure32Tree(root) || img.arch.foreign) return
         parkBoardGraphicsMapperBesideEngine(root, log)
+    }
+
+    /**
+     * Added for AEmulator Plus (2026-12-16). On Qualcomm Android 9+ firmware, CAF's MediaCodecsXmlParser redirects
+     * /vendor/etc/media_codecs.xml to /vendor/etc/media_codecs_vendor.xml when present (or when ro.media.xml_variant.codecs
+     * is "_vendor"), bypassing the engine's Google software codec list. The board's media_codecs_vendor*.xml adds dozens
+     * of unemulatable Qualcomm hardware codecs and inflates IOmxStore::listRoles() past INLINE_MAX (49,152 B), triggering
+     * an F_BIG memfd reply rejection that hangs mediaserver forever and causes SystemUI / system_server ANRs in
+     * MediaMetadataRetriever.native_setup(). Parks board vendor codec XMLs whenever the engine replaced media_codecs.xml.
+     */
+    private fun parkBoardVendorMediaCodecsBesideEngine() {
+        if (!kernel.treble || isPure32Tree(root) || img.arch.foreign) return
+        parkBoardVendorMediaCodecsBesideEngine(root, log)
     }
 
     /**
@@ -10742,6 +10760,81 @@ val db = settingsDb()
                     if (f.renameTo(dst)) {
                         parkedCount++
                         log("${f.name}: board graphics mapper set aside (the engine's android.hardware.graphics.mapper@2.0-impl.so serves IMapper)")
+                    }
+                }
+            }
+            return parkedCount
+        }
+
+        private const val ENGINE_OMX_RC_KEY = "vendor#etc#init#android.hardware.media.omx@1.0-service.rc"
+        private const val ENGINE_OMX_RC_REL = "vendor/etc/init/android.hardware.media.omx@1.0-service.rc"
+        private const val OMX_BIN_PATH = "/vendor/bin/hw/android.hardware.media.omx@1.0-service"
+
+        /**
+         * Prevents installing (and removes any stale copy of) the engine's `android.hardware.media.omx@1.0-service.rc`
+         * when the firmware already ships a board-named `.rc` (such as `android.hardware.media.omx@1.0-service_qcom.rc`)
+         * that launches the same `/vendor/bin/hw/android.hardware.media.omx@1.0-service` binary. Returns true if a
+         * competing board `.rc` was found.
+         */
+        internal fun deduplicateEngineOmxRc(
+            root: File,
+            files: MutableMap<String, String>,
+            log: (String) -> Unit = {},
+        ): Boolean {
+            val initDirs = listOf("vendor/etc/init", "system/vendor/etc/init")
+            val seenDirs = HashSet<String>()
+            val competing = initDirs.map { File(root, it) }.firstNotNullOfOrNull { d ->
+                if (!d.isDirectory || !seenDirs.add(runCatching { d.canonicalPath }.getOrDefault(d.path))) return@firstNotNullOfOrNull null
+                d.listFiles().orEmpty().sortedBy { it.name }.firstOrNull { f ->
+                    f.isFile && f.name.endsWith(".rc") && f.name != "android.hardware.media.omx@1.0-service.rc" &&
+                        runCatching { f.readText().contains(OMX_BIN_PATH) }.getOrDefault(false)
+                }
+            } ?: return false
+            val removedAsset = files.remove(ENGINE_OMX_RC_KEY) != null
+            val staleEngineRc = File(root, ENGINE_OMX_RC_REL)
+            val parkedOrig = File(root, "system/.aemu-parked/$ENGINE_OMX_RC_KEY")
+            var deletedStale = false
+            if (staleEngineRc.isFile && !parkedOrig.isFile) {
+                val text = runCatching { staleEngineRc.readText() }.getOrDefault("")
+                if (text.contains("service mediacodec $OMX_BIN_PATH")) {
+                    staleEngineRc.setWritable(true)
+                    deletedStale = staleEngineRc.delete()
+                }
+            }
+            if (removedAsset || deletedStale) {
+                log("omx: keeping firmware ${competing.name}; skipped duplicate engine android.hardware.media.omx@1.0-service.rc")
+            }
+            return true
+        }
+
+        private val VENDOR_MEDIA_CODEC_XML = Regex("""^media_codecs_(?:vendor|dolby|qcom).*\.xml$""")
+
+        /**
+         * Parks Qualcomm / vendor board codec lists (`media_codecs_vendor*.xml`, `media_codecs_dolby*.xml`,
+         * `media_codecs_qcom*.xml`) beside the engine's software-only `vendor/etc/media_codecs.xml` (only when the
+         * firmware's original `vendor/etc/media_codecs.xml` was parked by the engine and the active `media_codecs.xml`
+         * does not `<Include>` the file). Returns the count parked.
+         */
+        internal fun parkBoardVendorMediaCodecsBesideEngine(root: File, log: (String) -> Unit = {}): Int {
+            val parkedMain = File(root, "system/.aemu-parked/vendor#etc#media_codecs.xml")
+            val activeMain = File(root, "vendor/etc/media_codecs.xml")
+            if (!parkedMain.isFile || !activeMain.isFile) return 0
+            val activeXml = runCatching { activeMain.readText() }.getOrDefault("")
+            val parkedDir = File(root, "system/.aemu-parked")
+            val seenDirs = HashSet<String>()
+            var parkedCount = 0
+            for (dir in listOf("vendor/etc", "system/vendor/etc")) {
+                val d = File(root, dir)
+                if (!d.isDirectory || !seenDirs.add(runCatching { d.canonicalPath }.getOrDefault(d.path))) continue
+                d.listFiles().orEmpty().sortedBy { it.name }.forEach { f ->
+                    if (!f.isFile || !VENDOR_MEDIA_CODEC_XML.matches(f.name)) return@forEach
+                    if (activeXml.contains(f.name)) return@forEach
+                    val dst = File(parkedDir, f.relativeTo(root).path.replace('\\', '#').replace('/', '#'))
+                    dst.parentFile?.mkdirs()
+                    if (dst.exists()) dst.delete()
+                    if (f.renameTo(dst)) {
+                        parkedCount++
+                        log("${f.name}: board vendor media codec list set aside (the engine's media_codecs.xml supplies software codecs)")
                     }
                 }
             }
