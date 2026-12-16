@@ -777,6 +777,24 @@
     <string name="vr_type_title" tools:ignore="MissingTranslation">VR headset model</string>
     <string name="vr_status_connected" tools:ignore="MissingTranslation">Connected as %1$s</string>
     <string name="vr_status_disconnected" tools:ignore="MissingTranslation">VR headset disconnected</string>
+    <string name="vs_samsung_dex" tools:ignore="MissingTranslation">Emulate Samsung DeX</string>
+    <string name="vs_samsung_dex_sub" tools:ignore="MissingTranslation">Adds a Samsung DeX option to the VM ⋮ menu to toggle DeX connection and choose between DeX Station, DeX Pad, Wireless DeX, or a monitor connection.</string>
+    <string name="m_samsung_dex" tools:ignore="MissingTranslation">Samsung DeX</string>
+    <string name="dex_connected" tools:ignore="MissingTranslation">DeX connected</string>
+    <string name="dex_connected_sub" tools:ignore="MissingTranslation">Connect or disconnect emulated Samsung DeX</string>
+    <string name="dex_type_title" tools:ignore="MissingTranslation">Connection type</string>
+    <string name="dex_type_station" tools:ignore="MissingTranslation">DeX Station</string>
+    <string name="dex_type_pad" tools:ignore="MissingTranslation">DeX Pad</string>
+    <string name="dex_type_wireless" tools:ignore="MissingTranslation">Wireless DeX</string>
+    <string name="dex_type_monitor" tools:ignore="MissingTranslation">Monitor connection</string>
+    <string name="dex_status_connected" tools:ignore="MissingTranslation">Connected via %1$s</string>
+    <string name="dex_status_disconnected" tools:ignore="MissingTranslation">DeX disconnected</string>
+    <string name="vs_desktop_mode" tools:ignore="MissingTranslation">Emulate Android desktop mode</string>
+    <string name="vs_desktop_mode_sub" tools:ignore="MissingTranslation">Adds a desktop mode toggle to the VM ⋮ menu to switch Android desktop mode on or off. Available on Android 16 QPR3 (SDK 36.1) or newer.</string>
+    <string name="m_desktop_mode_on" tools:ignore="MissingTranslation">Enable desktop mode</string>
+    <string name="m_desktop_mode_off" tools:ignore="MissingTranslation">Disable desktop mode</string>
+    <string name="m_desktop_mode_enabled_toast" tools:ignore="MissingTranslation">Android desktop mode enabled</string>
+    <string name="m_desktop_mode_disabled_toast" tools:ignore="MissingTranslation">Android desktop mode disabled</string>
     <string name="gps_guest_linked">Guest GPS receiver connected.</string>
     <string name="gps_guest_waiting">Waiting for the guest\'s GPS receiver (it connects once the guest has booted).</string>
     <string name="gps_now">Guest is at %1$s</string>

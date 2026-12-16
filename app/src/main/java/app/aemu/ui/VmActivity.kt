@@ -51,6 +51,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Dock
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Cast
@@ -1128,7 +1130,7 @@ open class VmActivity : ComponentActivity() {
         }
     }
 
-    private enum class Dlg { NONE, NFC, GPS, SMS, CALL, WEA, BATTERY, FINGERPRINT, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG, INSTALL_APP, BLUETOOTH, CAMERA, FAIL_SIM, VR_HEADSET }
+    private enum class Dlg { NONE, NFC, GPS, SMS, CALL, WEA, BATTERY, FINGERPRINT, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG, INSTALL_APP, BLUETOOTH, CAMERA, FAIL_SIM, VR_HEADSET, SAMSUNG_DEX }
 
     // position of the floating menu button; only lasts until the emulator is started again (see resetMenuOffset)
     private var menuOffset by mutableStateOf(Offset.Zero)
@@ -2473,6 +2475,28 @@ open class VmActivity : ComponentActivity() {
                         enabled = running, onClick = { menu = false; dialog = Dlg.GPS })
                     if (vm.settings.vrHeadset) DropdownMenuItem(text = { Text(stringResource(R.string.m_vr_headset)) }, leadingIcon = { Icon(Icons.Rounded.ViewInAr, null) },
                         enabled = running, onClick = { menu = false; dialog = Dlg.VR_HEADSET })
+                    if (vm.dexMenuAvailable) DropdownMenuItem(text = { Text(stringResource(R.string.m_samsung_dex)) }, leadingIcon = { Icon(Icons.Rounded.Dock, null) },
+                        enabled = running, onClick = { menu = false; dialog = Dlg.SAMSUNG_DEX })
+                    if (vm.desktopModeMenuAvailable) {
+                        var desktopModeOn by remember(vm.img.id, menu) { mutableStateOf(vm.desktopModeEnabled) }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(if (desktopModeOn) R.string.m_desktop_mode_off else R.string.m_desktop_mode_on)) },
+                            leadingIcon = { Icon(Icons.Rounded.DesktopWindows, null) },
+                            enabled = running,
+                            onClick = {
+                                val next = !desktopModeOn
+                                desktopModeOn = next
+                                menu = false
+                                vm.setDesktopModeEnabled(next)
+                                runCatching {
+                                    ImageStore.update(this@VmActivity, vm.img.id) {
+                                        it.copy(settings = it.settings.copy(desktopModeEnabled = next))
+                                    }
+                                }
+                                toast(getString(if (next) R.string.m_desktop_mode_enabled_toast else R.string.m_desktop_mode_disabled_toast))
+                            },
+                        )
+                    }
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_call)) }, leadingIcon = { Icon(Icons.Rounded.Call, null) },
                         enabled = running, onClick = { menu = false; dialog = Dlg.CALL })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_wea)) }, leadingIcon = { Icon(Icons.Rounded.Warning, null) },
@@ -2554,6 +2578,7 @@ open class VmActivity : ComponentActivity() {
                 Dlg.NFC -> NfcManagerDialog(vm) { dialog = Dlg.NONE }
                 Dlg.GPS -> GpsManagerDialog(vm) { dialog = Dlg.NONE }
                 Dlg.VR_HEADSET -> VrHeadsetManagerDialog(vm) { dialog = Dlg.NONE }
+                Dlg.SAMSUNG_DEX -> SamsungDexDialog(vm) { dialog = Dlg.NONE }
                 Dlg.SMS -> SmsDialog { dialog = Dlg.NONE }
                 Dlg.CALL -> CallDialog { dialog = Dlg.NONE }
                 Dlg.WEA -> WeaDialog { dialog = Dlg.NONE }

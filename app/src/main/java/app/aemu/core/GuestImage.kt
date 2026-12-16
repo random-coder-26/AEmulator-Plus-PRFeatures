@@ -111,6 +111,16 @@ data class VmSettings(
     val vrHeadset: Boolean = false,
     /** The type of VR headset emulated ([VrHeadsetType.id]); default generic. */
     val vrHeadsetType: String = VrHeadsetType.GENERIC.id,
+    /** Added for AEmulator Plus: emulate Samsung DeX on compatible Samsung devices; shows DeX option in the ⋮ menu. */
+    val dexEmulation: Boolean = false,
+    /** Whether emulated Samsung DeX is currently connected (toggled from the ⋮ menu). */
+    val dexConnected: Boolean = false,
+    /** Emulated Samsung DeX connection type ([DexConnectionType.id]). */
+    val dexConnectionType: String = DexConnectionType.DEX_STATION.id,
+    /** Added for AEmulator Plus: enable Android desktop mode emulation in the ⋮ menu on Android 16 QPR3 (SDK 36.1)+ guests. */
+    val desktopModeEmulation: Boolean = false,
+    /** Whether emulated Android desktop mode is currently active (toggled from the ⋮ menu). */
+    val desktopModeEnabled: Boolean = false,
     /** Debug: let SurfaceFlinger's fatal signals reach the firmware's own crash handler (tombstone in logcat) instead of the runner's short report. */
     val sfTombstone: Boolean = false,
     val rootMethod: RootMethod = RootMethod.NONE,
@@ -313,6 +323,8 @@ data class VmSettings(
         .put("nfc", nfc).put("nfcMode", nfcMode)
         .put("gps", gps).put("gpsFix", gpsFix)
         .put("vrHeadset", vrHeadset).put("vrHeadsetType", vrHeadsetType)
+        .put("dexEmulation", dexEmulation).put("dexConnected", dexConnected).put("dexConnectionType", dexConnectionType)
+        .put("desktopModeEmulation", desktopModeEmulation).put("desktopModeEnabled", desktopModeEnabled)
         .put("sfTombstone", sfTombstone)
         .put("rootMethod", rootMethod.id)
         .put("motionSensors", motionSensors).put("disableSensors", disableSensors).put("guestNavBar", guestNavBar).put("gyroLock", gyroLock).put("hostResolution", hostResolution).put("skinResolution", skinResolution).put("scale1x", scale1x)
@@ -593,6 +605,11 @@ data class VmSettings(
                 gpsFix = o.optString("gpsFix", d.gpsFix),
                 vrHeadset = o.optBoolean("vrHeadset", d.vrHeadset),
                 vrHeadsetType = VrHeadsetType.byId(o.optString("vrHeadsetType", d.vrHeadsetType)).id,
+                dexEmulation = o.optBoolean("dexEmulation", d.dexEmulation),
+                dexConnected = o.optBoolean("dexConnected", d.dexConnected),
+                dexConnectionType = DexConnectionType.byId(o.optString("dexConnectionType", d.dexConnectionType)).id,
+                desktopModeEmulation = o.optBoolean("desktopModeEmulation", d.desktopModeEmulation),
+                desktopModeEnabled = o.optBoolean("desktopModeEnabled", d.desktopModeEnabled),
                 sfTombstone = o.optBoolean("sfTombstone", d.sfTombstone),
                 rootMethod = RootMethod.fromId(o.optString("rootMethod",
                     if (o.optBoolean("magisk")) RootMethod.MAGISK.id else d.rootMethod.id)),
@@ -800,6 +817,8 @@ data class GuestImage(
     val baseId: String = "",
     /** ro.build.id of the firmware (e.g. LCA43), shown next to the Android version */
     val buildId: String = "",
+    /** Minor SDK level from ro.build.version.sdk_minor / sdk_full (e.g. 1 for SDK 36.1 / Android 16 QPR2+). */
+    val apiMinor: Int = 0,
     /** Export-author note: consumed only after a reported, stable normal boot. */
     val oneTimeNote: String = "",
 ) {
@@ -842,6 +861,7 @@ data class GuestImage(
         .put("profileVersion", profileVersion)
         .put("baseId", baseId)
         .put("buildId", buildId)
+        .put("apiMinor", apiMinor)
         .put("oneTimeNote", OneTimeVmNote.normalize(oneTimeNote))
 
     companion object {
@@ -879,6 +899,7 @@ data class GuestImage(
                 profileVersion = o.optInt("profileVersion", 0),
                 baseId = o.optString("baseId", ""),
                 buildId = o.optString("buildId", ""),
+                apiMinor = o.optInt("apiMinor", 0).coerceAtLeast(0),
                 oneTimeNote = OneTimeVmNote.normalize(o.optString("oneTimeNote", "")),
             )
         }
