@@ -2269,7 +2269,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             // that a real keystore registered is left alone, and a real keystore that comes later replaces the stand-in.
             if (svc.name == "zygote" && engine == Engine.N64 && img.api in 23..32 &&
                 File(paths.root, "system/framework/aemu-stubs.jar").isFile &&
-                synchronized(procs) { procs.filter { (n, _) -> n.startsWith("keymaster") }.none { (_, p) -> p.isAlive } }) {
+                synchronized(procs) { procs.filter { (n, _) -> isKeymasterHal(n) }.none { (_, p) -> p.isAlive } }) {
                 log("keymaster: no keymaster HAL is running, so keystore cannot register; a stand-in answers the \"android.security.keystore\" calls")
                 synchronized(procs) { procs.remove("aemu-keystore") }?.let { runCatching { it.destroyForcibly() } }
                 startService(GuestService("aemu-keystore", listOf("/system/bin/app_process",
@@ -2931,6 +2931,23 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (engine == Engine.N64 && kernel.treble && TreeFixer.BOARD_COMPOSER_SERVICE.matches(svc.argv.first().substringAfterLast('/')) &&
             listOf("vendor/bin/hw", "system/vendor/bin/hw").any { File(paths.root, "$it/android.hardware.graphics.composer@2.1-service").isFile }) {
             log("· ${svc.name}: the board's composer, skipped (the engine's composer@2.1 service serves IComposer)")
+            return
+        }
+        // The board's own graphics allocator (Qualcomm vendor.qti.hardware.display.allocator@1.0-service / -service,
+        // allocator@3.x/4.x) next to the engine's allocator@2.0 service: it starts later, initializes qdgralloc without
+        // /dev/ion and replaces IAllocator/default in hwservicemanager, failing every buffer allocation.
+        if (engine == Engine.N64 && kernel.treble && !img.arch.foreign && !isPure32Tree(paths.root) &&
+            TreeFixer.BOARD_ALLOCATOR_SERVICE.matches(svc.argv.first().substringAfterLast('/')) &&
+            listOf("vendor/bin/hw", "system/vendor/bin/hw").any { File(paths.root, "$it/android.hardware.graphics.allocator@2.0-service").isFile }) {
+            log("· ${svc.name}: the board's graphics allocator, skipped (the engine's allocator@2.0 service serves IAllocator)")
+            return
+        }
+        // The board's TEE-backed keymaster@4.x next to the engine's software keymaster@3.0 service: keymaster@4.x is
+        // not declared in the engine's manifest and spins trying to open /dev/qseecom while keystore uses keymaster@3.0.
+        if (engine == Engine.N64 && kernel.treble && !img.arch.foreign && !isPure32Tree(paths.root) &&
+            TreeFixer.BOARD_KEYMASTER_SERVICE.matches(svc.argv.first().substringAfterLast('/')) &&
+            listOf("vendor/bin/hw", "system/vendor/bin/hw").any { File(paths.root, "$it/android.hardware.keymaster@3.0-service").isFile }) {
+            log("· ${svc.name}: the board's keymaster@4.x, skipped (the engine's keymaster@3.0 service serves IKeymasterDevice)")
             return
         }
         // The board's own power HAL (MediaTek mtkpower-service) would replace the engine's IPower/default and then never answer
@@ -4673,6 +4690,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                             }
                             if (code == 137 && guestLogHas("IBatteryPropertiesRegistrar.registerListener"))
                                 failure = Msg("system_server cannot start: healthd did not register the \"batteryproperties\" service (BatteryService got null); see the healthd log in the VM log folder", R.string.vmfail_system_server_healthd)
+                            if (code == 137 && guestLogHas("No IHealth service instance"))
+                                failure = Msg("system_server died in BatteryService: no declared health HAL (IHealth / IExtHealth) instance was found in the VINTF manifest (zygote exited with 137 as a result)")
                             if (code == 137 && guestLogHas("No original dex files found"))
                                 failure = Msg("system_server cannot start: the precompiled code of the framework (system/framework/oat) is missing from this container — import the firmware again", R.string.vmfail_system_server_oat_missing)
                             // system_server's last act of the boot is to tell both zygotes "--boot-completed"; when the connect to a
@@ -5180,15 +5199,19 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         }
     }.getOrDefault("")
 
-    private fun guestLogHas(text: String, window: Long = 400_000L): Boolean = runCatching {
-        val f = File(paths.root, "dev/log/main")
-        val len = f.length()
-        java.io.RandomAccessFile(f, "r").use { r ->
-            val n = minOf(len, window).toInt(); r.seek(len - n)
-            val b = ByteArray(n); r.readFully(b)
-            String(b, Charsets.ISO_8859_1).contains(text)
+    private fun guestLogHas(text: String, window: Long = 400_000L): Boolean =
+        listOf("dev/log/main", "dev/log/system").any { rel ->
+            runCatching {
+                val f = File(paths.root, rel)
+                if (!f.isFile) return@runCatching false
+                val len = f.length()
+                java.io.RandomAccessFile(f, "r").use { r ->
+                    val n = minOf(len, window).toInt(); r.seek(len - n)
+                    val b = ByteArray(n); r.readFully(b)
+                    String(b, Charsets.ISO_8859_1).contains(text)
+                }
+            }.getOrDefault(false)
         }
-    }.getOrDefault(false)
 
     private fun killZygoteChildren(): Int {
         val marker = "/images/${img.id}/"
