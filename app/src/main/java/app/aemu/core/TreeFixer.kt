@@ -8493,7 +8493,7 @@ class TreeFixer(
         // /dev/cpuset (\\"failed to open /dev/cpuset/foreground/tasks\\", once for each process put into the group).
         if (engine == Engine.N64) runCatching {
             val pw = File(root, "sys/power").apply { mkdirs() }
-            File(pw, "wakeup_count").let { if (!it.isFile || it.readText().endsWith("\\n")) it.writeText("0\n"); it.setReadable(true, false); it.setWritable(true, false) }
+            resetWakeupCountNode(pw)
             File(pw, "suspend_stats").apply { mkdirs() }.let { d ->
                 for (n in listOf("success", "fail", "failed_freeze", "failed_prepare", "failed_suspend", "failed_suspend_late",
                     "failed_suspend_noirq", "failed_resume", "failed_resume_early", "failed_resume_noirq"))
@@ -8554,11 +8554,11 @@ class TreeFixer(
         }
         // libsuspend with early suspend (4.2/4.3, Samsung's 4.4) waits in autosuspend_enable() for that sleep event
         // under PowerManagerService's lock: the first screen timeout hung system_server. A state node it cannot open
-        // for writing makes it fall back to autosleep, which does not wait
-        runCatching {
-            val lib = File(root, "system/lib/libsuspend.so")
-            if (lib.isFile && contains(lib, "wait_for_fb_sleep")) File(power, "state").setWritable(false, false)
-        }
+        // for writing makes it fall back to autosleep, which does not wait. Likewise on API < 29 when libsuspend.so
+        // (64-bit or 32-bit) uses autosuspend_wakeup_count against regular files: libsuspend appends to wakeup_count and
+        // state on every loop until multi-GB growth and deadlocks wakeUpWithReason() on suspend_lockout. A read-only
+        // /sys/power/state causes autosuspend_init() to fail fast instead of hanging system_server on screen timeout.
+        runCatching { disableBlockingSuspendState(root, power, img.api) }
         // подсветка экрана: LightsService пишет сюда яркость
         val bl = File(root, "sys/class/leds/lcd-backlight").apply { mkdirs() }
         File(bl, "brightness").let { if (!it.isFile) it.writeText("255\n") }
@@ -11098,6 +11098,46 @@ val db = settingsDb()
                 }
             }
             return moved
+        }
+
+        /**
+         * Ensures `/sys/power/wakeup_count` starts at `"0\n"` without calling `readText()` on multi-GB files
+         * left behind by earlier `autosuspend_wakeup_count` runs.
+         */
+        internal fun resetWakeupCountNode(powerDir: File) {
+            powerDir.mkdirs()
+            val f = File(powerDir, "wakeup_count")
+            if (!f.isFile || f.length() != 2L || f.readText() != "0\n") {
+                if (f.exists()) f.setWritable(true, false)
+                f.writeText("0\n")
+            }
+            f.setReadable(true, false)
+            f.setWritable(true, false)
+        }
+
+        /**
+         * Marks `/sys/power/state` read-only (and truncates any stale contents) when 32-bit or 64-bit
+         * `libsuspend.so` uses `wait_for_fb_sleep`, or on API < 29 when it uses `autosuspend_wakeup_count`,
+         * preventing `system_server` from hanging in `PowerManagerService` on screen timeout / wake-up.
+         */
+        internal fun disableBlockingSuspendState(root: File, powerDir: File, api: Int): Boolean {
+            val shouldDisable = listOf("system/lib64/libsuspend.so", "system/lib/libsuspend.so").any { rel ->
+                val lib = File(root, rel)
+                if (!lib.isFile) return@any false
+                val bytes = runCatching { String(lib.readBytes(), Charsets.ISO_8859_1) }.getOrNull() ?: return@any false
+                bytes.contains("wait_for_fb_sleep") || (api < 29 && bytes.contains("autosuspend_wakeup_count"))
+            }
+            if (!shouldDisable) return false
+            powerDir.mkdirs()
+            val state = File(powerDir, "state")
+            if (!state.isFile) {
+                state.createNewFile()
+            } else if (state.length() > 0L) {
+                state.setWritable(true, false)
+                state.writeText("")
+            }
+            state.setWritable(false, false)
+            return true
         }
 
         val QCOM_PARK = listOf(

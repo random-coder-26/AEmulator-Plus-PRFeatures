@@ -317,4 +317,39 @@ class SamsungPieHalTest {
         assertTrue("Kernel64.A9 must declare bluetooth absent (aemu-bt answers bluetooth_manager)", "bluetooth" in Kernel64.A9.absentFeatures)
         assertTrue("Kernel64.A9 must declare bluetooth_le absent", "bluetooth_le" in Kernel64.A9.absentFeatures)
     }
+
+    @Test
+    fun resetWakeupCountNodeTruncatesBloatedFileAndNormalizesContent() {
+        val root = tmp.newFolder("wakeup-count")
+        val power = File(root, "sys/power")
+        val bloated = writeFile(root, "sys/power/wakeup_count", "0\n00\n00\nmem")
+
+        TreeFixer.resetWakeupCountNode(power)
+        assertEquals("0\n", bloated.readText())
+        assertTrue(bloated.canWrite())
+    }
+
+    @Test
+    fun disableBlockingSuspendStateLocksAndTruncatesStateOnApi28WakeupCountLib64() {
+        val root = tmp.newFolder("libsuspend-28")
+        val power = File(root, "sys/power")
+        writeFile(root, "system/lib64/libsuspend.so", "\u0000autosuspend_wakeup_count_init\u0000")
+        val state = writeFile(root, "sys/power/state", "memmemmem")
+
+        try {
+            assertTrue(TreeFixer.disableBlockingSuspendState(root, power, api = 28))
+            assertEquals(0L, state.length())
+            assertFalse("state must be read-only to fail autosuspend_init", state.canWrite())
+        } finally {
+            state.setWritable(true, false)
+        }
+
+        // On API 29+ SystemSuspend uses wakeup_count legitimately; state must remain untouched
+        val root29 = tmp.newFolder("libsuspend-29")
+        val power29 = File(root29, "sys/power")
+        writeFile(root29, "system/lib64/libsuspend.so", "\u0000autosuspend_wakeup_count_init\u0000")
+        val state29 = writeFile(root29, "sys/power/state", "")
+        assertFalse(TreeFixer.disableBlockingSuspendState(root29, power29, api = 29))
+        assertTrue(state29.canWrite())
+    }
 }
