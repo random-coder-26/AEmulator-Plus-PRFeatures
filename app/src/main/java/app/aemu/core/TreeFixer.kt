@@ -1385,6 +1385,10 @@ class TreeFixer(
             if (parked.isFile) { own.delete(); if (parked.renameTo(own)) log("${own.name}: the firmware's own file is back") }
             if (own.isFile) files.remove(n)
         }
+        // Added for AEmulator Plus (2026-12-16): Qualcomm/Samsung firmwares name their OMX init file with a board suffix
+        // (e.g. android.hardware.media.omx@1.0-service_qcom.rc), so the exact filename check above missed it and copied
+        // the engine's android.hardware.media.omx@1.0-service.rc alongside it, starting two competing OMX HAL daemons.
+        if (ownVendor) deduplicateEngineOmxRc(root, files, log)
         if (ownVendor) for (n in kernel.firmwareAside) {
             val own = File(root, n.replace('#', '/'))
             val parked = File(root, "system/.aemu-parked/$n")
@@ -2191,11 +2195,14 @@ class TreeFixer(
         disableTeeOemLock()
         dropHalsWithoutService()
         declareOemAudioHal()
+        declareBoardHealthHal()
         dropOppoHalsWithoutService()
         disableHardwareVibratorHalOfPure32()
         useSoftwareGrallocOnPure32()
         useSoftwareGrallocOnX86()
         useEngineComposerOnPure32()
+        parkBoardGraphicsMapperBesideEngine()
+        parkBoardVendorMediaCodecsBesideEngine()
         if (!pure32 && img.arch == GuestArch.ARM && img.api in 26..32) installHybrid32GpuBridge(files)
         // Android 15-17 without a hwservicemanager: the engine's own one is put in place and the composer stays a hwbinder
         // service; only when that cannot be done (no binary in the engine set) does the composer fall back to passthrough
@@ -2666,7 +2673,8 @@ class TreeFixer(
     </hal>
 """)
         // the board's allocator service could not register any more (its HALs are no longer declared): set it aside
-        for (d in listOf("vendor/bin/hw", "system/vendor/bin/hw")) for (board in listOf("vendor.qti.hardware.display.allocator-service", "android.hardware.graphics.allocator-service",
+        for (d in listOf("vendor/bin/hw", "system/vendor/bin/hw")) for (board in listOf("vendor.qti.hardware.display.allocator-service",
+                "vendor.qti.hardware.display.allocator@1.0-service", "android.hardware.graphics.allocator-service",
                 // Modified for AEmulator Plus (2026-11-07): an Amlogic (droidlogic) Android TV board registers allocator@4.0 / mapper@4.0
                 // (AFBC buffers from codec_mm: "Failed to allocate from codec_mm!", "Lock is not supported for AFBC enabled buffers",
                 // then "Failed to bind framebuffer! Aborting GPU composition" and a black screen)
@@ -5236,6 +5244,50 @@ class TreeFixer(
                 log("$rel: audio HAL declared again: ${add.keys.joinToString()}")
             }.onFailure { log("$rel: audio HAL declarations not added: ${it.message}") }
         }
+    }
+
+    /**
+     * Added for AEmulator Plus (2026-12-16). On own-vendor Treble firmwares (e.g. Samsung SM-A908B / One UI on
+     * Android 9, API 28), the engine replaces /vendor/etc/vintf/manifest.xml with its generic manifest, which
+     * omits android.hardware.health@2.0 (on API 28) and vendor.samsung.hardware.exthealth@1.0. The firmware's own
+     * /vendor/bin/hw/android.hardware.health@2.0-service.samsung starts and initializes cleanly ("Hal init done"),
+     * but hwservicemanager answers BatteryService with "Cannot find entry vendor.samsung.hardware.exthealth@1.0::
+     * IExtHealth/exthealth in either framework or device manifest", so BatteryService.onStart throws
+     * NoSuchElementException ("No IHealth service instance among [exthealth, backup] is available"), killing
+     * system_server and zygote (exit 137). Restores the board's health / exthealth HIDL declarations from the
+     * parked original device manifest (or default HIDL entries when the parked manifest is absent) whenever a
+     * health@2.x service binary is in the tree.
+     */
+    private fun declareBoardHealthHal() {
+        if (!kernel.treble || isPure32Tree(root) || img.arch.foreign) return
+        declareBoardHealthHal(root, img.api, log)
+    }
+
+    /**
+     * Added for AEmulator Plus (2026-12-16). A Qualcomm Android 9+ firmware ships vendor/lib64/hw/
+     * android.hardware.graphics.mapper@2.0-impl-qti-display.so next to the engine's android.hardware.graphics.
+     * mapper@2.0-impl.so (sanitize() only parks 32-bit vendor/lib/hw modules). libhidlbase's passthrough loader
+     * picks the board's -impl-qti-display.so, which initializes qdgralloc without /dev/ion or /dev/kgsl-3d0
+     * ("Failed to open ion device", "AdrenoUtils: Unknown Chip ID -1"), causing every buffer allocation to fail
+     * and leaving fb0 blank (and blocking installHybrid32GpuBridge). Parks any suffixed mapper@2.0-impl-*.so
+     * when the engine's mapper@2.0-impl.so is in the same directory.
+     */
+    private fun parkBoardGraphicsMapperBesideEngine() {
+        if (!kernel.treble || isPure32Tree(root) || img.arch.foreign) return
+        parkBoardGraphicsMapperBesideEngine(root, log)
+    }
+
+    /**
+     * Added for AEmulator Plus (2026-12-16). On Qualcomm Android 9+ firmware, CAF's MediaCodecsXmlParser redirects
+     * /vendor/etc/media_codecs.xml to /vendor/etc/media_codecs_vendor.xml when present (or when ro.media.xml_variant.codecs
+     * is "_vendor"), bypassing the engine's Google software codec list. The board's media_codecs_vendor*.xml adds dozens
+     * of unemulatable Qualcomm hardware codecs and inflates IOmxStore::listRoles() past INLINE_MAX (49,152 B), triggering
+     * an F_BIG memfd reply rejection that hangs mediaserver forever and causes SystemUI / system_server ANRs in
+     * MediaMetadataRetriever.native_setup(). Parks board vendor codec XMLs whenever the engine replaced media_codecs.xml.
+     */
+    private fun parkBoardVendorMediaCodecsBesideEngine() {
+        if (!kernel.treble || isPure32Tree(root) || img.arch.foreign) return
+        parkBoardVendorMediaCodecsBesideEngine(root, log)
     }
 
     /**
@@ -8441,7 +8493,7 @@ class TreeFixer(
         // /dev/cpuset (\\"failed to open /dev/cpuset/foreground/tasks\\", once for each process put into the group).
         if (engine == Engine.N64) runCatching {
             val pw = File(root, "sys/power").apply { mkdirs() }
-            File(pw, "wakeup_count").let { if (!it.isFile || it.readText().endsWith("\\n")) it.writeText("0\n"); it.setReadable(true, false); it.setWritable(true, false) }
+            resetWakeupCountNode(pw)
             File(pw, "suspend_stats").apply { mkdirs() }.let { d ->
                 for (n in listOf("success", "fail", "failed_freeze", "failed_prepare", "failed_suspend", "failed_suspend_late",
                     "failed_suspend_noirq", "failed_resume", "failed_resume_early", "failed_resume_noirq"))
@@ -8502,11 +8554,11 @@ class TreeFixer(
         }
         // libsuspend with early suspend (4.2/4.3, Samsung's 4.4) waits in autosuspend_enable() for that sleep event
         // under PowerManagerService's lock: the first screen timeout hung system_server. A state node it cannot open
-        // for writing makes it fall back to autosleep, which does not wait
-        runCatching {
-            val lib = File(root, "system/lib/libsuspend.so")
-            if (lib.isFile && contains(lib, "wait_for_fb_sleep")) File(power, "state").setWritable(false, false)
-        }
+        // for writing makes it fall back to autosleep, which does not wait. Likewise on API < 29 when libsuspend.so
+        // (64-bit or 32-bit) uses autosuspend_wakeup_count against regular files: libsuspend appends to wakeup_count and
+        // state on every loop until multi-GB growth and deadlocks wakeUpWithReason() on suspend_lockout. A read-only
+        // /sys/power/state causes autosuspend_init() to fail fast instead of hanging system_server on screen timeout.
+        runCatching { disableBlockingSuspendState(root, power, img.api) }
         // подсветка экрана: LightsService пишет сюда яркость
         val bl = File(root, "sys/class/leds/lcd-backlight").apply { mkdirs() }
         File(bl, "brightness").let { if (!it.isFile) it.writeText("255\n") }
@@ -10543,6 +10595,252 @@ val db = settingsDb()
          */
         val BOARD_COMPOSER_SERVICE = Regex("^(android\\.hardware\\.graphics\\.composer@(2\\.[2-9]|3\\.[0-9])-service(\\..*)?|android\\.hardware\\.graphics\\.composer3-service(\\..*)?|vendor\\.qti\\.hardware\\.display\\.composer-service)$")
 
+        /**
+         * Added for AEmulator Plus (2026-12-16). The board's own graphics allocator programs (Qualcomm's
+         * vendor.qti.hardware.display.allocator@1.0-service / -service, and allocator@3.x/4.x) next to the engine's
+         * android.hardware.graphics.allocator@2.0-service. On Qualcomm Android 9+ firmware (e.g. Samsung SM-A908B /
+         * msmnile), vendor.qti.hardware.display.allocator@1.0-service starts after vendor.gralloc-2-0, initializes
+         * qdgralloc without /dev/ion ("open /dev/ion failed!"), and overwrites IAllocator/default in hwservicemanager:
+         * every buffer allocation in SurfaceFlinger and bootanim then fails with EBADF / OOM (fb0 stays blank).
+         * Used by GuestVm.startService().
+         */
+        val BOARD_ALLOCATOR_SERVICE = Regex("^(vendor\\.qti\\.hardware\\.display\\.allocator(@[0-9.]+)?-service([.-].*)?|android\\.hardware\\.graphics\\.allocator@(3|4)\\.[0-9]-service([.-].*)?)$")
+
+        /**
+         * Added for AEmulator Plus (2026-12-16). The board's own keymaster@4.x HAL service next to the engine's
+         * software android.hardware.keymaster@3.0-service. The engine's device manifest declares only keymaster@3.0
+         * (keystore binds to it cleanly as its software keymaster), while a TEE-backed keymaster@4.0 service (e.g.
+         * Samsung SM-A908B skeymaster4dev) loops endlessly trying to open /dev/qseecom. Used by GuestVm.startService().
+         */
+        val BOARD_KEYMASTER_SERVICE = Regex("^android\\.hardware\\.keymaster@4\\.[0-9]-service([.-].*)?$")
+
+        private const val FRAG_BOARD_HEALTH = "aemu.board-health.xml"
+
+        /**
+         * Restores/declares board HIDL health HAL entries (`android.hardware.health` and, on Samsung firmware,
+         * `vendor.samsung.hardware.exthealth`) when a `android.hardware.health@2.*` service binary is present in
+         * [root]. On API < 29 (`libvintf` ignores the fragment directory) missing entries are appended to the
+         * monolithic device manifest(s); on API >= 29 they are written to a fragment so they cannot conflict with
+         * existing monolithic entries. Returns the number of manifest files written.
+         */
+        internal fun declareBoardHealthHal(root: File, api: Int, log: (String) -> Unit = {}): Int {
+            val healthBins = listOf("vendor/bin/hw", "system/vendor/bin/hw", "odm/bin/hw").flatMap { d ->
+                File(root, d).listFiles().orEmpty().filter {
+                    it.isFile && it.name.startsWith("android.hardware.health@2.") &&
+                        "charger" !in it.name && "recovery" !in it.name
+                }.map { it.name }
+            }
+            if (healthBins.isEmpty()) return 0
+
+            val halRe = Regex("[ \\t]*<hal\\b[^>]*>.*?</hal>[ \\t]*\\r?\\n?", RegexOption.DOT_MATCHES_ALL)
+            val nameRe = Regex("<name>\\s*([^<\\s]+)\\s*</name>")
+            fun hidlHal(name: String, ver: String, iface: String, instance: String) =
+                "    <hal format=\"hidl\">\n        <name>$name</name>\n" +
+                    "        <transport>hwbinder</transport>\n        <version>$ver</version>\n" +
+                    "        <interface>\n            <name>$iface</name>\n            <instance>$instance</instance>\n        </interface>\n    </hal>\n"
+
+            val wanted = LinkedHashMap<String, String>()
+            wanted["android.hardware.health"] = hidlHal("android.hardware.health", "2.0", "IHealth", "default")
+
+            val parkedManifests = listOf(
+                "system/.aemu-parked/vendor#etc#vintf#manifest.xml",
+                "system/.aemu-parked/vendor#manifest.xml",
+                "system/.aemu-vintf-orig/vendor#etc#vintf#manifest.xml",
+                "system/.aemu-vintf-orig/vendor#manifest.xml",
+            ).map { File(root, it) } + File(root, "system/.aemu-parked").listFiles().orEmpty().filter {
+                it.isFile && it.name.startsWith("vendor#etc#vintf#manifest#") &&
+                    it.name.endsWith(".xml") && it.name.contains("health", ignoreCase = true)
+            }.sortedBy { it.name }
+
+            val foundInParked = HashSet<String>()
+            for (orig in parkedManifests) {
+                if (!orig.isFile) continue
+                runCatching {
+                    for (m in halRe.findAll(orig.readText())) {
+                        val n = nameRe.find(m.value)?.groupValues?.get(1) ?: continue
+                        if (n != "android.hardware.health" && n != "vendor.samsung.hardware.exthealth") continue
+                        if (m.value.contains("format=\"aidl\"")) continue
+                        if (!m.value.contains("hwbinder")) continue
+                        if (foundInParked.add(n)) {
+                            wanted[n] = if (m.value.endsWith("\n")) m.value else m.value + "\n"
+                        }
+                    }
+                }
+            }
+
+            if ("vendor.samsung.hardware.exthealth" !in wanted) {
+                val hasExtHealthLib = listOf("vendor/lib64", "vendor/lib", "system/vendor/lib64", "system/vendor/lib").any { d ->
+                    File(root, d).list().orEmpty().any { it.startsWith("vendor.samsung.hardware.exthealth@") && it.endsWith(".so") }
+                }
+                val hasSamsungHealthBin = healthBins.any { "samsung" in it || "exthealth" in it }
+                if (hasExtHealthLib || hasSamsungHealthBin) {
+                    wanted["vendor.samsung.hardware.exthealth"] =
+                        hidlHal("vendor.samsung.hardware.exthealth", "1.0", "IExtHealth", "exthealth")
+                }
+            }
+
+            val monolithicPaths = listOf(
+                "vendor/etc/vintf/manifest.xml",
+                "system/vendor/etc/vintf/manifest.xml",
+                "vendor/manifest.xml",
+                "system/vendor/manifest.xml",
+                "odm/etc/vintf/manifest.xml",
+            )
+            var updated = 0
+            if (api < 29) {
+                val seen = HashSet<String>()
+                for (rel in monolithicPaths) {
+                    val f = File(root, rel)
+                    if (!f.isFile || !seen.add(runCatching { f.canonicalPath }.getOrDefault(f.path))) continue
+                    runCatching {
+                        val text = f.readText()
+                        val have = halRe.findAll(text).mapNotNull { nameRe.find(it.value)?.groupValues?.get(1) }.toSet()
+                        val add = wanted.filterKeys { it !in have }
+                        val at = text.lastIndexOf("</manifest>")
+                        if (add.isEmpty() || at < 0) return@runCatching
+                        f.setWritable(true)
+                        f.writeText(text.substring(0, at) + add.values.joinToString("") + text.substring(at))
+                        f.setReadable(true, false)
+                        updated++
+                        log("$rel: board health HAL declared: ${add.keys.joinToString()}")
+                    }.onFailure { log("$rel: board health HAL declarations not added: ${it.message}") }
+                }
+            } else {
+                val have = HashSet<String>()
+                val activeFiles = monolithicPaths.map { File(root, it) } +
+                    listOf("vendor/etc/vintf/manifest", "system/vendor/etc/vintf/manifest", "odm/etc/vintf/manifest").flatMap { d ->
+                        File(root, d).listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".xml") && it.name != FRAG_BOARD_HEALTH }
+                    }
+                for (f in activeFiles) {
+                    if (!f.isFile) continue
+                    runCatching {
+                        halRe.findAll(f.readText()).mapNotNull { nameRe.find(it.value)?.groupValues?.get(1) }.forEach { have += it }
+                    }
+                }
+                val add = wanted.filterKeys { it !in have }
+                val dst = File(root, "vendor/etc/vintf/manifest/$FRAG_BOARD_HEALTH")
+                if (add.isEmpty()) {
+                    if (dst.isFile) dst.delete()
+                } else {
+                    val xml = "<manifest version=\"1.0\" type=\"device\">\n" + add.values.joinToString("") + "</manifest>\n"
+                    runCatching {
+                        dst.parentFile?.mkdirs()
+                        if (!dst.isFile || dst.readText() != xml) {
+                            dst.setWritable(true)
+                            dst.writeText(xml)
+                            dst.setReadable(true, false)
+                            updated++
+                            log("${dst.name}: board health HAL declared: ${add.keys.joinToString()}")
+                        }
+                    }.onFailure { log("${dst.name}: board health HAL fragment not written: ${it.message}") }
+                }
+            }
+            return updated
+        }
+
+        /**
+         * Parks board-suffixed graphics mapper@2.0 passthrough libraries (e.g.
+         * `android.hardware.graphics.mapper@2.0-impl-qti-display.so`) whenever the engine's plain
+         * `android.hardware.graphics.mapper@2.0-impl.so` is present in the same directory. Returns the count parked.
+         */
+        internal fun parkBoardGraphicsMapperBesideEngine(root: File, log: (String) -> Unit = {}): Int {
+            var parkedCount = 0
+            val seenDirs = HashSet<String>()
+            val parkedDir = File(root, "system/.aemu-parked")
+            for (dir in listOf("vendor/lib64/hw", "system/vendor/lib64/hw", "vendor/lib/hw", "system/vendor/lib/hw")) {
+                val d = File(root, dir)
+                if (!d.isDirectory || !seenDirs.add(runCatching { d.canonicalPath }.getOrDefault(d.path))) continue
+                if (!File(d, "android.hardware.graphics.mapper@2.0-impl.so").isFile) continue
+                d.listFiles().orEmpty().filter { f ->
+                    f.isFile && f.name.startsWith("android.hardware.graphics.mapper@2.0-impl-") && f.name.endsWith(".so")
+                }.forEach { f ->
+                    val dst = File(parkedDir, f.relativeTo(root).path.replace('\\', '#').replace('/', '#'))
+                    dst.parentFile?.mkdirs()
+                    if (dst.exists()) dst.delete()
+                    if (f.renameTo(dst)) {
+                        parkedCount++
+                        log("${f.name}: board graphics mapper set aside (the engine's android.hardware.graphics.mapper@2.0-impl.so serves IMapper)")
+                    }
+                }
+            }
+            return parkedCount
+        }
+
+        private const val ENGINE_OMX_RC_KEY = "vendor#etc#init#android.hardware.media.omx@1.0-service.rc"
+        private const val ENGINE_OMX_RC_REL = "vendor/etc/init/android.hardware.media.omx@1.0-service.rc"
+        private const val OMX_BIN_PATH = "/vendor/bin/hw/android.hardware.media.omx@1.0-service"
+
+        /**
+         * Prevents installing (and removes any stale copy of) the engine's `android.hardware.media.omx@1.0-service.rc`
+         * when the firmware already ships a board-named `.rc` (such as `android.hardware.media.omx@1.0-service_qcom.rc`)
+         * that launches the same `/vendor/bin/hw/android.hardware.media.omx@1.0-service` binary. Returns true if a
+         * competing board `.rc` was found.
+         */
+        internal fun deduplicateEngineOmxRc(
+            root: File,
+            files: MutableMap<String, String>,
+            log: (String) -> Unit = {},
+        ): Boolean {
+            val initDirs = listOf("vendor/etc/init", "system/vendor/etc/init")
+            val seenDirs = HashSet<String>()
+            val competing = initDirs.map { File(root, it) }.firstNotNullOfOrNull { d ->
+                if (!d.isDirectory || !seenDirs.add(runCatching { d.canonicalPath }.getOrDefault(d.path))) return@firstNotNullOfOrNull null
+                d.listFiles().orEmpty().sortedBy { it.name }.firstOrNull { f ->
+                    f.isFile && f.name.endsWith(".rc") && f.name != "android.hardware.media.omx@1.0-service.rc" &&
+                        runCatching { f.readText().contains(OMX_BIN_PATH) }.getOrDefault(false)
+                }
+            } ?: return false
+            val removedAsset = files.remove(ENGINE_OMX_RC_KEY) != null
+            val staleEngineRc = File(root, ENGINE_OMX_RC_REL)
+            val parkedOrig = File(root, "system/.aemu-parked/$ENGINE_OMX_RC_KEY")
+            var deletedStale = false
+            if (staleEngineRc.isFile && !parkedOrig.isFile) {
+                val text = runCatching { staleEngineRc.readText() }.getOrDefault("")
+                if (text.contains("service mediacodec $OMX_BIN_PATH")) {
+                    staleEngineRc.setWritable(true)
+                    deletedStale = staleEngineRc.delete()
+                }
+            }
+            if (removedAsset || deletedStale) {
+                log("omx: keeping firmware ${competing.name}; skipped duplicate engine android.hardware.media.omx@1.0-service.rc")
+            }
+            return true
+        }
+
+        private val VENDOR_MEDIA_CODEC_XML = Regex("""^media_codecs_(?:vendor|dolby|qcom).*\.xml$""")
+
+        /**
+         * Parks Qualcomm / vendor board codec lists (`media_codecs_vendor*.xml`, `media_codecs_dolby*.xml`,
+         * `media_codecs_qcom*.xml`) beside the engine's software-only `vendor/etc/media_codecs.xml` (only when the
+         * firmware's original `vendor/etc/media_codecs.xml` was parked by the engine and the active `media_codecs.xml`
+         * does not `<Include>` the file). Returns the count parked.
+         */
+        internal fun parkBoardVendorMediaCodecsBesideEngine(root: File, log: (String) -> Unit = {}): Int {
+            val parkedMain = File(root, "system/.aemu-parked/vendor#etc#media_codecs.xml")
+            val activeMain = File(root, "vendor/etc/media_codecs.xml")
+            if (!parkedMain.isFile || !activeMain.isFile) return 0
+            val activeXml = runCatching { activeMain.readText() }.getOrDefault("")
+            val parkedDir = File(root, "system/.aemu-parked")
+            val seenDirs = HashSet<String>()
+            var parkedCount = 0
+            for (dir in listOf("vendor/etc", "system/vendor/etc")) {
+                val d = File(root, dir)
+                if (!d.isDirectory || !seenDirs.add(runCatching { d.canonicalPath }.getOrDefault(d.path))) continue
+                d.listFiles().orEmpty().sortedBy { it.name }.forEach { f ->
+                    if (!f.isFile || !VENDOR_MEDIA_CODEC_XML.matches(f.name)) return@forEach
+                    if (activeXml.contains(f.name)) return@forEach
+                    val dst = File(parkedDir, f.relativeTo(root).path.replace('\\', '#').replace('/', '#'))
+                    dst.parentFile?.mkdirs()
+                    if (dst.exists()) dst.delete()
+                    if (f.renameTo(dst)) {
+                        parkedCount++
+                        log("${f.name}: board vendor media codec list set aside (the engine's media_codecs.xml supplies software codecs)")
+                    }
+                }
+            }
+            return parkedCount
+        }
+
         /** True for a gralloc module that allocates from Broadcom's /dev/gememalloc (that device does not exist under the emulator). */
         fun usesGememalloc(elf: ByteArray?): Boolean =
             elf != null && String(elf, Charsets.ISO_8859_1).contains("/dev/gememalloc")
@@ -10800,6 +11098,46 @@ val db = settingsDb()
                 }
             }
             return moved
+        }
+
+        /**
+         * Ensures `/sys/power/wakeup_count` starts at `"0\n"` without calling `readText()` on multi-GB files
+         * left behind by earlier `autosuspend_wakeup_count` runs.
+         */
+        internal fun resetWakeupCountNode(powerDir: File) {
+            powerDir.mkdirs()
+            val f = File(powerDir, "wakeup_count")
+            if (!f.isFile || f.length() != 2L || f.readText() != "0\n") {
+                if (f.exists()) f.setWritable(true, false)
+                f.writeText("0\n")
+            }
+            f.setReadable(true, false)
+            f.setWritable(true, false)
+        }
+
+        /**
+         * Marks `/sys/power/state` read-only (and truncates any stale contents) when 32-bit or 64-bit
+         * `libsuspend.so` uses `wait_for_fb_sleep`, or on API < 29 when it uses `autosuspend_wakeup_count`,
+         * preventing `system_server` from hanging in `PowerManagerService` on screen timeout / wake-up.
+         */
+        internal fun disableBlockingSuspendState(root: File, powerDir: File, api: Int): Boolean {
+            val shouldDisable = listOf("system/lib64/libsuspend.so", "system/lib/libsuspend.so").any { rel ->
+                val lib = File(root, rel)
+                if (!lib.isFile) return@any false
+                val bytes = runCatching { String(lib.readBytes(), Charsets.ISO_8859_1) }.getOrNull() ?: return@any false
+                bytes.contains("wait_for_fb_sleep") || (api < 29 && bytes.contains("autosuspend_wakeup_count"))
+            }
+            if (!shouldDisable) return false
+            powerDir.mkdirs()
+            val state = File(powerDir, "state")
+            if (!state.isFile) {
+                state.createNewFile()
+            } else if (state.length() > 0L) {
+                state.setWritable(true, false)
+                state.writeText("")
+            }
+            state.setWritable(false, false)
+            return true
         }
 
         val QCOM_PARK = listOf(

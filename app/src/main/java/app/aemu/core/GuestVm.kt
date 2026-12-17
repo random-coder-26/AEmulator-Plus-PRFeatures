@@ -52,6 +52,60 @@ private val N64_SKIP = setOf("audiod", "ATFWD-daemon", "imsqmidaemon", "loc_laun
     "qti", "netmgrd", "port-bridge", "ims_rtp_daemon", "imsdatadaemon", "wcnss_service", "msm_irqbalance", "energy-awareness", "sscrpcd", "adsprpcd", "cdsprpcd", "audioadsprpcd")
 
 /**
+ * Added for AEmulator Plus (2026-12-16): Samsung One UI / TouchWiz Pageboost (com.android.server.am.Pageboost) runs
+ * DelayedInitPageboost -> getFileMapFromCmd() after boot and crashes system_server with ArrayIndexOutOfBoundsException
+ * (length=0; index=0) when the kernel/pageboostd/vramdiskd file-map interface is absent, killing zygote (exit 137) in
+ * a loop. Returns property overrides that disable Pageboost and its vramdisk / active-launch subsystems on Samsung
+ * firmware (both known keys and any firmware-specific *pageboost* flags discovered in build.prop / vendor props).
+ */
+internal fun samsungPageboostOverrides(
+    root: File,
+    extraProps: Map<String, String> = emptyMap(),
+    samsungSkin: Boolean = false,
+): Map<String, String> {
+    val buildProps = runCatching {
+        val f = File(root, "system/build.prop")
+        if (f.isFile) PropArea.parseProps(f.readText()) else emptyMap()
+    }.getOrDefault(emptyMap())
+    val hasPageboostFiles = File(root, "system/bin/pageboostd").isFile || File(root, "system/bin/vramdiskd").isFile
+    val hasPageboostProp = buildProps.keys.any { it.contains("pageboost", true) } ||
+        extraProps.keys.any { it.contains("pageboost", true) }
+    if (!samsungSkin && !hasPageboostFiles && !hasPageboostProp) return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    for (k in listOf(
+        "ro.config.pageboost.enabled",
+        "ro.config.pageboost.io_prefetch.enabled",
+        "ro.config.pageboost.vramdisk.enabled",
+        "ro.config.pageboost.vramdisk.hotfile.enabled",
+        "ro.config.pageboost.vramdisk.fixedapp.enabled",
+        "ro.config.pageboost.vramdisk.bootfile.enabled",
+        "ro.config.pageboost.vramdisk.auto_mlock.enabled",
+        "ro.config.pageboost.vramdisk.without_predict",
+        "ro.config.pageboost.vramdisk.shrinkable",
+        "ro.config.pageboost.vramdisk.minimize",
+        "ro.config.pageboost.active_launch.enabled",
+        "ro.config.pageboost.mem_prepare.enabled",
+        "ro.config.pageboost.bootfile.enabled",
+        "ro.config.pageboost.alp.enabled",
+        "ro.config.pageboost.capturing_net.enabled",
+        "ro.config.pageboost.filemap.enabled",
+        "ro.config.pageboost.kernel.enabled",
+        "ro.config.pageboost.daemon.enabled",
+        "sys.config.pageboost.io_prefetch.enabled",
+        "sys.config.activelaunch_enable",
+    )) out[k] = "false"
+    out["ro.config.pageboost.io_prefetch.level"] = "0"
+    for (k in buildProps.keys + extraProps.keys) {
+        if (!k.contains("pageboost", true) || k in out) continue
+        when {
+            k.endsWith(".enabled", true) || k.endsWith("_enable", true) || k.endsWith(".enable", true) -> out[k] = "false"
+            k.endsWith(".level", true) -> out[k] = "0"
+        }
+    }
+    return out
+}
+
+/**
  * Одна запущенная виртуальная машина. Живёт в процессе :vm (одна на процесс: GL-мост нельзя
  * поднять дважды), заменяет собой init: готовит дерево, поднимает службы хоста (свойства, ввод,
  * звук, заглушки радио и накопителя), binderd, GL-мост и службы гостя в порядке загрузки Android.
@@ -1804,6 +1858,17 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                 overrides["ro.vendor.build.fingerprint"] = fp; overrides["ro.bootimage.build.fingerprint"] = fp
             }
         }
+        // Added for AEmulator Plus (2026-12-16): disable Samsung Pageboost / vramdisk in system_server
+        // (DelayedInitPageboost -> getFileMapFromCmd throws ArrayIndexOutOfBoundsException without kernel support)
+        val isSamsungSkin = img.skin.contains("TouchWiz", true) || img.skin.contains("One UI", true)
+        samsungPageboostOverrides(paths.root, later, samsungSkin = isSamsungSkin).forEach { (k, v) -> overrides.putIfAbsent(k, v) }
+        // Added for AEmulator Plus (2026-12-16): when the engine replaced vendor/etc/media_codecs.xml with its Google
+        // software codec list, clear ro.media.xml_variant.codecs* so MediaCodecsXmlParser does not redirect to
+        // Qualcomm's board media_codecs_vendor.xml (whose oversized hardware codec list overflows INLINE_MAX in IOmxStore)
+        if (File(paths.root, "system/.aemu-parked/vendor#etc#media_codecs.xml").isFile) {
+            overrides.putIfAbsent("ro.media.xml_variant.codecs", "")
+            overrides.putIfAbsent("ro.media.xml_variant.codecs_performance", "")
+        }
         synchronized(this) { trebleOriginals = emptyMap() }
         if (!props.prepare(overrides, later, if (engine == Engine.N64) kernel.propAreaSize else PropArea.SIZE)) error("property area not ready")
         // Added for AEmulator Plus (2026-11-15): a pre-1.0 runtime picks its virtual machine with runtime.vm (JamVM or Dalvik).
@@ -2269,7 +2334,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             // that a real keystore registered is left alone, and a real keystore that comes later replaces the stand-in.
             if (svc.name == "zygote" && engine == Engine.N64 && img.api in 23..32 &&
                 File(paths.root, "system/framework/aemu-stubs.jar").isFile &&
-                synchronized(procs) { procs.filter { (n, _) -> n.startsWith("keymaster") }.none { (_, p) -> p.isAlive } }) {
+                synchronized(procs) { procs.filter { (n, _) -> isKeymasterHal(n) }.none { (_, p) -> p.isAlive } }) {
                 log("keymaster: no keymaster HAL is running, so keystore cannot register; a stand-in answers the \"android.security.keystore\" calls")
                 synchronized(procs) { procs.remove("aemu-keystore") }?.let { runCatching { it.destroyForcibly() } }
                 startService(GuestService("aemu-keystore", listOf("/system/bin/app_process",
@@ -2931,6 +2996,23 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         if (engine == Engine.N64 && kernel.treble && TreeFixer.BOARD_COMPOSER_SERVICE.matches(svc.argv.first().substringAfterLast('/')) &&
             listOf("vendor/bin/hw", "system/vendor/bin/hw").any { File(paths.root, "$it/android.hardware.graphics.composer@2.1-service").isFile }) {
             log("· ${svc.name}: the board's composer, skipped (the engine's composer@2.1 service serves IComposer)")
+            return
+        }
+        // The board's own graphics allocator (Qualcomm vendor.qti.hardware.display.allocator@1.0-service / -service,
+        // allocator@3.x/4.x) next to the engine's allocator@2.0 service: it starts later, initializes qdgralloc without
+        // /dev/ion and replaces IAllocator/default in hwservicemanager, failing every buffer allocation.
+        if (engine == Engine.N64 && kernel.treble && !img.arch.foreign && !isPure32Tree(paths.root) &&
+            TreeFixer.BOARD_ALLOCATOR_SERVICE.matches(svc.argv.first().substringAfterLast('/')) &&
+            listOf("vendor/bin/hw", "system/vendor/bin/hw").any { File(paths.root, "$it/android.hardware.graphics.allocator@2.0-service").isFile }) {
+            log("· ${svc.name}: the board's graphics allocator, skipped (the engine's allocator@2.0 service serves IAllocator)")
+            return
+        }
+        // The board's TEE-backed keymaster@4.x next to the engine's software keymaster@3.0 service: keymaster@4.x is
+        // not declared in the engine's manifest and spins trying to open /dev/qseecom while keystore uses keymaster@3.0.
+        if (engine == Engine.N64 && kernel.treble && !img.arch.foreign && !isPure32Tree(paths.root) &&
+            TreeFixer.BOARD_KEYMASTER_SERVICE.matches(svc.argv.first().substringAfterLast('/')) &&
+            listOf("vendor/bin/hw", "system/vendor/bin/hw").any { File(paths.root, "$it/android.hardware.keymaster@3.0-service").isFile }) {
+            log("· ${svc.name}: the board's keymaster@4.x, skipped (the engine's keymaster@3.0 service serves IKeymasterDevice)")
             return
         }
         // The board's own power HAL (MediaTek mtkpower-service) would replace the engine's IPower/default and then never answer
@@ -4673,6 +4755,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                             }
                             if (code == 137 && guestLogHas("IBatteryPropertiesRegistrar.registerListener"))
                                 failure = Msg("system_server cannot start: healthd did not register the \"batteryproperties\" service (BatteryService got null); see the healthd log in the VM log folder", R.string.vmfail_system_server_healthd)
+                            if (code == 137 && guestLogHas("No IHealth service instance"))
+                                failure = Msg("system_server died in BatteryService: no declared health HAL (IHealth / IExtHealth) instance was found in the VINTF manifest (zygote exited with 137 as a result)")
                             if (code == 137 && guestLogHas("No original dex files found"))
                                 failure = Msg("system_server cannot start: the precompiled code of the framework (system/framework/oat) is missing from this container — import the firmware again", R.string.vmfail_system_server_oat_missing)
                             // system_server's last act of the boot is to tell both zygotes "--boot-completed"; when the connect to a
@@ -4682,6 +4766,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                                 failure = Msg("system_server died at the end of the boot: its connect to a zygote socket failed with ENOENT (\"Failed to inform zygote of boot_completed\") although the socket files exist, so the boot finished but the system was killed; zygote exited with 137 as a result. Run with strace on to see which path the connect used")
                             if (code == 137 && guestLogHas("WiFi display was requested, but there is no WiFi Direct feature"))
                                 failure = Msg("system_server died in WifiDisplayAdapter: WiFi display is enabled by the firmware but android.hardware.wifi.direct is not declared (zygote exited with 137 as a result)")
+                            if (code == 137 && guestLogHas("com.android.server.am.Pageboost"))
+                                failure = Msg("system_server died in Samsung Pageboost (DelayedInitPageboost): pageboost must be disabled via ro.config.pageboost.* properties (zygote exited with 137 as a result)")
                             log("✖ $failure"); setState(State.FAILED)
                         } else if (plannedRestart) {
                             plannedRestart = false
@@ -4703,6 +4789,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
                                 if (code == 137 && guestLogHas("android.security.KeyStore.state"))
                                     log("keymaster: system_server died in KeyStore.state(): the \"android.security.keystore\" service gave getState an answer " +
                                         "it does not know (the stand-in must say NO_ERROR; the real keystore needs the keymaster HAL, see the \"keymaster:\" lines)")
+                                if (code == 137 && guestLogHas("com.android.server.am.Pageboost"))
+                                    log("pageboost: system_server died in com.android.server.am.Pageboost (DelayedInitPageboost)")
                                 log("✖ $name crashed (code $code), restarting system ($zygoteRestarts)")
                                 restartZygote()
                             }
@@ -5180,15 +5268,19 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         }
     }.getOrDefault("")
 
-    private fun guestLogHas(text: String, window: Long = 400_000L): Boolean = runCatching {
-        val f = File(paths.root, "dev/log/main")
-        val len = f.length()
-        java.io.RandomAccessFile(f, "r").use { r ->
-            val n = minOf(len, window).toInt(); r.seek(len - n)
-            val b = ByteArray(n); r.readFully(b)
-            String(b, Charsets.ISO_8859_1).contains(text)
+    private fun guestLogHas(text: String, window: Long = 400_000L): Boolean =
+        listOf("dev/log/main", "dev/log/system").any { rel ->
+            runCatching {
+                val f = File(paths.root, rel)
+                if (!f.isFile) return@runCatching false
+                val len = f.length()
+                java.io.RandomAccessFile(f, "r").use { r ->
+                    val n = minOf(len, window).toInt(); r.seek(len - n)
+                    val b = ByteArray(n); r.readFully(b)
+                    String(b, Charsets.ISO_8859_1).contains(text)
+                }
+            }.getOrDefault(false)
         }
-    }.getOrDefault(false)
 
     private fun killZygoteChildren(): Int {
         val marker = "/images/${img.id}/"

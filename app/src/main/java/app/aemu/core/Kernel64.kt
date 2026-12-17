@@ -360,9 +360,12 @@ enum class Kernel64(
     // ones of kernel 27 (copied, so that the two can part), and the system finds its copy of their libraries by the
     // VNDK version the vendor side declares.
     A9("28", 28..28, gpuBridge64 = true, webView64 = true, bridgeAsEmulation = true, qcomHandles = true, exynosHandles = true, webViewSingleProcess = true, registeredNetwork = true, treble = true, eglDir = "vendor/lib64/egl", gles = "2",
-        // (MIUI's system_server and the touch controller's lockdown bytes: as on 8.1)
-        procFiles = mapOf("tp_lockdown_info" to "4636320131320200\n"),
-        absentFeatures = listOf("consumerir", "fingerprint", "nfc", "nfc.hce", "nfc.hcef"), trafficAccounting = true, noQemuPipe = true, binderVold = true,
+        // (MIUI's system_server and the touch controller's lockdown bytes, and BatteryStatsImpl's /proc/wakelocks
+        // idle row so KernelWakelockReader does not post Slog.wtf during system_server boot: as on 8.0/8.1)
+        procFiles = mapOf("tp_lockdown_info" to "4636320131320200\n",
+            "wakelocks" to "name\tcount\texpire_count\twake_count\tactive_since\ttotal_time\tsleep_time\tmax_time\tlast_change\n" +
+                "aemu-idle\t1\t0\t0\t0\t1000000\t0\t1000000\t0\n"),
+        absentFeatures = listOf("consumerir", "fingerprint", "nfc", "nfc.hce", "nfc.hcef", "bluetooth", "bluetooth_le"), trafficAccounting = true, noQemuPipe = true, binderVold = true,
         // (property protocol 2 and unpack-only first boot: a vendor's firmware needs them as on 8.1)
         props = mapOf("ro.treble.enabled" to "false", "ro.property_service.version" to "2",
             "pm.dexopt.first-boot" to "extract", "pm.dexopt.boot" to "extract"),

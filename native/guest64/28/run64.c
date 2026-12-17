@@ -100,6 +100,8 @@ static int g_logpipe;
 static u64 g_inino;                 // ...and the pipe on descriptor 0
 static char g_sd[512]; static u64 g_sdlen;   // the shared card folder on the phone (AEMU64_SDCARD)
 static int g_is32;                // this process is qemu-arm running a 32-bit program
+static char **g_argvp;          // our own exec's argv (argv[0] is the guest's argv[0] string, rewritten in place by setArgV0)
+static long g_argc0;
 static void (*g_fatal[32])(int, void *, void *);
 static void fatal_relay(int sig, void *info, void *uc);
 // qemu-arm's signal handler blocks every signal in the context it returns to (until the guest's handler is
@@ -167,7 +169,10 @@ static const char *xl_x(const char *p, char *buf, int *err, int rw) {
     char *n = buf + g_rootlen;              // normalised straight into its place after the root
     if ((*err = norm(p, n, PATH_MAX - g_rootlen))) return 0;
     if (rw && g_vm) vm_rewrite(n, PATH_MAX - g_rootlen);       // what is mounted at this path (vmount.h)
-    if ((pre(n, "/proc") && (n[5] == '/' || !n[5])) || (pre(n, "/sys") && (n[4] == '/' || !n[4]))) {
+    // Exact "/proc" must go to the host's procfs so directory scans (e.g. Process.getPidsForCommands) see live PIDs
+    // even when <root>/proc exists on disk for synthetic files like /proc/mounts or /proc/sys/vm/mmap_min_addr.
+    if (seq(n, "/proc")) { memcpy(buf, "/proc", 6); return buf; }
+    if ((pre(n, "/proc") && n[5] == '/') || (pre(n, "/sys") && (n[4] == '/' || !n[4]))) {
         // the image's own files win (fake sysfs, /proc/mounts); the rest is the phone's. No SELinux for the guest,
         // and none of the phone's suspend controls (reading its wakeup_count blocks the guest's power manager).
         // under qemu-arm the process has the translator's own helper thread; zygote waits before every fork until
@@ -277,6 +282,133 @@ static long fake_memfile(const char *name, const char *content, u64 len) {
     S3(NR_write, fd, content, len);
     S3(NR_lseek, fd, 0, 0 /*SEEK_SET*/);
     return fd;
+}
+
+static long z32_pid(void) {
+    char p[512], d[24];
+    if (g_rootlen > 400) return 0;
+    memcpy(p, g_root, g_rootlen); memcpy(p + g_rootlen, "/dev/.aemu-z32pid", 18);
+    long fd = S4(NR_openat, AT_FDCWD, p, 02000000, 0);
+    if (fd < 0) return 0;
+    long n = S3(NR_read, fd, d, sizeof d - 1); S1(NR_close, fd);
+    if (n <= 0) return 0;
+    d[n] = 0;
+    return (long)atou(d);
+}
+
+static void z32_put(void) {
+    char p[512], d[24];
+    if (g_rootlen > 400) return;
+    memcpy(p, g_root, g_rootlen); memcpy(p + g_rootlen, "/dev/.aemu-z32pid", 18);
+    long fd = S4(NR_openat, AT_FDCWD, p, 01101 /*O_WRONLY|O_CREAT|O_TRUNC*/ | 02000000, 0600);
+    if (fd < 0) return;
+    char *s = utoa((u64)S0(NR_getpid), d + sizeof d);
+    S3(NR_write, fd, s, slen(s));
+    S1(NR_close, fd);
+}
+
+static int ends_aemu_so(const char *s, u64 l) {
+    if (l < 14 || !seq(s + l - 3, ".so")) return 0;
+    for (u64 i = 0; i + 10 <= l; i++) if (pre(s + i, "libaemu64_")) return 1;
+    return 0;
+}
+
+static long cmdline_open(void) {
+    if (!g_argvp || g_argc0 < 2 || g_is32) return -1;
+    char out[4096];
+    u64 o = 0;
+    if (g_argvp[0] && (g_argvp[0][0] == '/' || seq(g_argvp[0], g_argvp[1]))) {
+        for (long i = 1; i < g_argc0; i++) {
+            if (i == 2 || !g_argvp[i]) continue;
+            u64 l = slen(g_argvp[i]);
+            if (o + l + 1 > sizeof out) break;
+            memcpy(out + o, g_argvp[i], l + 1); o += l + 1;
+        }
+    } else {
+        u64 l = slen(g_argvp[0]);
+        if (l >= sizeof out) l = sizeof out - 1;
+        memcpy(out, g_argvp[0], l + 1); o = l + 1;
+    }
+    return o ? fake_memfile("aemu-cmdline", out, o) : -1;
+}
+
+static int cmdline_pid(const char *p, long *pid_out) {
+    if (seq(p, "/proc/self/cmdline") || seq(p, "proc/self/cmdline") || seq(p, "/proc/thread-self/cmdline")) {
+        *pid_out = S0(NR_getpid);
+        return 1;
+    }
+    if (!pre(p, "/proc/") || p[6] < '1' || p[6] > '9') return 0;
+    const char *q = p + 6;
+    while (*q >= '0' && *q <= '9') q++;
+    if (!seq(q, "/cmdline")) return 0;
+    *pid_out = (long)atou(p + 6);
+    return 1;
+}
+
+static long cmdline_other_open(const char *path, long pid) {
+    const char *rp = (path[0] == '/') ? path : "/proc/self/cmdline";
+    long f = S4(NR_openat, AT_FDCWD, rp, 02000000, 0);
+    if (f < 0) return f;
+    char t[4096], out[4096];
+    long n = S3(NR_read, f, t, sizeof t - 1);
+    S1(NR_close, f);
+    if (n <= 0) return fake_memfile("aemu-cmdline", "", 0);
+    t[n] = 0;
+
+    if (pid > 0 && pid == z32_pid()) {
+        int has_ap32 = 0, has_zygote = 0;
+        for (long i = 0; i < n; ) {
+            const char *tok = t + i; u64 tl = slen(tok);
+            if (seq(tok, "/system/bin/app_process32") || seq(tok, "/system/bin/app_process")) has_ap32 = 1;
+            if (seq(tok, "--zygote")) has_zygote = 1;
+            i += (long)tl + 1;
+        }
+        if (has_ap32 && has_zygote) return fake_memfile("aemu-cmdline", "zygote\0", 7);
+    }
+
+    u64 l0 = slen(t);
+    if (ends_aemu_so(t, l0)) {
+        long o = (long)l0 + 1;
+        if (o >= n) return fake_memfile("aemu-cmdline", "", 0);
+        u64 l1 = slen(t + o);
+        u64 w = 0;
+        if (l1 + 1 <= sizeof out) { memcpy(out, t + o, l1 + 1); w = l1 + 1; }
+        o += (long)l1 + 1;
+        if (o < n) o += (long)slen(t + o) + 1;
+        if (o < n && w < sizeof out) {
+            u64 rem = (u64)(n - o);
+            if (w + rem > sizeof out) rem = sizeof out - w;
+            memcpy(out + w, t + o, rem); w += rem;
+        }
+        return fake_memfile("aemu-cmdline", out, w);
+    }
+
+    long pos = (long)l0 + 1;
+    for (int k = 1; k <= 2 && pos < n; k++) {
+        u64 lk = slen(t + pos);
+        if (ends_aemu_so(t + pos, lk)) {
+            long after_slot0 = pos + (long)lk + 1;
+            if (after_slot0 < n) {
+                const char *guest_argv0 = t + after_slot0;
+                u64 lg0 = slen(guest_argv0);
+                if (!seq(t, guest_argv0)) return fake_memfile("aemu-cmdline", t, l0 + 1);
+                long args_off = after_slot0 + (long)lg0 + 1;
+                if (args_off < n) args_off += (long)slen(t + args_off) + 1;
+                u64 w = 0;
+                if (l0 + 1 <= sizeof out) { memcpy(out, t, l0 + 1); w = l0 + 1; }
+                if (args_off < n && w < sizeof out) {
+                    u64 rem = (u64)(n - args_off);
+                    if (w + rem > sizeof out) rem = sizeof out - w;
+                    memcpy(out + w, t + args_off, rem); w += rem;
+                }
+                return fake_memfile("aemu-cmdline", out, w);
+            }
+            break;
+        }
+        pos += (long)lk + 1;
+    }
+
+    return fake_memfile("aemu-cmdline", t, (u64)n);
 }
 
 // Added for AEmulator Plus (2026-12-06): /proc/self/maps is the phone's own file, so its mapped files read
@@ -1316,6 +1448,16 @@ static long trap2_base(long nr, long *a, void *uc, char **pbp) {
             if (pre(P(1), "/proc/") && ((pl >= 13 && seq(P(1) + pl - 13, "/attr/current")) || (pl >= 10 && seq(P(1) + pl - 10, "/attr/exec")))) {
                 { char c[96]; unsigned n = idp_attr_line(c, P(1)); return fake_memfile("aemu-attr", c, n); }   // 2026-12-09: an app is no su (idpriv.h)
             }
+            {
+                long cpid;
+                if (!(a[2] & 3) && cmdline_pid(P(1), &cpid)) {
+                    if (!g_is32 && cpid == S0(NR_getpid)) {
+                        long r = cmdline_open();
+                        if (r != -1) return r;
+                    }
+                    return cmdline_other_open(P(1), cpid);
+                }
+            }
             // Zygote (7.0+) keeps the trace marker open and fstat()s every descriptor it takes into a fork; the phone lets
             // an app write there but not stat it, so system_server died with "Unable to stat 5" (ported from the 30+ engine).
             // Nothing reads the guest's trace: /dev/null (zygote allows that one too)
@@ -2283,6 +2425,7 @@ static const char *env_get(char **envp, const char *k) {
 void aemu_main(u64 *sp) {
     long argc = (long)sp[0];
     char **argv = (char **)(sp + 1), **envp = argv + argc + 1;
+    g_argvp = argv; g_argc0 = argc;
     u64 *auxv; { char **e = envp; while (*e) e++; auxv = (u64 *)(e + 1); }
     if (argc < 3) die("usage: aemu64 <argv0> <guest program> [args…]", "");
 
@@ -2426,6 +2569,8 @@ void aemu_main(u64 *sp) {
         // by its guest path (the translator's own calls are translated like the guest's): it answers /proc/self/exe
         // itself, and the 8.x linker picks the library namespaces of a program by that path (/vendor/bin/ = a vendor
         // program, which is given the VNDK libraries)
+        if (!xl64 && (seq(g_exe, "/system/bin/app_process32") || seq(g_exe, "/system/bin/app_process")))
+            for (long i = 1; i < gargc; i++) if (seq(gargv[i], "--zygote")) { z32_put(); break; }
         unxl(progcopy);
         qargv[k++] = (char *)tq; qargv[k++] = "-B"; qargv[k++] = "0"; qargv[k++] = "-0"; qargv[k++] = (char *)argv0; qargv[k++] = progcopy;
         for (long i = 1; i < gargc && k < 4096; i++) qargv[k++] = gargv[i];
