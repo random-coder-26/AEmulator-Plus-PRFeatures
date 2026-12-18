@@ -297,12 +297,14 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             check(result.first == 0) { "Guest battery update failed: ${result.first}" }
         }, ::log, BatterySpoof.of(settings).takeIf { it.active })
     @Volatile private var hostBatteryDefault = settings.hostBattery
-    fun setManualBattery(percent: Int, charging: Boolean) = battery.applyManual(percent, charging)
+    fun setManualBattery(percent: Int, charging: Boolean, wireless: Boolean = false) =
+        battery.applyManual(percent, charging, wireless)
     fun resetBattery() = battery.reset(hostBatteryDefault)
     fun setHostBatteryFollowing(enabled: Boolean) { hostBatteryDefault = enabled; battery.setFollowing(enabled) }
     val hostBatteryFollowing get() = battery.following
-    val hostBatteryLevel get() = battery.latest?.percent ?: 80
-    val hostBatteryCharging get() = battery.latest?.status in listOf(2, 5)
+    val hostBatteryLevel get() = battery.current?.percent ?: 80
+    val hostBatteryCharging get() = battery.current?.status in listOf(2, 5)
+    val hostBatteryWireless get() = battery.current?.wireless == true
     private var folderShare: FolderShare? = null
     private val motion = MotionBridge(ctx, paths, { img.api in 9..25 && engine != Engine.N64 && !recoveryMode && !nativeUi }, { settings.motionSensors }, { settings.gyroLock }, ::log)
     fun motionVisible(visible: Boolean) { motion.visible(visible) }
