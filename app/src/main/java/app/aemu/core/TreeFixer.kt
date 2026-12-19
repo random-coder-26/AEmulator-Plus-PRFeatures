@@ -8447,6 +8447,31 @@ class TreeFixer(
                 }.onFailure { log("apex $name: ${it.message}") }
             }
         }
+        // Repair packages unpacked under their filename (e.g. com.google.android.media) by an older build that only
+        // read apex_manifest.pb and missed Android 10's apex_manifest.json (com.android.media); Zygote aborts with
+        // "Not whitelisted : /apex/com.google.android.media/..." otherwise.
+        apexDir.listFiles()?.filter { it.isDirectory && !isLink(it) && '@' !in it.name && it.name != "sharedlibs" }?.forEach { pkg ->
+            val real = ApexUnpacker.manifestModuleName(pkg) ?: return@forEach
+            if (real == pkg.name) return@forEach
+            val home = File(apexDir, real)
+            runCatching {
+                if (!isLink(home) && home.isDirectory && home.list().isNullOrEmpty()) home.delete()
+                if (home.exists() || isLink(home)) return@forEach
+                if (!pkg.renameTo(home)) return@forEach
+                for (dir in sources) {
+                    val up = "../".repeat(dir.relativeTo(root).path.count { it == '/' } + 1)
+                    dir.listFiles()?.filter { isLink(it) }?.forEach { link ->
+                        val t = runCatching { Os.readlink(link.path) }.getOrNull() ?: return@forEach
+                        if (t.endsWith("/apex/${pkg.name}")) {
+                            Os.remove(link.path)
+                            Os.symlink("${up}apex/$real", link.path)
+                        }
+                    }
+                }
+                log("apex ${pkg.name} -> $real (manifest name)")
+                moved++
+            }.onFailure { log("apex ${pkg.name} -> $real: ${it.message}") }
+        }
         // 12: a generic image's flattened copies share libraries with /system through relative links
         // (lib64/libbase.so -> ../../../../lib64/libbase.so), which a move to /apex leaves pointing nowhere: they
         // are made to point at the same file from the new place (also for a package moved by an earlier version)

@@ -405,7 +405,7 @@ enum class Kernel64(
         // (MIUI's system_server and the touch controller's lockdown bytes: as on 8.1)
         procFiles = mapOf("tp_lockdown_info" to "4636320131320200\n"),
         // (a vendor's firmware of 10 has the VNDK of its own release only: as on 9)
-        propDefaults = mapOf("ro.vndk.version" to "29"), ownVendorUnderGsi = true,
+        propDefaults = mapOf("ro.vndk.version" to "29"), ownVendorUnderGsi = true, manifestFragmentsAside = true,
         // (a GSI of 10 has no health service, and system_server's BatteryService waits for one: the goldfish one of 11,
         // n64-29-gsi, with its HIDL libraries of its own)
         ownLibDirs = mapOf("vendor#bin#hw#android.hardware.health@2.0-service.goldfish" to "vendor/lib64/aemu-health"),
