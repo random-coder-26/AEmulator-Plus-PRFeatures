@@ -411,4 +411,71 @@ class SamsungPieHalTest {
         assertFalse(TreeFixer.disableBlockingSuspendState(root29, power29, api = 29))
         assertTrue(state29.canWrite())
     }
+
+    @Test
+    fun isDisabledOnlyInRcFiltersDisabledNonStartedVendorHals() {
+        val root = tmp.newFolder("g981n-disabled-rc")
+        val icccBin = writeFile(root, "vendor/bin/hw/vendor.samsung.hardware.tlc.iccc@1.0-service", "")
+        val arcounterBin = writeFile(root, "vendor/bin/hw/vendor.samsung.hardware.tlc.arcounter@1.0-service", "")
+        val wifiBin = writeFile(root, "vendor/bin/hw/vendor.samsung.hardware.wifi@2.0-service", "")
+        val noRcBin = writeFile(root, "vendor/bin/hw/vendor.samsung.hardware.norc@1.0-service", "")
+        val mixedBin = writeFile(root, "vendor/bin/hw/vendor.samsung.hardware.mixed@1.0-service", "")
+
+        writeFile(
+            root,
+            "vendor/etc/init/vendor.samsung.hardware.tlc.iccc@1.0-service.rc",
+            """
+                service icccserv /vendor/bin/hw/vendor.samsung.hardware.tlc.iccc@1.0-service
+                    class hal
+                    user system
+                    oneshot
+                    disabled
+            """.trimIndent() + "\n",
+        )
+        writeFile(
+            root,
+            "vendor/etc/init/vendor.samsung.hardware.tlc.arcounter@1.0-service.rc",
+            """
+                service arcounterserv /vendor/bin/hw/vendor.samsung.hardware.tlc.arcounter@1.0-service
+                    class hal
+                    user system
+            """.trimIndent() + "\n",
+        )
+        writeFile(
+            root,
+            "vendor/etc/init/vendor.samsung.hardware.wifi@2.0-service.rc",
+            """
+                service vendor.wifi_hal_ext /vendor/bin/hw/vendor.samsung.hardware.wifi@2.0-service
+                    class hal
+                    user wifi
+                    disabled
+            """.trimIndent() + "\n",
+        )
+        writeFile(
+            root,
+            "vendor/etc/init/vendor.samsung.hardware.mixed@1.0-service.rc",
+            """
+                service mixed_off /vendor/bin/hw/vendor.samsung.hardware.mixed@1.0-service
+                    class hal
+                    disabled
+                service mixed_on /vendor/bin/hw/vendor.samsung.hardware.mixed@1.0-service
+                    class hal
+            """.trimIndent() + "\n",
+        )
+
+        val rcServices = TreeFixer.boardRcServices(root)
+        assertTrue("disabled non-started TLC iccc HAL must be skipped", TreeFixer.isDisabledOnlyInRc(listOf(icccBin), rcServices))
+        assertFalse("enabled TLC arcounter HAL must be kept", TreeFixer.isDisabledOnlyInRc(listOf(arcounterBin), rcServices))
+        assertFalse("disabled Wi-Fi HAL force-started by InitPlan must be kept", TreeFixer.isDisabledOnlyInRc(listOf(wifiBin), rcServices))
+        assertFalse("HAL with no matching rc entry must be kept", TreeFixer.isDisabledOnlyInRc(listOf(noRcBin), rcServices))
+        assertFalse("HAL with at least one enabled service must be kept", TreeFixer.isDisabledOnlyInRc(listOf(mixedBin), rcServices))
+    }
+
+    @Test
+    fun boardCameraProviderPrefixesIncludeSamsungProvider() {
+        val prefixes = TreeFixer.BOARD_CAMERA_PROVIDER_PREFIXES
+        assertTrue(prefixes.any { "android.hardware.camera.provider@2.4-service_64".startsWith(it) })
+        assertTrue(prefixes.any { "vendor.samsung.hardware.camera.provider@3.0-service_64".startsWith(it) })
+        assertFalse(prefixes.any { "android.hardware.other@1.0-service".startsWith(it) })
+    }
 }

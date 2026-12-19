@@ -3671,15 +3671,29 @@ class TreeFixer(
                 }
             }
         }
+        val rcServices by lazy { boardRcServices(root) }
         val kept = LinkedHashMap<String, String>()
+        val skippedDisabled = LinkedHashSet<String>()
         for (src in sources) runCatching {
             for (m in manifestHalBlock.findAll(src.readText())) {
                 val n = manifestHalName.find(m.value)?.groupValues?.get(1) ?: continue
                 if (!n.startsWith("vendor.") || manifestHalFormat.find(m.value)?.groupValues?.get(1) != "hidl") continue
                 if (!m.value.contains("hwbinder") || "$n/hidl" in declared) continue
-                if (hwPrograms("$n@").isEmpty()) continue
+                val progs = hwPrograms("$n@")
+                if (progs.isEmpty()) continue
+                // A service marked `disabled` in its rc file is never started by InitPlan (unless isStartedDisabledHal);
+                // declaring it in the VINTF manifest makes libhidlbase's getService() wait for ever (e.g. Samsung's
+                // vendor.samsung.hardware.tlc.iccc@1.0-service blocks system_server's main thread in IcccManagerService
+                // until the watchdog kills system_server and zygote exits 137).
+                if (isDisabledOnlyInRc(progs, rcServices)) {
+                    skippedDisabled += n
+                    continue
+                }
                 if (n !in kept) kept[n] = m.value.trimEnd() + "\n"
             }
+        }
+        if (skippedDisabled.isNotEmpty()) {
+            log("vintf: board HIDL declarations left out (rc service is disabled and not started): ${skippedDisabled.joinToString()}")
         }
         if (kept.isEmpty()) { noLongerApplies(); return }
         val xml = "<manifest version=\"1.0\" type=\"device\">\n${kept.values.joinToString("")}</manifest>\n"
@@ -4980,9 +4994,10 @@ class TreeFixer(
         if (!kernel.treble || isPure32Tree(root)) return
         val engineOne = "android.hardware.camera.provider@2.4-service"
         if (hwPrograms(engineOne).none { it.name == engineOne }) return
-        val n = parkHalServices(listOf(engineOne)) { it.name == engineOne }
-        if (n > 0) log("camera: the board's own camera provider cannot link here (libc++ __libcpp_verbose_abort of VNDK 33) and the engine's provider " +
-            "serves ICameraProvider/legacy/0, the board's one is set aside ($n)")
+        val n = parkHalServices(BOARD_CAMERA_PROVIDER_PREFIXES) { it.name == engineOne }
+        if (n > 0) log("camera: the board's own camera provider cannot run beside the engine's provider " +
+            "(missing VNDK 33 libc++ or Samsung camera.device@3.4 symbol) and the engine's provider serves " +
+            "ICameraProvider/legacy/0, the board's one is set aside ($n)")
     }
 
     /**
@@ -11619,6 +11634,45 @@ val db = settingsDb()
          * Samsung SM-A908B skeymaster4dev) loops endlessly trying to open /dev/qseecom. Used by GuestVm.startService().
          */
         val BOARD_KEYMASTER_SERVICE = Regex("^android\\.hardware\\.keymaster@4\\.[0-9]-service([.-].*)?$")
+
+        /**
+         * Prefixes of board camera provider services to set aside when the engine's
+         * `android.hardware.camera.provider@2.4-service` is present. Samsung's
+         * `vendor.samsung.hardware.camera.provider@3.0-service_64` (SM-G981N, Android 10) cannot link against the
+         * engine's `camera.device@3.2-impl.so` (missing `CameraDeviceSession::getCapResultBufferId`), yet restoring
+         * its VINTF declaration makes `CameraService` wait for `ISehCameraProvider/legacy/0` for ever.
+         */
+        internal val BOARD_CAMERA_PROVIDER_PREFIXES = listOf(
+            "android.hardware.camera.provider@2.4-service",
+            "vendor.samsung.hardware.camera.provider@",
+        )
+
+        /** Parses init `.rc` services across vendor, odm, and system init directories. */
+        internal fun boardRcServices(root: File): Collection<InitPlan.RcService> {
+            val dirs = listOf(
+                "vendor/etc/init", "vendor/etc/init/hw",
+                "system/vendor/etc/init", "system/vendor/etc/init/hw",
+                "odm/etc/init", "odm/etc/init/hw",
+                "system/etc/init",
+            )
+            val files = dirs.flatMap { d ->
+                File(root, d).listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".rc") }
+            }
+            return runCatching { InitPlan.parse(files).services.values }.getOrDefault(emptyList())
+        }
+
+        /**
+         * Returns true when every matching `.rc` service for [programs] is marked `disabled` and is not force-started
+         * by [InitPlan.isStartedDisabledHal]. Returns false when there is no matching `.rc` entry so callers without rc
+         * metadata keep their existing declaration behavior.
+         */
+        internal fun isDisabledOnlyInRc(programs: List<File>, rcServices: Collection<InitPlan.RcService>): Boolean {
+            if (programs.isEmpty() || rcServices.isEmpty()) return false
+            val names = programs.map { it.name }.toSet()
+            val matching = rcServices.filter { it.argv.firstOrNull()?.substringAfterLast('/') in names }
+            if (matching.isEmpty()) return false
+            return matching.all { it.disabled && !InitPlan.isStartedDisabledHal(it) }
+        }
 
         private const val FRAG_BOARD_HEALTH = "aemu.board-health.xml"
 

@@ -400,7 +400,7 @@ object InitPlan {
 
     private val VENDOR_WIFI_HAL = Regex("""(?i)^vendor\.[a-z0-9_]+\.hardware\.wifi@[0-9.]+-service(\..+)?$""")
 
-    private fun isStartedDisabledHal(sv: RcService) = isThermalHal(sv) || isVibratorHal(sv) || isWifiHal(sv)
+    internal fun isStartedDisabledHal(sv: RcService) = isThermalHal(sv) || isVibratorHal(sv) || isWifiHal(sv)
 
     /** Службы init, которые не запускаем: их роль играет хост, или они лезут в железо. */
     /**
