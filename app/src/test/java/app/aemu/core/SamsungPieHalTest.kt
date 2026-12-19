@@ -150,6 +150,65 @@ class SamsungPieHalTest {
     }
 
     @Test
+    fun declareBoardHealthHalRestoresSamsungSehHealthOnApi29() {
+        val root = tmp.newFolder("g981n-api29-parked")
+        writeFile(root, "vendor/bin/hw/android.hardware.health@2.0-service.samsung", "")
+        writeFile(root, "vendor/lib64/vendor.samsung.hardware.health@1.0.so", "")
+        val parkedSeh = """
+            <manifest version="1.0" type="device">
+                <hal format="hidl">
+                    <name>vendor.samsung.hardware.health</name>
+                    <transport>hwbinder</transport>
+                    <version>1.0</version>
+                    <interface>
+                        <name>ISehHealth</name>
+                        <instance>sehhealth</instance>
+                        <instance>backup</instance>
+                    </interface>
+                </hal>
+            </manifest>
+        """.trimIndent() + "\n"
+        writeFile(root, "system/.aemu-parked/vendor#etc#vintf#manifest.xml", parkedSeh)
+        val manifestWithHealth = engineManifest28.replace(
+            "</manifest>",
+            """
+                <hal format="hidl">
+                    <name>android.hardware.health</name>
+                    <transport>hwbinder</transport>
+                    <version>2.0</version>
+                    <interface>
+                        <name>IHealth</name>
+                        <instance>default</instance>
+                    </interface>
+                </hal>
+            </manifest>
+            """.trimIndent(),
+        )
+        writeFile(root, "vendor/etc/vintf/manifest.xml", manifestWithHealth)
+
+        assertEquals(1, TreeFixer.declareBoardHealthHal(root, api = 29))
+        val fragText = File(root, "vendor/etc/vintf/manifest/aemu.board-health.xml").readText()
+        assertTrue("sehhealth HAL must be declared", fragText.contains("<name>vendor.samsung.hardware.health</name>"))
+        assertTrue("parked backup instance must be preserved", fragText.contains("<instance>backup</instance>"))
+        assertFalse("exthealth must not be emitted when sehhealth is present", fragText.contains("vendor.samsung.hardware.exthealth"))
+    }
+
+    @Test
+    fun declareBoardHealthHalFallsBackToSehHealthWhenLibExists() {
+        val root = tmp.newFolder("g981n-api29-fallback")
+        writeFile(root, "vendor/bin/hw/android.hardware.health@2.0-service.samsung", "")
+        writeFile(root, "vendor/lib64/vendor.samsung.hardware.health@1.0.so", "")
+        writeFile(root, "vendor/etc/vintf/manifest.xml", engineManifest28)
+
+        assertEquals(1, TreeFixer.declareBoardHealthHal(root, api = 29))
+        val fragText = File(root, "vendor/etc/vintf/manifest/aemu.board-health.xml").readText()
+        assertTrue(fragText.contains("<name>vendor.samsung.hardware.health</name>"))
+        assertTrue(fragText.contains("<name>ISehHealth</name>"))
+        assertTrue(fragText.contains("<instance>sehhealth</instance>"))
+        assertFalse(fragText.contains("vendor.samsung.hardware.exthealth"))
+    }
+
+    @Test
     fun parkBoardGraphicsMapperParksQtiMapperOnlyBesideEngineMapper() {
         val root = tmp.newFolder("mapper-park")
         val engine64 = writeFile(root, "vendor/lib64/hw/android.hardware.graphics.mapper@2.0-impl.so", "engine")

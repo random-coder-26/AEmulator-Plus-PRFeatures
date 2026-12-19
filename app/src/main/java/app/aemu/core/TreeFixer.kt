@@ -11664,7 +11664,7 @@ val db = settingsDb()
                 runCatching {
                     for (m in halRe.findAll(orig.readText())) {
                         val n = nameRe.find(m.value)?.groupValues?.get(1) ?: continue
-                        if (n != "android.hardware.health" && n != "vendor.samsung.hardware.exthealth") continue
+                        if (n != "android.hardware.health" && n != "vendor.samsung.hardware.exthealth" && n != "vendor.samsung.hardware.health") continue
                         if (m.value.contains("format=\"aidl\"")) continue
                         if (!m.value.contains("hwbinder")) continue
                         if (foundInParked.add(n)) {
@@ -11674,12 +11674,20 @@ val db = settingsDb()
                 }
             }
 
+            val hasSehHealthLib = listOf("vendor/lib64", "vendor/lib", "system/vendor/lib64", "system/vendor/lib").any { d ->
+                File(root, d).list().orEmpty().any { it.startsWith("vendor.samsung.hardware.health@") && it.endsWith(".so") }
+            }
+            if ("vendor.samsung.hardware.health" !in wanted && hasSehHealthLib) {
+                wanted["vendor.samsung.hardware.health"] =
+                    hidlHal("vendor.samsung.hardware.health", "1.0", "ISehHealth", "sehhealth")
+            }
+
             if ("vendor.samsung.hardware.exthealth" !in wanted) {
                 val hasExtHealthLib = listOf("vendor/lib64", "vendor/lib", "system/vendor/lib64", "system/vendor/lib").any { d ->
                     File(root, d).list().orEmpty().any { it.startsWith("vendor.samsung.hardware.exthealth@") && it.endsWith(".so") }
                 }
                 val hasSamsungHealthBin = healthBins.any { "samsung" in it || "exthealth" in it }
-                if (hasExtHealthLib || hasSamsungHealthBin) {
+                if (hasExtHealthLib || (hasSamsungHealthBin && "vendor.samsung.hardware.health" !in wanted)) {
                     wanted["vendor.samsung.hardware.exthealth"] =
                         hidlHal("vendor.samsung.hardware.exthealth", "1.0", "IExtHealth", "exthealth")
                 }
