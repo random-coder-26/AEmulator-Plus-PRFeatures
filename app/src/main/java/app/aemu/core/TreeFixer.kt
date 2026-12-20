@@ -5889,7 +5889,10 @@ class TreeFixer(
      * is "_vendor"), bypassing the engine's Google software codec list. The board's media_codecs_vendor*.xml adds dozens
      * of unemulatable Qualcomm hardware codecs and inflates IOmxStore::listRoles() past INLINE_MAX (49,152 B), triggering
      * an F_BIG memfd reply rejection that hangs mediaserver forever and causes SystemUI / system_server ANRs in
-     * MediaMetadataRetriever.native_setup(). Parks board vendor codec XMLs whenever the engine replaced media_codecs.xml.
+     * MediaMetadataRetriever.native_setup(). On Samsung Android 10+ firmware, Samsung's MediaCodecsXmlParser
+     * (`>>>SEC codec`) also directly loads media_codecs_sec_*.xml, media_codecs_ac4.xml, and media_codecs_ddp.xml
+     * even after the engine replaced media_codecs.xml, inflating listRoles() the same way. Parks board vendor codec
+     * XMLs whenever the engine replaced media_codecs.xml.
      */
     private fun parkBoardVendorMediaCodecsBesideEngine() {
         if (!kernel.treble || isPure32Tree(root) || img.arch.foreign) return
@@ -11883,13 +11886,14 @@ val db = settingsDb()
             return true
         }
 
-        private val VENDOR_MEDIA_CODEC_XML = Regex("""^media_codecs_(?:vendor|dolby|qcom).*\.xml$""")
+        private val VENDOR_MEDIA_CODEC_XML = Regex("""^media_codecs_(?:vendor|dolby|qcom|sec|ac4|ddp).*\.xml$""")
 
         /**
-         * Parks Qualcomm / vendor board codec lists (`media_codecs_vendor*.xml`, `media_codecs_dolby*.xml`,
-         * `media_codecs_qcom*.xml`) beside the engine's software-only `vendor/etc/media_codecs.xml` (only when the
-         * firmware's original `vendor/etc/media_codecs.xml` was parked by the engine and the active `media_codecs.xml`
-         * does not `<Include>` the file). Returns the count parked.
+         * Parks Qualcomm / Samsung / vendor board codec lists (`media_codecs_vendor*.xml`, `media_codecs_dolby*.xml`,
+         * `media_codecs_qcom*.xml`, `media_codecs_sec*.xml`, `media_codecs_ac4*.xml`, `media_codecs_ddp*.xml`) beside
+         * the engine's software-only `vendor/etc/media_codecs.xml` (only when the firmware's original
+         * `vendor/etc/media_codecs.xml` was parked by the engine and the active `media_codecs.xml` does not
+         * `<Include>` the file). Returns the count parked.
          */
         internal fun parkBoardVendorMediaCodecsBesideEngine(root: File, log: (String) -> Unit = {}): Int {
             val parkedMain = File(root, "system/.aemu-parked/vendor#etc#media_codecs.xml")

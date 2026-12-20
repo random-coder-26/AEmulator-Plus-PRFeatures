@@ -328,26 +328,49 @@ class SamsungPieHalTest {
                 <MediaCodecs>
                     <Include href="media_codecs_google_audio.xml" />
                     <Include href="media_codecs_google_video.xml" />
+                    <Include href="media_codecs_sec_included.xml" />
                 </MediaCodecs>
             """.trimIndent(),
         )
         val googleVideo = writeFile(root, "vendor/etc/media_codecs_google_video.xml", "<MediaCodecs/>")
+        val googleC2 = writeFile(root, "vendor/etc/media_codecs_google_c2.xml", "<MediaCodecs/>")
         val perf = writeFile(root, "vendor/etc/media_codecs_performance.xml", "<MediaCodecs/>")
+        val secIncluded = writeFile(root, "vendor/etc/media_codecs_sec_included.xml", "<MediaCodecs/>")
         val qcomVendor = writeFile(root, "vendor/etc/media_codecs_vendor.xml", "<MediaCodecs/>")
         val qcomVendorAudio = writeFile(root, "vendor/etc/media_codecs_vendor_audio.xml", "<MediaCodecs/>")
         val dolby = writeFile(root, "vendor/etc/media_codecs_dolby_audio.xml", "<MediaCodecs/>")
         val qcomMpeg2 = writeFile(root, "vendor/etc/media_codecs_qcom_video_mpeg2.xml", "<MediaCodecs/>")
+        val secPrimary = writeFile(root, "vendor/etc/media_codecs_sec_primary.xml", "<MediaCodecs/>")
+        val secSecondary = writeFile(root, "vendor/etc/media_codecs_sec_secondary.xml", "<MediaCodecs/>")
+        val secVideoPrimary = writeFile(root, "vendor/etc/media_codecs_sec_video_primary.xml", "<MediaCodecs/>")
+        val secApe = writeFile(root, "vendor/etc/media_codecs_sec_ape.xml", "<MediaCodecs/>")
+        val secQcp = writeFile(root, "vendor/etc/media_codecs_sec_qcp.xml", "<MediaCodecs/>")
+        val ac4 = writeFile(root, "vendor/etc/media_codecs_ac4.xml", "<MediaCodecs/>")
+        val ddp = writeFile(root, "vendor/etc/media_codecs_ddp.xml", "<MediaCodecs/>")
 
-        assertEquals(4, TreeFixer.parkBoardVendorMediaCodecsBesideEngine(root))
+        assertEquals(11, TreeFixer.parkBoardVendorMediaCodecsBesideEngine(root))
         assertTrue(engineMain.isFile)
         assertTrue(googleVideo.isFile)
+        assertTrue(googleC2.isFile)
         assertTrue(perf.isFile)
+        assertTrue(secIncluded.isFile)
         assertFalse(qcomVendor.exists())
         assertFalse(qcomVendorAudio.exists())
         assertFalse(dolby.exists())
         assertFalse(qcomMpeg2.exists())
+        assertFalse(secPrimary.exists())
+        assertFalse(secSecondary.exists())
+        assertFalse(secVideoPrimary.exists())
+        assertFalse(secApe.exists())
+        assertFalse(secQcp.exists())
+        assertFalse(ac4.exists())
+        assertFalse(ddp.exists())
         assertTrue(File(root, "system/.aemu-parked/vendor#etc#media_codecs_vendor.xml").isFile)
         assertTrue(File(root, "system/.aemu-parked/vendor#etc#media_codecs_vendor_audio.xml").isFile)
+        assertTrue(File(root, "system/.aemu-parked/vendor#etc#media_codecs_sec_primary.xml").isFile)
+        assertTrue(File(root, "system/.aemu-parked/vendor#etc#media_codecs_sec_video_primary.xml").isFile)
+        assertTrue(File(root, "system/.aemu-parked/vendor#etc#media_codecs_ac4.xml").isFile)
+        assertTrue(File(root, "system/.aemu-parked/vendor#etc#media_codecs_ddp.xml").isFile)
         // Idempotent second run
         assertEquals(0, TreeFixer.parkBoardVendorMediaCodecsBesideEngine(root))
 
@@ -355,8 +378,10 @@ class SamsungPieHalTest {
         val untouchedRoot = tmp.newFolder("vendor-codecs-untouched")
         writeFile(untouchedRoot, "vendor/etc/media_codecs.xml", "<MediaCodecs/>")
         val untouchedVendor = writeFile(untouchedRoot, "vendor/etc/media_codecs_vendor.xml", "<MediaCodecs/>")
+        val untouchedSec = writeFile(untouchedRoot, "vendor/etc/media_codecs_sec_primary.xml", "<MediaCodecs/>")
         assertEquals(0, TreeFixer.parkBoardVendorMediaCodecsBesideEngine(untouchedRoot))
         assertTrue(untouchedVendor.isFile)
+        assertTrue(untouchedSec.isFile)
     }
 
     @Test
