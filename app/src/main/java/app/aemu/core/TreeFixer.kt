@@ -9753,32 +9753,40 @@ class TreeFixer(
             .map { File(root, it) }.firstOrNull { it.isFile }
         val backup = File(root, "system/.aemu-parked/system#framework#services.jar.orig")
         // Both patches: Android 14+, opt-in "disable watchdog". Permission-wait patch alone: Android 10-13, opt-in
-        // "skip permission controller wait" (VmSettings.skipPermissionWait).
+        // "skip permission controller wait" (VmSettings.skipPermissionWait). Pageboost patch: Samsung Android 10+,
+        // where Pageboost.DelayedInitPageboost throws ArrayIndexOutOfBoundsException in getFileMapFromCmd and kills
+        // system_server/zygote shortly after boot.
         val dog = img.api >= 34 && img.settings.disableWatchdog
         val perm = dog || (img.api in 29..33 && img.settings.skipPermissionWait)
+        val pageboost = img.api >= 29 && isSamsungFirmware()
         fun restoreStock(why: String) {
             backup.copyTo(jar!!, overwrite = true)
             Os.chmod(jar.path, 0b110_100_100)
             log("watchdog: $why, services.jar restored to the stock one")
         }
-        if (!perm) {
+        if (!perm && !pageboost) {
             if (jar != null && backup.isFile && !backup.readBytes().contentEquals(jar.readBytes())) restoreStock("option is off")
             if (Dex2oatSkip.uninstall(root)) log("dex2oat: original binaries put back")
             return@runCatching
         }
         if (jar == null) { log("watchdog: no system/framework/services.jar to patch"); return@runCatching }
-        if (backup.isFile && !WatchdogPatch.isStockPlusPatch(jar, backup, dog, perm)) restoreStock("the jar was edited by something else")
-        val r = WatchdogPatch.patchJar(jar, backup) { WatchdogPatch.patchDex(it, dog, perm) }
-        val what = if (dog) "system_server's Watchdog thread now ends at once (a real deadlock is no longer recovered by a restart) and the boot no longer waits for the permission controller's default grants"
-            else "the boot no longer waits for the permission controller's default grants (PermissionPolicyService.grantOrUpgradeDefaultRuntimePermissionsIfNeeded returns at once)"
+        if (backup.isFile && !WatchdogPatch.isStockPlusPatch(jar, backup, dog, perm, pageboost)) restoreStock("the jar was edited by something else")
+        val r = WatchdogPatch.patchJar(jar, backup) { WatchdogPatch.patchDex(it, dog, perm, pageboost) }
+        val parts = listOfNotNull(
+            if (dog) "system_server's Watchdog thread now ends at once (a real deadlock is no longer recovered by a restart)" else null,
+            if (perm) "the boot no longer waits for the permission controller's default grants (PermissionPolicyService.grantOrUpgradeDefaultRuntimePermissionsIfNeeded returns at once)" else null,
+            if (pageboost) "Samsung Pageboost delayed initialization is skipped (Pageboost.DelayedInitPageboost returns at once)" else null,
+        )
+        val what = parts.joinToString("; ")
+        val tag = if (perm) "watchdog" else "pageboost"
         when (r.outcome) {
             WatchdogPatch.Outcome.PATCHED -> {
                 Os.chmod(jar.path, 0b110_100_100)
-                log("watchdog: services.jar patched, $what")
+                log("$tag: services.jar patched, $what")
             }
-            WatchdogPatch.Outcome.ALREADY -> log("watchdog: services.jar is already patched")
-            WatchdogPatch.Outcome.ABSENT -> log("watchdog: the classes to patch were not found in services.jar, left as is")
-            WatchdogPatch.Outcome.UNEXPECTED -> log("watchdog: services.jar has the classes, but not the code this patch knows (${r.detail}), left as is")
+            WatchdogPatch.Outcome.ALREADY -> log("$tag: services.jar is already patched")
+            WatchdogPatch.Outcome.ABSENT -> if (perm) log("watchdog: the classes to patch were not found in services.jar, left as is")
+            WatchdogPatch.Outcome.UNEXPECTED -> log("$tag: services.jar has the classes, but not the code this patch knows (${r.detail}), left as is")
         }
         // 10-13: zygote has installd compile the jar when its checksum no longer matches the firmware's odex; under the
         // translator that dex2oat fails (out of memory, SEGV). Not run for a patched jar (see [Dex2oatSkip]).
