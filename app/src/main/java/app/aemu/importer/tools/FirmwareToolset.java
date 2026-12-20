@@ -133,8 +133,21 @@ public final class FirmwareToolset {
         return extract(input, work, want, () -> false, log);
     }
 
+    /** Default number of worker threads for firmware importing based on logical CPU count. */
+    public static int defaultImportThreads(int cpus) {
+        if (cpus >= 9) return 6;
+        if (cpus >= 5) return 4;
+        if (cpus >= 3) return 2;
+        return 1;
+    }
+
     public static List<Artifact> extract(File input, File work, java.util.function.Predicate<String> want,
                                         java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
+        return extract(input, work, want, cancelled, log, 0);
+    }
+
+    public static List<Artifact> extract(File input, File work, java.util.function.Predicate<String> want,
+                                        java.util.function.BooleanSupplier cancelled, Consumer<String> log, int threads) throws Exception {
         if (!work.exists() && !work.mkdirs()) throw new IOException("cannot create work directory");
         String kind = detect(input);
         switch (kind) {
@@ -163,7 +176,7 @@ public final class FirmwareToolset {
             case "OPS": return Ops.extract(input, work, log);
             case "PKG": return Pkg.extract(input, work, log);
             case "OTA_DAT_BR": return Collections.singletonList(new Artifact(OtaDatBr.extract(input, work, log), Role.SYSTEM));
-            case "OTA_PAYLOAD": return PayloadExtractor.extract(input, work, cancelled, log);
+            case "OTA_PAYLOAD": return PayloadExtractor.extract(input, work, cancelled, log, threads);
             default: return Collections.emptyList();
         }
     }
@@ -179,7 +192,12 @@ public final class FirmwareToolset {
 
     public static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, java.util.function.Predicate<String> only,
                                                java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
-        return PayloadExtractor.extractWindow(ch, base, size, work, only, cancelled, log);
+        return extractWindow(ch, base, size, work, only, cancelled, log, 0);
+    }
+
+    public static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, java.util.function.Predicate<String> only,
+                                               java.util.function.BooleanSupplier cancelled, Consumer<String> log, int threads) throws Exception {
+        return PayloadExtractor.extractWindow(ch, base, size, work, only, cancelled, log, threads);
     }
 
     /** True for an old LG KDZ (RC4-encrypted CAB). {@code head} is the start of the file, {@code size} its full length. */
@@ -1498,26 +1516,37 @@ public final class FirmwareToolset {
             return extract(f, work, () -> false, log);
         }
         static List<Artifact> extract(File f, File work, java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
-            return extract(() -> new ChannelSeek(new FileInputStream(f).getChannel(), 0, f.length(), true), work, null, cancelled, log);
+            return extract(f, work, cancelled, log, 0);
+        }
+        static List<Artifact> extract(File f, File work, java.util.function.BooleanSupplier cancelled, Consumer<String> log, int threads) throws Exception {
+            return extract(() -> new ChannelSeek(new FileInputStream(f).getChannel(), 0, f.length(), true), work, null, cancelled, log, threads);
         }
         static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, Consumer<String> log) throws Exception {
             return extract(() -> new ChannelSeek(ch, base, base + size, false), work, null, log);
         }
         static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, java.util.function.Predicate<String> only, Consumer<String> log) throws Exception {
-            return extract(() -> new ChannelSeek(ch, base, base + size, false), work, only, () -> false, log);
+            return extract(() -> new ChannelSeek(ch, base, base + size, false), work, only, () -> false, log, 0);
         }
         static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, java.util.function.Predicate<String> only,
                                             java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
-            return extract(() -> new ChannelSeek(ch, base, base + size, false), work, only, cancelled, log);
+            return extractWindow(ch, base, size, work, only, cancelled, log, 0);
+        }
+        static List<Artifact> extractWindow(FileChannel ch, long base, long size, File work, java.util.function.Predicate<String> only,
+                                            java.util.function.BooleanSupplier cancelled, Consumer<String> log, int threads) throws Exception {
+            return extract(() -> new ChannelSeek(ch, base, base + size, false), work, only, cancelled, log, threads);
         }
         static List<Artifact> extract(SeekSource src, File work, Consumer<String> log) throws Exception {
-            return extract(src, work, null, () -> false, log);
+            return extract(src, work, null, () -> false, log, 0);
         }
         static List<Artifact> extract(SeekSource src, File work, java.util.function.Predicate<String> only, Consumer<String> log) throws Exception {
-            return extract(src, work, only, () -> false, log);
+            return extract(src, work, only, () -> false, log, 0);
         }
         static List<Artifact> extract(SeekSource src, File work, java.util.function.Predicate<String> only,
                                      java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
+            return extract(src, work, only, cancelled, log, 0);
+        }
+        static List<Artifact> extract(SeekSource src, File work, java.util.function.Predicate<String> only,
+                                     java.util.function.BooleanSupplier cancelled, Consumer<String> log, int requestedThreads) throws Exception {
             checkCancelled(cancelled);
             try (Seek r = src.open()) {
                 byte[] magic = new byte[4]; r.readFully(magic, 0, 4);
@@ -1552,7 +1581,7 @@ public final class FirmwareToolset {
                     jobs.put(p, dst);
                     images.put(stem, dst);
                 }
-                unpackAll(src, dataBase, blockSize, jobs, cancelled, log);
+                unpackAll(src, dataBase, blockSize, jobs, cancelled, log, requestedThreads);
                 // Retrofit dynamic partitions (Android 10 OTA with ota-retrofit-dynamic-partitions=yes): the payload's "system",
                 // "vendor" and "product" are the block devices of a virtual super partition, not file systems. The liblp metadata
                 // sits 4 KiB into the first of them and says where each logical partition (system, vendor, product ...) lies,
@@ -1569,7 +1598,7 @@ public final class FirmwareToolset {
                             File dst = createImage(out, dp);
                             LinkedHashMap<Partition, File> one = new LinkedHashMap<>();
                             one.put(dp, dst);
-                            unpackAll(src, dataBase, blockSize, one, cancelled, log);
+                            unpackAll(src, dataBase, blockSize, one, cancelled, log, requestedThreads);
                             images.put(ds, dst);
                         }
                     }
@@ -1600,9 +1629,13 @@ public final class FirmwareToolset {
         }
         static void unpackAll(SeekSource src, long dataBase, long blockSize, LinkedHashMap<Partition, File> jobs,
                               java.util.function.BooleanSupplier cancelled, Consumer<String> log) throws Exception {
+            unpackAll(src, dataBase, blockSize, jobs, cancelled, log, 0);
+        }
+        static void unpackAll(SeekSource src, long dataBase, long blockSize, LinkedHashMap<Partition, File> jobs,
+                              java.util.function.BooleanSupplier cancelled, Consumer<String> log, int requestedThreads) throws Exception {
             checkCancelled(cancelled);
-            int cpus = Runtime.getRuntime().availableProcessors();
-            int threads = Math.max(1, Math.min(6, cpus - 1));
+            int cpus = Math.max(1, Runtime.getRuntime().availableProcessors());
+            int threads = requestedThreads > 0 ? Math.min(requestedThreads, cpus) : defaultImportThreads(cpus);
             long ops = 0;
             for (Map.Entry<Partition, File> en : jobs.entrySet()) ops += en.getKey().ops.size();
             if (threads <= 1 || ops < 24) {

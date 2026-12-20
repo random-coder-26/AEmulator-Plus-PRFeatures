@@ -903,4 +903,10 @@
     <string name="vs_sim_autoroute_intervm_sub" tools:ignore="MissingTranslation">When calling or texting a phone number set on another running VM, automatically route the action to that VM</string>
     <string name="storage_ignore_title">Are you sure you want to ignore?</string>
     <string name="storage_ignore_text">This might cause unexpected issues</string>
+    <string name="as_import" tools:ignore="MissingTranslation">Firmware import</string>
+    <string name="as_import_threads" tools:ignore="MissingTranslation">Import threads</string>
+    <string name="as_import_threads_sub" tools:ignore="MissingTranslation">Threads used when extracting firmware images and unpacking payload.bin (device has %1$d; default: %2$d).</string>
+    <string name="as_import_threads_value" tools:ignore="MissingTranslation">%1$d</string>
+    <string name="as_import_threads_value_default" tools:ignore="MissingTranslation">%1$d (default)</string>
+    <string name="as_import_threads_reset" tools:ignore="MissingTranslation">Reset</string>
 </resources>

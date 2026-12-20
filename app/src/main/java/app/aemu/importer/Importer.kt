@@ -818,7 +818,7 @@ class Importer(
     private fun importToolsetFile(source: File, name: String, depth: Int) {
         val toolWork = File(tmp, "tool-${System.nanoTime()}").apply { mkdirs() }
         try {
-            val artifacts = FirmwareToolset.extract(source, toolWork, wantedPartition, { cancelled }) { msg -> log(msg) }
+            val artifacts = FirmwareToolset.extract(source, toolWork, wantedPartition, { cancelled }, { msg -> log(msg) }, app.aemu.AppPrefs.importThreads(ctx))
             if (artifacts.isEmpty()) {
                 // *.bin is only a name guess ("allow-mbmloader-flashing-mbm.bin" of a Motorola package is a bootloader, not
                 // an LG container): inside an archive that is no reason to abort the whole import
@@ -856,7 +856,7 @@ class Importer(
         if (window == null || ch == null) { importToolsetFile(spillEntry(zip, e), base, depth); return }
         val toolWork = File(tmp, "tool-${System.nanoTime()}").apply { mkdirs() }
         try {
-            val artifacts = FirmwareToolset.extractWindow(ch, window.first, window.second, toolWork, wantedPartition, { cancelled }) { msg -> log(msg) }
+            val artifacts = FirmwareToolset.extractWindow(ch, window.first, window.second, toolWork, wantedPartition, { cancelled }, { msg -> log(msg) }, app.aemu.AppPrefs.importThreads(ctx))
             if (artifacts.isEmpty()) {
                 if (depth > 0 && base.endsWith(".bin", true)) { log("skipped $base: not a firmware container"); return }
                 throw LocalizedIOException("unknown file format \"$base\"", R.string.imp_unknown_file_format, base)
@@ -874,8 +874,7 @@ class Importer(
 
     private fun runFilesParallel(count: Int, body: (Int, Int, java.util.concurrent.atomic.AtomicBoolean) -> Unit) {
         if (count == 0) return
-        val cpus = Runtime.getRuntime().availableProcessors()
-        val threads = if (cpus >= 5) 4 else if (cpus >= 3) 2 else 1
+        val threads = app.aemu.AppPrefs.importThreads(ctx)
         val failed = java.util.concurrent.atomic.AtomicBoolean(false)
         if (threads <= 1 || count < 24) { body(0, count, failed); return }
         val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
