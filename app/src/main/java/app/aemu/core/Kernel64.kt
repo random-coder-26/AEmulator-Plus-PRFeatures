@@ -383,8 +383,12 @@ enum class Kernel64(
         // paths are the ones of a firmware with no 64-bit side, e.g. Wear OS 9)
         firmwareAside = listOf("vendor#lib64#hw#android.hardware.keymaster@3.0-impl-qti.so", "vendor#lib64#hw#android.hardware.gatekeeper@1.0-impl-qti.so",
             "vendor#lib#hw#android.hardware.keymaster@3.0-impl-qti.so", "vendor#lib#hw#android.hardware.gatekeeper@1.0-impl-qti.so")),
-    // Android 10: starts as kernel 28 (the 8.1 vendor side under a generic system image)
-    A10("29", 29..29, gpuBridge64 = true, webView64 = true, qcomHandles = true, exynosHandles = true, derivedIdentity = true, oneIncludePolicy = true, webViewSingleProcess = true, registeredNetwork = true, treble = true, eglDir = "vendor/lib64/egl", gles = "2",
+    // Android 10: starts as kernel 28 (the 8.1 vendor side under a generic system image).
+    // clientComposition = true forces SurfaceFlinger to compose into FramebufferSurface via GPU (mDebugDisableHWC = 1):
+    // Samsung One UI 2.0 SurfaceFlinger hits `W HwcComposer: command 0x2040000 generated error 7` (NOT_VALIDATED) over
+    // n64-29-own with non-empty layer lists, leaving FramebufferSurface unused, and hwc_prepare already marks every
+    // layer client-composed when debug.aemu.gl=3.
+    A10("29", 29..29, gpuBridge64 = true, webView64 = true, qcomHandles = true, exynosHandles = true, derivedIdentity = true, clientComposition = true, oneIncludePolicy = true, webViewSingleProcess = true, registeredNetwork = true, treble = true, eglDir = "vendor/lib64/egl", gles = "2",
         absentFeatures = listOf("consumerir", "fingerprint", "nfc", "nfc.hce", "nfc.hcef", "bluetooth", "bluetooth_le"), trafficAccounting = true, noQemuPipe = true, binderVold = true,
         // netd of 10 waits for the eBPF loader, which has nothing to load into the phone's kernel from here: the
         // programs are declared loaded, and the device as one that shipped with 8.1 (as its vendor side says), for
@@ -405,7 +409,7 @@ enum class Kernel64(
         // (MIUI's system_server and the touch controller's lockdown bytes: as on 8.1)
         procFiles = mapOf("tp_lockdown_info" to "4636320131320200\n"),
         // (a vendor's firmware of 10 has the VNDK of its own release only: as on 9)
-        propDefaults = mapOf("ro.vndk.version" to "29"), ownVendorUnderGsi = true,
+        propDefaults = mapOf("ro.vndk.version" to "29"), ownVendorUnderGsi = true, manifestFragmentsAside = true,
         // (a GSI of 10 has no health service, and system_server's BatteryService waits for one: the goldfish one of 11,
         // n64-29-gsi, with its HIDL libraries of its own)
         ownLibDirs = mapOf("vendor#bin#hw#android.hardware.health@2.0-service.goldfish" to "vendor/lib64/aemu-health"),

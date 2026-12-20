@@ -3671,15 +3671,29 @@ class TreeFixer(
                 }
             }
         }
+        val rcServices by lazy { boardRcServices(root) }
         val kept = LinkedHashMap<String, String>()
+        val skippedDisabled = LinkedHashSet<String>()
         for (src in sources) runCatching {
             for (m in manifestHalBlock.findAll(src.readText())) {
                 val n = manifestHalName.find(m.value)?.groupValues?.get(1) ?: continue
                 if (!n.startsWith("vendor.") || manifestHalFormat.find(m.value)?.groupValues?.get(1) != "hidl") continue
                 if (!m.value.contains("hwbinder") || "$n/hidl" in declared) continue
-                if (hwPrograms("$n@").isEmpty()) continue
+                val progs = hwPrograms("$n@")
+                if (progs.isEmpty()) continue
+                // A service marked `disabled` in its rc file is never started by InitPlan (unless isStartedDisabledHal);
+                // declaring it in the VINTF manifest makes libhidlbase's getService() wait for ever (e.g. Samsung's
+                // vendor.samsung.hardware.tlc.iccc@1.0-service blocks system_server's main thread in IcccManagerService
+                // until the watchdog kills system_server and zygote exits 137).
+                if (isDisabledOnlyInRc(progs, rcServices)) {
+                    skippedDisabled += n
+                    continue
+                }
                 if (n !in kept) kept[n] = m.value.trimEnd() + "\n"
             }
+        }
+        if (skippedDisabled.isNotEmpty()) {
+            log("vintf: board HIDL declarations left out (rc service is disabled and not started): ${skippedDisabled.joinToString()}")
         }
         if (kept.isEmpty()) { noLongerApplies(); return }
         val xml = "<manifest version=\"1.0\" type=\"device\">\n${kept.values.joinToString("")}</manifest>\n"
@@ -4980,9 +4994,10 @@ class TreeFixer(
         if (!kernel.treble || isPure32Tree(root)) return
         val engineOne = "android.hardware.camera.provider@2.4-service"
         if (hwPrograms(engineOne).none { it.name == engineOne }) return
-        val n = parkHalServices(listOf(engineOne)) { it.name == engineOne }
-        if (n > 0) log("camera: the board's own camera provider cannot link here (libc++ __libcpp_verbose_abort of VNDK 33) and the engine's provider " +
-            "serves ICameraProvider/legacy/0, the board's one is set aside ($n)")
+        val n = parkHalServices(BOARD_CAMERA_PROVIDER_PREFIXES) { it.name == engineOne }
+        if (n > 0) log("camera: the board's own camera provider cannot run beside the engine's provider " +
+            "(missing VNDK 33 libc++ or Samsung camera.device@3.4 symbol) and the engine's provider serves " +
+            "ICameraProvider/legacy/0, the board's one is set aside ($n)")
     }
 
     /**
@@ -5874,7 +5889,10 @@ class TreeFixer(
      * is "_vendor"), bypassing the engine's Google software codec list. The board's media_codecs_vendor*.xml adds dozens
      * of unemulatable Qualcomm hardware codecs and inflates IOmxStore::listRoles() past INLINE_MAX (49,152 B), triggering
      * an F_BIG memfd reply rejection that hangs mediaserver forever and causes SystemUI / system_server ANRs in
-     * MediaMetadataRetriever.native_setup(). Parks board vendor codec XMLs whenever the engine replaced media_codecs.xml.
+     * MediaMetadataRetriever.native_setup(). On Samsung Android 10+ firmware, Samsung's MediaCodecsXmlParser
+     * (`>>>SEC codec`) also directly loads media_codecs_sec_*.xml, media_codecs_ac4.xml, and media_codecs_ddp.xml
+     * even after the engine replaced media_codecs.xml, inflating listRoles() the same way. Parks board vendor codec
+     * XMLs whenever the engine replaced media_codecs.xml.
      */
     private fun parkBoardVendorMediaCodecsBesideEngine() {
         if (!kernel.treble || isPure32Tree(root) || img.arch.foreign) return
@@ -8447,6 +8465,31 @@ class TreeFixer(
                 }.onFailure { log("apex $name: ${it.message}") }
             }
         }
+        // Repair packages unpacked under their filename (e.g. com.google.android.media) by an older build that only
+        // read apex_manifest.pb and missed Android 10's apex_manifest.json (com.android.media); Zygote aborts with
+        // "Not whitelisted : /apex/com.google.android.media/..." otherwise.
+        apexDir.listFiles()?.filter { it.isDirectory && !isLink(it) && '@' !in it.name && it.name != "sharedlibs" }?.forEach { pkg ->
+            val real = ApexUnpacker.manifestModuleName(pkg) ?: return@forEach
+            if (real == pkg.name) return@forEach
+            val home = File(apexDir, real)
+            runCatching {
+                if (!isLink(home) && home.isDirectory && home.list().isNullOrEmpty()) home.delete()
+                if (home.exists() || isLink(home)) return@forEach
+                if (!pkg.renameTo(home)) return@forEach
+                for (dir in sources) {
+                    val up = "../".repeat(dir.relativeTo(root).path.count { it == '/' } + 1)
+                    dir.listFiles()?.filter { isLink(it) }?.forEach { link ->
+                        val t = runCatching { Os.readlink(link.path) }.getOrNull() ?: return@forEach
+                        if (t.endsWith("/apex/${pkg.name}")) {
+                            Os.remove(link.path)
+                            Os.symlink("${up}apex/$real", link.path)
+                        }
+                    }
+                }
+                log("apex ${pkg.name} -> $real (manifest name)")
+                moved++
+            }.onFailure { log("apex ${pkg.name} -> $real: ${it.message}") }
+        }
         // 12: a generic image's flattened copies share libraries with /system through relative links
         // (lib64/libbase.so -> ../../../../lib64/libbase.so), which a move to /apex leaves pointing nowhere: they
         // are made to point at the same file from the new place (also for a package moved by an earlier version)
@@ -9713,32 +9756,40 @@ class TreeFixer(
             .map { File(root, it) }.firstOrNull { it.isFile }
         val backup = File(root, "system/.aemu-parked/system#framework#services.jar.orig")
         // Both patches: Android 14+, opt-in "disable watchdog". Permission-wait patch alone: Android 10-13, opt-in
-        // "skip permission controller wait" (VmSettings.skipPermissionWait).
+        // "skip permission controller wait" (VmSettings.skipPermissionWait). Pageboost patch: Samsung Android 10+,
+        // where Pageboost.DelayedInitPageboost throws ArrayIndexOutOfBoundsException in getFileMapFromCmd and kills
+        // system_server/zygote shortly after boot.
         val dog = img.api >= 34 && img.settings.disableWatchdog
         val perm = dog || (img.api in 29..33 && img.settings.skipPermissionWait)
+        val pageboost = img.api >= 29 && isSamsungFirmware()
         fun restoreStock(why: String) {
             backup.copyTo(jar!!, overwrite = true)
             Os.chmod(jar.path, 0b110_100_100)
             log("watchdog: $why, services.jar restored to the stock one")
         }
-        if (!perm) {
+        if (!perm && !pageboost) {
             if (jar != null && backup.isFile && !backup.readBytes().contentEquals(jar.readBytes())) restoreStock("option is off")
             if (Dex2oatSkip.uninstall(root)) log("dex2oat: original binaries put back")
             return@runCatching
         }
         if (jar == null) { log("watchdog: no system/framework/services.jar to patch"); return@runCatching }
-        if (backup.isFile && !WatchdogPatch.isStockPlusPatch(jar, backup, dog, perm)) restoreStock("the jar was edited by something else")
-        val r = WatchdogPatch.patchJar(jar, backup) { WatchdogPatch.patchDex(it, dog, perm) }
-        val what = if (dog) "system_server's Watchdog thread now ends at once (a real deadlock is no longer recovered by a restart) and the boot no longer waits for the permission controller's default grants"
-            else "the boot no longer waits for the permission controller's default grants (PermissionPolicyService.grantOrUpgradeDefaultRuntimePermissionsIfNeeded returns at once)"
+        if (backup.isFile && !WatchdogPatch.isStockPlusPatch(jar, backup, dog, perm, pageboost)) restoreStock("the jar was edited by something else")
+        val r = WatchdogPatch.patchJar(jar, backup) { WatchdogPatch.patchDex(it, dog, perm, pageboost) }
+        val parts = listOfNotNull(
+            if (dog) "system_server's Watchdog thread now ends at once (a real deadlock is no longer recovered by a restart)" else null,
+            if (perm) "the boot no longer waits for the permission controller's default grants (PermissionPolicyService.grantOrUpgradeDefaultRuntimePermissionsIfNeeded returns at once)" else null,
+            if (pageboost) "Samsung Pageboost delayed initialization is skipped (Pageboost.DelayedInitPageboost returns at once)" else null,
+        )
+        val what = parts.joinToString("; ")
+        val tag = if (perm) "watchdog" else "pageboost"
         when (r.outcome) {
             WatchdogPatch.Outcome.PATCHED -> {
                 Os.chmod(jar.path, 0b110_100_100)
-                log("watchdog: services.jar patched, $what")
+                log("$tag: services.jar patched, $what")
             }
-            WatchdogPatch.Outcome.ALREADY -> log("watchdog: services.jar is already patched")
-            WatchdogPatch.Outcome.ABSENT -> log("watchdog: the classes to patch were not found in services.jar, left as is")
-            WatchdogPatch.Outcome.UNEXPECTED -> log("watchdog: services.jar has the classes, but not the code this patch knows (${r.detail}), left as is")
+            WatchdogPatch.Outcome.ALREADY -> log("$tag: services.jar is already patched")
+            WatchdogPatch.Outcome.ABSENT -> if (perm) log("watchdog: the classes to patch were not found in services.jar, left as is")
+            WatchdogPatch.Outcome.UNEXPECTED -> log("$tag: services.jar has the classes, but not the code this patch knows (${r.detail}), left as is")
         }
         // 10-13: zygote has installd compile the jar when its checksum no longer matches the firmware's odex; under the
         // translator that dex2oat fails (out of memory, SEGV). Not run for a patched jar (see [Dex2oatSkip]).
@@ -11595,6 +11646,45 @@ val db = settingsDb()
          */
         val BOARD_KEYMASTER_SERVICE = Regex("^android\\.hardware\\.keymaster@4\\.[0-9]-service([.-].*)?$")
 
+        /**
+         * Prefixes of board camera provider services to set aside when the engine's
+         * `android.hardware.camera.provider@2.4-service` is present. Samsung's
+         * `vendor.samsung.hardware.camera.provider@3.0-service_64` (SM-G981N, Android 10) cannot link against the
+         * engine's `camera.device@3.2-impl.so` (missing `CameraDeviceSession::getCapResultBufferId`), yet restoring
+         * its VINTF declaration makes `CameraService` wait for `ISehCameraProvider/legacy/0` for ever.
+         */
+        internal val BOARD_CAMERA_PROVIDER_PREFIXES = listOf(
+            "android.hardware.camera.provider@2.4-service",
+            "vendor.samsung.hardware.camera.provider@",
+        )
+
+        /** Parses init `.rc` services across vendor, odm, and system init directories. */
+        internal fun boardRcServices(root: File): Collection<InitPlan.RcService> {
+            val dirs = listOf(
+                "vendor/etc/init", "vendor/etc/init/hw",
+                "system/vendor/etc/init", "system/vendor/etc/init/hw",
+                "odm/etc/init", "odm/etc/init/hw",
+                "system/etc/init",
+            )
+            val files = dirs.flatMap { d ->
+                File(root, d).listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".rc") }
+            }
+            return runCatching { InitPlan.parse(files).services.values }.getOrDefault(emptyList())
+        }
+
+        /**
+         * Returns true when every matching `.rc` service for [programs] is marked `disabled` and is not force-started
+         * by [InitPlan.isStartedDisabledHal]. Returns false when there is no matching `.rc` entry so callers without rc
+         * metadata keep their existing declaration behavior.
+         */
+        internal fun isDisabledOnlyInRc(programs: List<File>, rcServices: Collection<InitPlan.RcService>): Boolean {
+            if (programs.isEmpty() || rcServices.isEmpty()) return false
+            val names = programs.map { it.name }.toSet()
+            val matching = rcServices.filter { it.argv.firstOrNull()?.substringAfterLast('/') in names }
+            if (matching.isEmpty()) return false
+            return matching.all { it.disabled && !InitPlan.isStartedDisabledHal(it) }
+        }
+
         private const val FRAG_BOARD_HEALTH = "aemu.board-health.xml"
 
         /**
@@ -11639,7 +11729,7 @@ val db = settingsDb()
                 runCatching {
                     for (m in halRe.findAll(orig.readText())) {
                         val n = nameRe.find(m.value)?.groupValues?.get(1) ?: continue
-                        if (n != "android.hardware.health" && n != "vendor.samsung.hardware.exthealth") continue
+                        if (n != "android.hardware.health" && n != "vendor.samsung.hardware.exthealth" && n != "vendor.samsung.hardware.health") continue
                         if (m.value.contains("format=\"aidl\"")) continue
                         if (!m.value.contains("hwbinder")) continue
                         if (foundInParked.add(n)) {
@@ -11649,12 +11739,20 @@ val db = settingsDb()
                 }
             }
 
+            val hasSehHealthLib = listOf("vendor/lib64", "vendor/lib", "system/vendor/lib64", "system/vendor/lib").any { d ->
+                File(root, d).list().orEmpty().any { it.startsWith("vendor.samsung.hardware.health@") && it.endsWith(".so") }
+            }
+            if ("vendor.samsung.hardware.health" !in wanted && hasSehHealthLib) {
+                wanted["vendor.samsung.hardware.health"] =
+                    hidlHal("vendor.samsung.hardware.health", "1.0", "ISehHealth", "sehhealth")
+            }
+
             if ("vendor.samsung.hardware.exthealth" !in wanted) {
                 val hasExtHealthLib = listOf("vendor/lib64", "vendor/lib", "system/vendor/lib64", "system/vendor/lib").any { d ->
                     File(root, d).list().orEmpty().any { it.startsWith("vendor.samsung.hardware.exthealth@") && it.endsWith(".so") }
                 }
                 val hasSamsungHealthBin = healthBins.any { "samsung" in it || "exthealth" in it }
-                if (hasExtHealthLib || hasSamsungHealthBin) {
+                if (hasExtHealthLib || (hasSamsungHealthBin && "vendor.samsung.hardware.health" !in wanted)) {
                     wanted["vendor.samsung.hardware.exthealth"] =
                         hidlHal("vendor.samsung.hardware.exthealth", "1.0", "IExtHealth", "exthealth")
                 }
@@ -11788,13 +11886,14 @@ val db = settingsDb()
             return true
         }
 
-        private val VENDOR_MEDIA_CODEC_XML = Regex("""^media_codecs_(?:vendor|dolby|qcom).*\.xml$""")
+        private val VENDOR_MEDIA_CODEC_XML = Regex("""^media_codecs_(?:vendor|dolby|qcom|sec|ac4|ddp).*\.xml$""")
 
         /**
-         * Parks Qualcomm / vendor board codec lists (`media_codecs_vendor*.xml`, `media_codecs_dolby*.xml`,
-         * `media_codecs_qcom*.xml`) beside the engine's software-only `vendor/etc/media_codecs.xml` (only when the
-         * firmware's original `vendor/etc/media_codecs.xml` was parked by the engine and the active `media_codecs.xml`
-         * does not `<Include>` the file). Returns the count parked.
+         * Parks Qualcomm / Samsung / vendor board codec lists (`media_codecs_vendor*.xml`, `media_codecs_dolby*.xml`,
+         * `media_codecs_qcom*.xml`, `media_codecs_sec*.xml`, `media_codecs_ac4*.xml`, `media_codecs_ddp*.xml`) beside
+         * the engine's software-only `vendor/etc/media_codecs.xml` (only when the firmware's original
+         * `vendor/etc/media_codecs.xml` was parked by the engine and the active `media_codecs.xml` does not
+         * `<Include>` the file). Returns the count parked.
          */
         internal fun parkBoardVendorMediaCodecsBesideEngine(root: File, log: (String) -> Unit = {}): Int {
             val parkedMain = File(root, "system/.aemu-parked/vendor#etc#media_codecs.xml")
