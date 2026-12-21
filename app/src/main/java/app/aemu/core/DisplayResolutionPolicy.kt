@@ -351,7 +351,6 @@ object DisplayResolutionPolicy {
         inputFrame: ParsedInputFrame?,
         previousState: ActiveDisplayState,
         lastAutoAppliedDensity: Int?,
-        pinnedDensity: Int? = null,
     ): ReconciledDisplay {
         val physW = wm?.physicalWidth ?: bootW
         val physH = wm?.physicalHeight ?: bootH
@@ -406,11 +405,7 @@ object DisplayResolutionPolicy {
         val effectiveDensity: Int
         val guestOwnsDensity: Boolean
 
-        if (pinnedDensity != null && pinnedDensity > 0) {
-            densityAction = DensityAction.None
-            effectiveDensity = pinnedDensity
-            guestOwnsDensity = true
-        } else if (!isOverride) {
+        if (!isOverride) {
             if (guestForcedDensity != null && lastAutoAppliedDensity != null && guestForcedDensity == lastAutoAppliedDensity) {
                 densityAction = DensityAction.Reset
                 effectiveDensity = baseDensity

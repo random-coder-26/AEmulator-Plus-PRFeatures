@@ -114,11 +114,9 @@ import app.aemu.core.WifiStandard
 import app.aemu.core.WifiEmu
 import app.aemu.core.VmStorageLease
 import app.aemu.core.VmDataReset
-import app.aemu.core.FoldState
 import app.aemu.core.ImageStore
 import app.aemu.core.RefreshRate
 import app.aemu.core.ResolutionPreset
-import app.aemu.core.SkinDensity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
@@ -287,80 +285,6 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                     if (s.hostResolution) Text(stringResource(R.string.vs_host_resolution_sub),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp))
-                    Toggle(
-                        stringResource(R.string.vs_fold_cover_resolution),
-                        stringResource(R.string.vs_fold_cover_resolution_sub),
-                        s.foldCoverResolution,
-                    ) { enabled ->
-                        s = if (enabled && (s.coverWidth <= 0 || s.coverHeight <= 0)) {
-                            val alt = wornSkin.skinAlt?.takeIf { a -> a.skinWidth > 0 && a.skinHeight > 0 }
-                            val (cw, ch) = if (alt != null) {
-                                (alt.skinWidth and 0x7ffffffe) to (alt.skinHeight and 0x7ffffffe)
-                            } else {
-                                FoldState.defaultCoverSize(s.width, s.height)
-                            }
-                            val cd = if (alt != null) {
-                                (wornSkin.skinDensity.takeIf { it > 0 } ?: SkinDensity.forDevice(wornSkin.name, cw, ch) ?: s.density).coerceIn(96, 640)
-                            } else {
-                                s.density.coerceIn(96, 640)
-                            }
-                            s.copy(foldCoverResolution = true, coverWidth = cw, coverHeight = ch, coverDensity = cd)
-                        } else {
-                            s.copy(foldCoverResolution = enabled)
-                        }
-                    }
-                    if (s.foldCoverResolution) {
-                        val coverPresets = remember { ResolutionPreset.entries.filter { !it.isHost } }
-                        val altSize = wornSkin.skinAlt?.takeIf { it.skinWidth > 0 && it.skinHeight > 0 }
-                            ?.let { (it.skinWidth and 0x7ffffffe) to (it.skinHeight and 0x7ffffffe) }
-                        var coverPresetMenu by remember { mutableStateOf(false) }
-                        val currentCoverPreset = coverPresets.firstOrNull { it.width == s.coverWidth && it.height == s.coverHeight }
-                        val matchesAltSkin = altSize != null && altSize.first == s.coverWidth && altSize.second == s.coverHeight
-                        val coverBtnLabel = when {
-                            matchesAltSkin -> stringResource(R.string.vs_resolution_skin_size, altSize!!.first, altSize.second)
-                            currentCoverPreset != null -> currentCoverPreset.label
-                            else -> customLabel
-                        }
-                        Text(
-                            stringResource(R.string.vs_cover_resolution),
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-                        )
-                        Box(Modifier.fillMaxWidth()) {
-                            OutlinedButton(onClick = { coverPresetMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text(coverBtnLabel, modifier = Modifier.weight(1f), maxLines = 1)
-                                Text("▾")
-                            }
-                            DropdownMenu(expanded = coverPresetMenu, onDismissRequest = { coverPresetMenu = false }, modifier = Modifier.heightIn(max = 360.dp)) {
-                                if (altSize != null) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.vs_resolution_skin_size, altSize.first, altSize.second), fontWeight = if (matchesAltSkin) FontWeight.Bold else null) },
-                                        onClick = {
-                                            val cd = (wornSkin.skinDensity.takeIf { it > 0 } ?: SkinDensity.forDevice(wornSkin.name, altSize.first, altSize.second) ?: s.density).coerceIn(96, 640)
-                                            s = s.copy(coverWidth = altSize.first, coverHeight = altSize.second, coverDensity = cd)
-                                            coverPresetMenu = false
-                                        },
-                                    )
-                                }
-                                coverPresets.forEach { r ->
-                                    DropdownMenuItem(
-                                        text = { Text(r.label, fontWeight = if (r == currentCoverPreset && !matchesAltSkin) FontWeight.Bold else null) },
-                                        onClick = {
-                                            s = s.copy(coverWidth = r.width, coverHeight = r.height, coverDensity = firmwareDensity ?: s.coverDensity.takeIf { it > 0 } ?: s.density)
-                                            coverPresetMenu = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            NumField(stringResource(R.string.vs_width), s.coverWidth, Modifier.weight(1f)) { s = s.copy(coverWidth = it.coerceAtLeast(2) and 0x7ffffffe) }
-                            NumField(stringResource(R.string.vs_height), s.coverHeight, Modifier.weight(1f)) { s = s.copy(coverHeight = it.coerceAtLeast(2) and 0x7ffffffe) }
-                            NumField(stringResource(R.string.vs_dpi), s.coverDensity, Modifier.weight(1f)) { s = s.copy(coverDensity = it.coerceIn(96, 640)) }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
                     RefreshRatePicker(s) { s = it }
                 }
                 Toggle(stringResource(R.string.vs_scale_1x), stringResource(R.string.vs_scale_1x_sub), s.scale1x) { s = s.copy(scale1x = it) }

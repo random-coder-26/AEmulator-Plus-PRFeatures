@@ -42,7 +42,6 @@ class DisplayResolutionMonitor(
 
     private var pendingTask: Runnable? = null
     private var lastAutoAppliedDensity: Int? = null
-    @Volatile private var pinnedDensity: Int? = null
     private var lastPhysicalDpiMilli: Int? = null
     private var lastGlCrop: DisplayRectPx? = null
     private var suppressFileTriggerUntilMs = 0L
@@ -91,16 +90,6 @@ class DisplayResolutionMonitor(
         thread = null
         runCatching { setGlCrop(0, 0, 0, 0) }
         lastGlCrop = null
-        pinnedDensity = null
-    }
-
-    fun setPinnedDensity(dpi: Int?) {
-        pinnedDensity = dpi?.takeIf { it > 0 }
-    }
-
-    fun onFoldDisplayChanged() {
-        if (stopped || isStopping()) return
-        scheduleReconcile(DEBOUNCE_FILE_MS, queryShell = true)
     }
 
     fun onProp(key: String) {
@@ -255,7 +244,6 @@ class DisplayResolutionMonitor(
             inputFrame = inputFrame,
             previousState = currentState,
             lastAutoAppliedDensity = lastAutoAppliedDensity,
-            pinnedDensity = pinnedDensity,
         )
 
         // Apply equivalent density in guest when needed
