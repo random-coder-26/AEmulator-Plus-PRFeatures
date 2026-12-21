@@ -579,6 +579,7 @@ class TreeFixer(
         selinuxOff()
         surfaceGuard()
         surfaceFlingerGuard()
+        parkQcomComposerExtn()
         framebufferComposer()
         btiGuard()
         executableCodeCache()
@@ -7818,6 +7819,19 @@ class TreeFixer(
     }.onFailure { log("libsurfaceflinger: patch failed: ${it.message}") }
 
     /**
+     * Qualcomm's optional composer extension (`libcomposerextn.qti.so`, DisplayExtn / SmoMo) is loaded dynamically
+     * by SurfaceFlinger and expects Qualcomm's composer/DisplayConfig/Perf HALs. When the engine's composer@2.1
+     * service replaces the board's composer, SM-G991U1 (`lahaina`, Android 11) SurfaceFlinger dies with SIGSEGV
+     * (null dereference inside `libcomposerextn.qti.so` right after "Boot is finished"). Park it unless something
+     * in the tree lists it in DT_NEEDED.
+     */
+    private fun parkQcomComposerExtn() {
+        if (engine != Engine.N64 || !kernel.treble) return
+        runCatching { parkQcomComposerExtn(root, log) }
+            .onFailure { log("libcomposerextn: ${it.message}") }
+    }
+
+    /**
      * Added for AEmulator Plus, 2026-11-12. 4.2 - 4.4 firmware on the 32-bit engine has only the framebuffer HAL: sanitize() sets
      * every hwcomposer module of the firmware aside, as they drive hardware that is not there. SurfaceFlinger's HWComposer
      * then falls back to its own software VSyncThread, which never delivers a tick (on 4.2 eventControl() returns at "is this
@@ -11488,28 +11502,7 @@ val db = settingsDb()
     }
 
     /** true when [needle] occurs in the file (the DT_NEEDED string table is plain ASCII) */
-    private fun mentions(f: File, needle: ByteArray): Boolean = runCatching {
-        val buf = ByteArray(1 shl 16)
-        var carry = 0
-        var found = false
-        f.inputStream().use { i ->
-            while (!found) {
-                val n = i.read(buf, carry, buf.size - carry)
-                if (n <= 0) break
-                val end = carry + n
-                var k = 0
-                while (k + needle.size <= end && !found) {
-                    var j = 0
-                    while (j < needle.size && buf[k + j] == needle[j]) j++
-                    if (j == needle.size) found = true
-                    k++
-                }
-                carry = minOf(needle.size - 1, end)
-                System.arraycopy(buf, end - carry, buf, 0, carry)
-            }
-        }
-        found
-    }.getOrDefault(false)
+    private fun mentions(f: File, needle: ByteArray): Boolean = fileContainsAscii(f, needle)
 
     /**
      * Added for AEmulator Plus (2026-11-22): the "zygote crash" of an LG LM-V700N (Android 11, AOSP-style system with the
@@ -12180,6 +12173,112 @@ val db = settingsDb()
                         if (n.contains("@DownloadableKeystore@") || n.contains("@DownloadableKeystore.apk@")) {
                             f.delete()
                         }
+                    }
+                }
+            }
+            return moved
+        }
+
+        private const val QCOM_COMPOSER_EXTN_LIB = "libcomposerextn.qti.so"
+
+        private fun fileContainsAscii(f: File, needle: ByteArray): Boolean = runCatching {
+            val buf = ByteArray(1 shl 16)
+            var carry = 0
+            var found = false
+            f.inputStream().use { i ->
+                while (!found) {
+                    val n = i.read(buf, carry, buf.size - carry)
+                    if (n <= 0) break
+                    val end = carry + n
+                    var k = 0
+                    while (k + needle.size <= end && !found) {
+                        var j = 0
+                        while (j < needle.size && buf[k + j] == needle[j]) j++
+                        if (j == needle.size) found = true
+                        k++
+                    }
+                    carry = minOf(needle.size - 1, end)
+                    System.arraycopy(buf, end - carry, buf, 0, carry)
+                }
+            }
+            found
+        }.getOrDefault(false)
+
+        private fun findDtNeededConsumer(root: File, scanDirs: List<String>, libName: String, is64: Boolean): String? {
+            val needle = libName.toByteArray(Charsets.US_ASCII)
+            val seen = HashSet<String>()
+            for (d in scanDirs) {
+                for (f in File(root, d).listFiles().orEmpty()) {
+                    if (!f.isFile || f.name == libName || f.length() !in 1..(32L shl 20)) continue
+                    val key = runCatching { f.canonicalPath }.getOrDefault(f.path)
+                    if (!seen.add(key)) continue
+                    if (!fileContainsAscii(f, needle)) continue
+                    val needed = if (is64) ElfPatch.needed64(f) else ElfPatch.needed32(f)
+                    if (needed != null && libName in needed) {
+                        return f.relativeTo(root).path.replace('\\', '/')
+                    }
+                }
+            }
+            return null
+        }
+
+        /**
+         * Moves Qualcomm's optional `libcomposerextn.qti.so` into `system/.aemu-parked/` (using `#`-delimited paths,
+         * compatible with [DeltaOta]) when the engine's `android.hardware.graphics.composer@2.1-service` is present
+         * and no binary or library of the matching ABI lists it in `DT_NEEDED`.
+         */
+        internal fun parkQcomComposerExtn(root: File, log: (String) -> Unit = {}): Int {
+            val hasEngineComposer = listOf("vendor/bin/hw", "system/vendor/bin/hw")
+                .any { File(root, "$it/android.hardware.graphics.composer@2.1-service").isFile }
+            if (!hasEngineComposer) return 0
+            fun isSymlink(f: File): Boolean =
+                runCatching { java.nio.file.Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+            val abis = listOf(
+                Triple(
+                    true,
+                    listOf("system/system_ext/lib64/$QCOM_COMPOSER_EXTN_LIB", "system_ext/lib64/$QCOM_COMPOSER_EXTN_LIB"),
+                    listOf(
+                        "system/bin", "system/lib64", "system/system_ext/lib64", "system_ext/lib64",
+                        "vendor/lib64", "system/vendor/lib64", "vendor/lib64/hw", "system/vendor/lib64/hw",
+                        "product/lib64", "system/product/lib64",
+                    ),
+                ),
+                Triple(
+                    false,
+                    listOf("system/system_ext/lib/$QCOM_COMPOSER_EXTN_LIB", "system_ext/lib/$QCOM_COMPOSER_EXTN_LIB"),
+                    listOf(
+                        "system/bin", "system/lib", "system/system_ext/lib", "system_ext/lib",
+                        "vendor/lib", "system/vendor/lib", "vendor/lib/hw", "system/vendor/lib/hw",
+                        "product/lib", "system/product/lib",
+                    ),
+                ),
+            )
+            val parkedDir = File(root, "system/.aemu-parked")
+            var moved = 0
+            for ((is64, candidates, scanDirs) in abis) {
+                val seen = HashSet<String>()
+                val targets = candidates.mapNotNull { rel ->
+                    val f = File(root, rel)
+                    if (!f.isFile || isSymlink(f)) return@mapNotNull null
+                    val key = runCatching { f.canonicalPath }.getOrDefault(f.path)
+                    if (!seen.add(key)) return@mapNotNull null
+                    rel to f
+                }
+                if (targets.isEmpty()) continue
+                val needer = findDtNeededConsumer(root, scanDirs, QCOM_COMPOSER_EXTN_LIB, is64)
+                if (needer != null) {
+                    for ((rel, _) in targets) {
+                        log("$rel: kept (listed in DT_NEEDED by $needer)")
+                    }
+                    continue
+                }
+                for ((rel, f) in targets) {
+                    parkedDir.mkdirs()
+                    val dst = File(parkedDir, rel.replace('/', '#'))
+                    if (dst.exists() || isSymlink(dst)) dst.delete()
+                    if (f.renameTo(dst)) {
+                        moved++
+                        log("$rel: set aside (optional Qualcomm composer extension; crashes SurfaceFlinger without Qualcomm's composer/DisplayConfig HAL)")
                     }
                 }
             }
