@@ -310,14 +310,42 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
     fun motionVisible(visible: Boolean) { motion.visible(visible) }
     fun simulateRotation() = motion.simulateRotation()
     private var currentFoldState: FoldState = FoldState.UNFOLDED
+    @Volatile private var foldResolutionApplied = false
     val foldState get() = currentFoldState
     fun simulateFold(targetState: FoldState? = null): FoldState {
         val next = targetState ?: currentFoldState.next()
         currentFoldState = next
         log("display: simulated foldable screen posture change to ${next.postureName} (hinge angle=${next.hingeAngle.toInt()}°)")
-        if (img.api >= 29 && !recoveryMode && !nativeUi) {
-            kotlin.concurrent.thread {
-                runCatching { guestShell(next.guestCommand(), 5_000) }
+        if (!recoveryMode && !nativeUi && engine != Engine.GB) {
+            val liveSettings = runCatching { ImageStore.get(ctx, img.id)?.settings }.getOrNull() ?: settings
+            val coverValid = liveSettings.foldCoverResolution &&
+                DisplayResolutionPolicy.isValidSize(liveSettings.coverWidth, liveSettings.coverHeight)
+            val applyCover = next == FoldState.FOLDED && coverValid && img.api >= 18
+            val resetCover = next != FoldState.FOLDED && foldResolutionApplied && img.api >= 18
+            val dispCmd = when {
+                applyCover -> next.displayCommand(liveSettings.coverWidth, liveSettings.coverHeight, liveSettings.coverDensity)
+                resetCover -> next.displayCommand(DisplayResolutionPolicy.MIN_DIMENSION, DisplayResolutionPolicy.MIN_DIMENSION, 0)
+                else -> null
+            }
+            val postureCmd = if (img.api >= 29) next.guestCommand() else null
+            if (postureCmd != null || dispCmd != null) {
+                if (applyCover) {
+                    foldResolutionApplied = true
+                    log("display: switching folded cover resolution to ${liveSettings.coverWidth and 0x7ffffffe}x${liveSettings.coverHeight and 0x7ffffffe}" +
+                        if (liveSettings.coverDensity > 0) " @ ${liveSettings.coverDensity} dpi" else "")
+                } else if (resetCover) {
+                    foldResolutionApplied = false
+                    log("display: resetting resolution to main display after unfolding")
+                }
+                val cmd = listOfNotNull(postureCmd, dispCmd).joinToString("; ")
+                val densityPin = if (applyCover && liveSettings.coverDensity > 0) {
+                    liveSettings.coverDensity.coerceIn(96, DisplayResolutionPolicy.MAX_DENSITY)
+                } else null
+                kotlin.concurrent.thread {
+                    if (applyCover || resetCover) displayMonitor?.setPinnedDensity(densityPin)
+                    runCatching { guestShell(cmd, 8_000) }
+                    if (applyCover || resetCover) displayMonitor?.onFoldDisplayChanged()
+                }
             }
         }
         return next
@@ -2321,6 +2349,8 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
         frames.serve()
         displayMonitor?.stop()
         displayMonitor = null
+        currentFoldState = FoldState.UNFOLDED
+        foldResolutionApplied = false
         currentDisplay = DisplayResolutionPolicy.bootDefault(bootDisplayW, bootDisplayH, s.density)
         if (engine != Engine.GB && !recoveryMode && !nativeUi && !LegacyFirmware.isPreRelease(img.release)) {
             displayMonitor = DisplayResolutionMonitor(
@@ -5888,7 +5918,7 @@ class GuestVm(val ctx: Context, val img: GuestImage, val lowPowerBoot: Boolean =
             step("gps") { gps.stop() }
             step("codec") { codec.stop() }
             step("motion") { motion.stop() }
-            step("displayMonitor") { displayMonitor?.stop(); displayMonitor = null }
+            step("displayMonitor") { displayMonitor?.stop(); displayMonitor = null; foldResolutionApplied = false }
             step("sync", 8_000) { guestRunner.run(listOf("/system/bin/sync"), 5_000) }
             step("legacyBootWatch") { stopLegacyBootWatch() }
             step("kill") { killAll() }
