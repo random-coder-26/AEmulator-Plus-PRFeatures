@@ -210,4 +210,21 @@ class DisplayResolutionPolicyTest {
         assertEquals(DisplayRectPx(0, 0, 720, 1280), r.state.cropRect)
         assertEquals(DensityAction.Apply(320), r.densityAction)
     }
+
+    @Test fun pinnedDensityPreventsAutoScalingWhenFolded() {
+        val boot = DisplayResolutionPolicy.bootDefault(1812, 2176, 374)
+        val wm = ParsedWmDisplay(1812, 2176, 904, 2176, 374, 374)
+        val r = DisplayResolutionPolicy.reconcile(
+            bootW = 1812, bootH = 2176, bootDensity = 374, screenDiagonal10 = 0,
+            glViewport = null, xmlSettings = null, globalSizeForced = null, secureDensityForced = null,
+            wm = wm, dumpsysDisplayRect = null, inputFrame = null,
+            previousState = boot, lastAutoAppliedDensity = null,
+            pinnedDensity = 374,
+        )
+        assertEquals(904, r.state.logicalWidth)
+        assertEquals(2176, r.state.logicalHeight)
+        assertEquals(374, r.state.densityDpi)
+        assertEquals(DensityAction.None, r.densityAction)
+        assertTrue(r.state.guestDensityForced)
+    }
 }

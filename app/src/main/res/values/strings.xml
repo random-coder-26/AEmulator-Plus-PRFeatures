@@ -524,6 +524,9 @@
     <string name="m_fold_half" tools:ignore="MissingTranslation">Half-opened (Flex)</string>
     <string name="m_fold_closed" tools:ignore="MissingTranslation">Folded (Closed)</string>
     <string name="m_fold_simulated" tools:ignore="MissingTranslation">Foldable posture: %1$s</string>
+    <string name="vs_fold_cover_resolution" tools:ignore="MissingTranslation">Change resolution when folded</string>
+    <string name="vs_fold_cover_resolution_sub" tools:ignore="MissingTranslation">Switch to a separate cover display resolution and DPI when folded closed.</string>
+    <string name="vs_cover_resolution" tools:ignore="MissingTranslation">Cover display resolution</string>
     <string name="vm_export_system_boot">System and boot</string>
     <string name="vm_export_system">System</string>
     <string name="vm_export_system_info">Export the firmware and any available boot files together. Without this, the archive cannot create a new VM.</string>
