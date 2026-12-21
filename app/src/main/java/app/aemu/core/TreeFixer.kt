@@ -5555,6 +5555,12 @@ class TreeFixer(
      */
     private fun useEffectsLibWithCreateOnDevice() {
         if (!kernel.treble || isPure32Tree(root)) return
+        // When the firmware's own audio service is absent (for example, a 32-bit board service set aside in favour of
+        // the engine's 64-bit audio@2.0-service), the engine's effect impl and libeffects/libeffectsconfig pair stay
+        // matched. Unused firmware android.hardware.audio.effect@4.0/5.0/6.0-impl.so files still sitting in
+        // /vendor/lib64/hw must not pull the firmware's parked pair (built against a newer libtinyxml2.so) over them,
+        // or audio@2.0-service aborts loading effect@2.0-impl.so (SM-G991U1 / Android 11).
+        if (hwPrograms("android.hardware.audio.service").isEmpty()) return
         val sym = "EffectCreateOnDevice"
         val wanted = File(root, "vendor/lib64/hw").listFiles().orEmpty().any { f ->
             f.isFile && f.name.startsWith("android.hardware.audio.effect@") && f.name.endsWith("-impl.so") &&
