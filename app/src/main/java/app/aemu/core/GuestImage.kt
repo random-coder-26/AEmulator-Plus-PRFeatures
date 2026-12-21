@@ -147,14 +147,6 @@ data class VmSettings(
     val skinId: String? = null,
     /** The guest screen size follows the wearing skin's own resolution (its skinWidth x skinHeight), the way [hostResolution] follows the phone. */
     val skinResolution: Boolean = false,
-    /** Switch guest display resolution (and DPI) to the cover screen settings when folded closed. */
-    val foldCoverResolution: Boolean = false,
-    /** Cover display width (px) used when [foldCoverResolution] is enabled and the VM is folded; 0 = unset. */
-    val coverWidth: Int = 0,
-    /** Cover display height (px) used when [foldCoverResolution] is enabled and the VM is folded; 0 = unset. */
-    val coverHeight: Int = 0,
-    /** Cover display density (dpi) used when [foldCoverResolution] is enabled and the VM is folded; 0 = unset/auto. */
-    val coverDensity: Int = 0,
     /** Splash screen: "" = the app settings' default, "none", or a picture in the machine's folder (see [SplashScreens]). */
     val splash: String = "",
     /** Size the VM display at exact 1:1 physical pixels (from width x height) when it fits in the window, shrinking proportionally if smaller space is available. */
@@ -349,9 +341,7 @@ data class VmSettings(
         .put("hwCodec", hwCodec)
         .put("sfTombstone", sfTombstone)
         .put("rootMethod", rootMethod.id)
-        .put("motionSensors", motionSensors).put("disableSensors", disableSensors).put("guestNavBar", guestNavBar).put("gyroLock", gyroLock).put("hostResolution", hostResolution).put("skinResolution", skinResolution)
-        .put("foldCoverResolution", foldCoverResolution).put("coverWidth", coverWidth).put("coverHeight", coverHeight).put("coverDensity", coverDensity)
-        .put("splash", splash).put("scale1x", scale1x)
+        .put("motionSensors", motionSensors).put("disableSensors", disableSensors).put("guestNavBar", guestNavBar).put("gyroLock", gyroLock).put("hostResolution", hostResolution).put("skinResolution", skinResolution).put("splash", splash).put("scale1x", scale1x)
         .apply { if (skinId != null) put("skinId", skinId) }
         .put("skipSetupWizard", skipSetupWizard)
         .put("disableGoogleApps", disableGoogleApps)
@@ -654,10 +644,6 @@ data class VmSettings(
                 hostResolution = o.optBoolean("hostResolution", false),
                 skinId = o.optString("skinId", "").trim().takeIf { it.isNotEmpty() && it.length <= 80 },
                 skinResolution = o.optBoolean("skinResolution", false),
-                foldCoverResolution = o.optBoolean("foldCoverResolution", false),
-                coverWidth = o.optInt("coverWidth", d.coverWidth).coerceAtLeast(0),
-                coverHeight = o.optInt("coverHeight", d.coverHeight).coerceAtLeast(0),
-                coverDensity = o.optInt("coverDensity", d.coverDensity).coerceIn(0, DisplayResolutionPolicy.MAX_DENSITY),
                 splash = o.optString("splash", "").takeIf { it == SplashScreens.NONE || SplashScreens.isOwnFile(it) }.orEmpty(),
                 scale1x = o.optBoolean("scale1x", false),
                 skipSetupWizard = o.optBoolean("skipSetupWizard", d.skipSetupWizard),
