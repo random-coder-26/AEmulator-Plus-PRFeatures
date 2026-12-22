@@ -69,8 +69,8 @@ android {
         // 28: гостевые бинарники запускаются из каталога данных приложения (W^X для targetSdk>=29)
         //noinspection ExpiredTargetSdkVersion
         targetSdk = 28
-        versionCode = 322
-        versionName = "0.0.0.3.22" // <AEmulator base>.<Plus release>
+        versionCode = 323
+        versionName = "0.0.0.3.23" // <AEmulator base>.<Plus release>
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
