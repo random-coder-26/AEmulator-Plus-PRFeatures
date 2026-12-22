@@ -1520,7 +1520,7 @@ class TreeFixer(
         if (ownVendor && !keepFirmwareVintf && kernel.manifestFragmentsAside && "vendor#etc#vintf#manifest.xml" in files) {
             for (f in File(root, "vendor/etc/vintf/manifest").listFiles().orEmpty()) {
                 val parked = File(root, "system/.aemu-parked/vendor#etc#vintf#manifest#${f.name}")
-                if (kernel.manifestFragmentsKept.any { it in f.name } || keepRealNpuFragment(f.name)) continue
+                if (kernel.manifestFragmentsKept.any { it in f.name } || keepRealNpuFragment(f.name) || keepSamsungDisplayQualityFragment(f.name)) continue
                 if (f.isFile && !parked.exists()) { parked.parentFile?.mkdirs(); if (f.renameTo(parked)) log("${f.name}: the firmware's own file is set aside") }
             }
         }
@@ -1537,7 +1537,7 @@ class TreeFixer(
         // (a fragment this kernel keeps, set aside by an earlier build of the app, goes back)
         if (ownVendor) for (parked in File(root, "system/.aemu-parked").listFiles().orEmpty()) {
             val name = parked.name.removePrefix("vendor#etc#vintf#manifest#")
-            if (name != parked.name && (kernel.manifestFragmentsKept.any { it in name } || keepRealNpuFragment(name))) {
+            if (name != parked.name && (kernel.manifestFragmentsKept.any { it in name } || keepRealNpuFragment(name) || keepSamsungDisplayQualityFragment(name))) {
                 val own = File(root, "vendor/etc/vintf/manifest/$name")
                 if (!own.exists() && parked.renameTo(own)) log("$name: the firmware's own file is back")
             }
@@ -8228,6 +8228,9 @@ class TreeFixer(
     private fun realNpuService(): Boolean = File(paths.dir, "npu-real").isFile
     private fun keepRealNpuFragment(name: String): Boolean = realNpuService() && "edgetpu" in name
 
+    private fun keepSamsungDisplayQualityFragment(name: String): Boolean =
+        "vendor.samsung.hardware.displayquality" in name && keepSamsungDisplayQualityFragment(name, isSamsungFirmware())
+
     /** the firmware carries the NPU manager mainline module (extracted into /apex already, or still a package under system/apex) */
     private fun hasNpuManager(): Boolean =
         File(root, "apex/com.android.npumanager").isDirectory ||
@@ -12324,6 +12327,16 @@ val db = settingsDb()
             state.setWritable(false, false)
             return true
         }
+
+        /**
+         * Added for AEmulator Plus (2026-12-22): Samsung One UI 8.5 (SM-A276U, Android 16 / API 36) blocks system_server's
+         * main thread inside SemDisplayQualityAidlClient.<init> -> ServiceManager.waitForService(
+         * "vendor.samsung.hardware.displayquality.ISehDisplayQuality/default") until the watchdog kills system_server
+         * after 60 s (zygote exit 137). DisplayQuality-hal completes init and only aborts in AServiceManager_addService
+         * because its VINTF fragment was set aside.
+         */
+        internal fun keepSamsungDisplayQualityFragment(name: String, samsung: Boolean): Boolean =
+            samsung && "vendor.samsung.hardware.displayquality" in name
 
         val QCOM_PARK = listOf(
             "system/etc/permissions/qti_permissions.xml",
