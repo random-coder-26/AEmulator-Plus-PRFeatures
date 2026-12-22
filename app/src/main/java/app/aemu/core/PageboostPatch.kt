@@ -56,21 +56,28 @@ object PageboostPatch {
 
     private fun patchOne(d: ByteArray, cls: String, method: String, mark: String?): WatchdogPatch.Result {
         if (!isDex(d)) return WatchdogPatch.Result(WatchdogPatch.Outcome.ABSENT, "not a dex")
-        val x = try { DexTools.Dex(d) } catch (e: RuntimeException) {
-            return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "unreadable header: ${e.message}")
+        var x: DexTools.Dex? = null
+        var found: List<Int>? = null
+        for ((headerOff, _) in DexTools.containerSlices(d)) {
+            val cur = try { DexTools.Dex(d, headerOff) } catch (e: RuntimeException) {
+                return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "unreadable header: ${e.message}")
+            }
+            val codes = try { DexTools.methodCode(cur, method, cls, voidOnly = true) } catch (e: RuntimeException) {
+                return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "unreadable class data: ${e.message}")
+            }
+            if (codes != null) { x = cur; found = codes; break }
         }
-        val found = try { DexTools.methodCode(x, method, cls, voidOnly = true) } catch (e: RuntimeException) {
-            return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "unreadable class data: ${e.message}")
-        } ?: return WatchdogPatch.Result(WatchdogPatch.Outcome.ABSENT)
-        if (found.isEmpty()) return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "no void $method() with code in $cls")
-        if (found.size != 1) return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "${found.size} methods called $method in $cls")
+        val dex = x ?: return WatchdogPatch.Result(WatchdogPatch.Outcome.ABSENT)
+        val codes = found!!
+        if (codes.isEmpty()) return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "no void $method() with code in $cls")
+        if (codes.size != 1) return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "${codes.size} methods called $method in $cls")
         if (mark != null) {
-            val marked = try { DexTools.stringsStartingWith(x, mark).isNotEmpty() } catch (e: RuntimeException) {
+            val marked = try { DexTools.stringsStartingWith(dex, mark).isNotEmpty() } catch (e: RuntimeException) {
                 return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "unreadable string table: ${e.message}")
             }
             if (!marked) return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "the dex has no \"$mark\" name")
         }
-        val code = found[0]
+        val code = codes[0]
         val insnsSize = DexTools.u4(d, code + 12)
         val start = code + 16
         if (insnsSize <= 0 || start + 2L * insnsSize > d.size) return WatchdogPatch.Result(WatchdogPatch.Outcome.UNEXPECTED, "code item out of range")
