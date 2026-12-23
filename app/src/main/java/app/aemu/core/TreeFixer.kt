@@ -1422,14 +1422,26 @@ class TreeFixer(
         // not replace the 32-bit file already chosen for that name: the 64-bit one is skipped when the files go in, so
         // the service was never installed ("/vendor/bin/hw/android.hardware.keymaster@3.0-service (MISSING)", its
         // manifest entry dropped, keystore2 panics "Cannot connect to Keymint", system_server dies).
+        val skippedPure32 = LinkedHashMap<String, MutableList<String>>()
         for (dir in layers) for ((n, asset) in runCatching { EngineAssets.layerFiles(ctx, dir, guest64) }.getOrNull().orEmpty()) {
-            // 2026-12-22: engines/n64-36/arm32 is for a firmware with no 64-bit side only; a 64-bit tree keeps what it had
-            if (guest64 && asset.startsWith("engines/n64-36/arm32/")) continue
-            // 2026-12-22: the AOSP module behind 13's 32-bit note-writing gralloc is for a pure 32-bit tree only
-            if (guest64 && asset == "engines/n64-33/arm32/vendor#lib#libgralloc_aosp.so") continue
+            // 2026-12-22/2026-12-23: pure-32-only arm32 layers (n64-28/arm32, n64-29/arm32, n64-36/arm32, n64-33's
+            // libgralloc_aosp) must not land on 64-bit trees (n64-29/arm32's 1,376-byte mapper@3.0 stub shadows
+            // vndk-sp-29/android.hardware.graphics.mapper@3.0.so and breaks 32-bit vendor.media.omx -> mediaserver hang
+            // -> WallpaperManagerService lockup -> SystemUI ANR), and mapper stubs are skipped on pure-32 trees that
+            // already ship the real platform mapper library.
+            if (shouldSkipPure32EngineAsset(guest64, asset, root)) {
+                skippedPure32.getOrPut(n) { ArrayList() }.add(asset)
+                continue
+            }
             val had = files[n]
             if (!guest64 && had != null && is64BitElf(asset) && !is64BitElf(had)) continue
             files[n] = asset
+        }
+        if (!foreign && skippedPure32.isNotEmpty()) {
+            removeStalePure32EngineFiles(root, skippedPure32, files.keys, { asset, f ->
+                val sz = runCatching { eaSize(asset) }.getOrDefault(-1L)
+                sz >= 0 && f.length() == sz && sameContent(asset, f)
+            }, log)
         }
         if (guest64 && !foreign && (kernel == Kernel64.A5_1 || kernel == Kernel64.A7_0)) {
             val gpuBridge = "system#lib64#egl#libGLES_aemu.so"
@@ -13916,6 +13928,85 @@ val db = settingsDb()
          */
         internal fun keepSamsungDisplayQualityFragment(name: String, samsung: Boolean): Boolean =
             samsung && "vendor.samsung.hardware.displayquality" in name
+
+        private val PURE32_ONLY_ARM32_PREFIXES = listOf(
+            "engines/n64-28/arm32/",
+            "engines/n64-29/arm32/",
+            "engines/n64-36/arm32/",
+        )
+
+        private val MAPPER_STUB_ASSETS = setOf(
+            "engines/n64-28/arm32/vendor#lib#android.hardware.graphics.mapper@3.0.so",
+            "engines/n64-28/arm32/vendor#lib#android.hardware.graphics.mapper@4.0.so",
+            "engines/n64-29/arm32/vendor#lib#android.hardware.graphics.mapper@3.0.so",
+            "engines/n64-29/arm32/vendor#lib#android.hardware.graphics.mapper@4.0.so",
+        )
+
+        /**
+         * Returns true when the tree already carries a 32-bit platform/VNDK copy of [libName] (such as Android 10's
+         * `system/lib/vndk-sp-29/android.hardware.graphics.mapper@3.0.so`). Placing the 1,376-byte composer32 stub
+         * into `/vendor/lib` would shadow that real library in the vendor linker namespace.
+         */
+        internal fun hasPlatformMapperLib32(root: File, libName: String): Boolean {
+            val dirs = listOf("system/lib") + KeymasterLibs.vndkDirs(root)
+            return dirs.any { File(root, "$it/$libName").isFile }
+        }
+
+        /**
+         * Added for AEmulator Plus (2026-12-23): excludes pure-32-only `arm32/` engine assets from 64-bit trees
+         * (`n64-28/arm32`, `n64-29/arm32`, `n64-36/arm32`, and `n64-33/arm32/vendor#lib#libgralloc_aosp.so`), and skips
+         * the 1,376-byte `mapper@3.0`/`4.0` composer32 stubs on pure-32 trees that already ship the real platform
+         * mapper library (e.g. Android 10 ships `mapper@3.0.so` in `vndk-sp-29`). Without this, `n64-29/arm32`'s
+         * `mapper@3.0.so` stub lands in `/vendor/lib/` on 64-bit Android 10 images (e.g. Samsung SM-G988U), causing
+         * `/vendor/bin/hw/android.hardware.media.omx@1.0-service` to fail linking `IMapper::descriptor` in
+         * `/system/lib/vndk-29/libui.so`, which hangs `mediaserver`, deadlocks `WallpaperManagerService` and
+         * `system_server`'s main thread, and triggers a `com.android.systemui` ANR.
+         */
+        internal fun shouldSkipPure32EngineAsset(guest64: Boolean, asset: String, root: File): Boolean {
+            if (guest64) {
+                if (PURE32_ONLY_ARM32_PREFIXES.any { asset.startsWith(it) }) return true
+                if (asset == "engines/n64-33/arm32/vendor#lib#libgralloc_aosp.so") return true
+            } else if (asset in MAPPER_STUB_ASSETS) {
+                val libName = asset.substringAfterLast('#')
+                if (hasPlatformMapperLib32(root, libName)) return true
+            }
+            return false
+        }
+
+        /**
+         * Removes stale pure-32 engine files left on disk by an earlier build (or restores a parked firmware original
+         * from `system/.aemu-parked/`). Only touches files not in [activeNames] whose content matches one of the
+         * skipped engine assets via [matchesAsset], so a firmware's own library is never removed.
+         */
+        internal fun removeStalePure32EngineFiles(
+            root: File,
+            skippedAssets: Map<String, List<String>>,
+            activeNames: Set<String>,
+            matchesAsset: (asset: String, file: File) -> Boolean,
+            log: (String) -> Unit = {},
+        ): Int {
+            var removed = 0
+            for ((name, assets) in skippedAssets) {
+                if (name in activeNames) continue
+                val dst = File(root, name.replace('#', '/'))
+                val isSymlink = runCatching { java.nio.file.Files.isSymbolicLink(dst.toPath()) }.getOrDefault(false)
+                if (!dst.isFile || isSymlink) continue
+                if (assets.none { matchesAsset(it, dst) }) continue
+                val parked = File(root, "system/.aemu-parked/$name")
+                if (parked.isFile) {
+                    dst.delete()
+                    if (parked.renameTo(dst)) {
+                        dst.setReadable(true, false)
+                        removed++
+                        log("${dst.name}: restored firmware file (removed stale pure-32 engine copy)")
+                    }
+                } else if (dst.delete()) {
+                    removed++
+                    log("${dst.name}: removed stale pure-32 engine file")
+                }
+            }
+            return removed
+        }
 
         val QCOM_PARK = listOf(
             "system/etc/permissions/qti_permissions.xml",
