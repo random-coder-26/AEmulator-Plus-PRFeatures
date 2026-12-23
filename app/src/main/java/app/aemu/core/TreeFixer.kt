@@ -10736,8 +10736,11 @@ class TreeFixer(
             "battery/present" to "1", "battery/capacity" to "100", "battery/batt_vol" to "4200",
             "battery/voltage_now" to "4200000", "battery/batt_temp" to "250", "battery/temp" to "250",
             "battery/technology" to "Li-ion", "ac/type" to "Mains", "ac/online" to "1",
+            "ac/current_max" to "0", "ac/voltage_max" to "0",
             "usb/type" to "USB", "usb/online" to "0",
+            "usb/current_max" to "0", "usb/voltage_max" to "0",
             "wireless/type" to "Wireless", "wireless/online" to "0",
+            "wireless/current_max" to "0", "wireless/voltage_max" to "0",
             // Samsung kernels (Behold II, Galaxy...): 0 none, 1 USB, 2 AC. Browser/VideoList.batteryCheck() read it and
             // dereference a null result when the node is missing: both apps died with an NPE on resume
             "battery/charging_source" to "0",

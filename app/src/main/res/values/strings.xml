@@ -281,6 +281,10 @@
     <string name="m_charging_wired" tools:ignore="MissingTranslation">Wired</string>
     <string name="m_charging_wireless" tools:ignore="MissingTranslation">Wireless</string>
     <string name="m_battery_wireless_old_note" tools:ignore="MissingTranslation">Wireless charging requires Android 4.2 or newer.</string>
+    <string name="m_charging_wattage" tools:ignore="MissingTranslation">Charging wattage</string>
+    <string name="m_charging_wattage_default" tools:ignore="MissingTranslation">Default</string>
+    <string name="m_charging_wattage_custom" tools:ignore="MissingTranslation">Custom (W)</string>
+    <string name="m_charging_wattage_note" tools:ignore="MissingTranslation">Sets charger current_max / voltage_max and battery current_now. Android 6+ uses these for slow, regular, or rapid charging speed.</string>
     <string name="m_host_battery">Use host battery</string>
     <string name="m_apply">Apply</string>
     <string name="m_reset">Reset</string>
