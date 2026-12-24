@@ -499,6 +499,9 @@ class TreeFixer(
         // (2026-12-08) the bridge's copy under a driver name (HalNames) is made by GuestVm at every start: it must not reach the vendor-GL parking below
         runCatching { HalNames.removeEglAliases(root) }
         if (owners) seedOwners()
+        // 2026-12-23: break partition symlink cycles (e.g. Samsung S20 /odm/<dir> -> ../vendor/odm/<dir> with /vendor/odm -> ../odm)
+        // before anything inspects /odm or VINTF: libvintf discards the entire device manifest on ELOOP (-40).
+        timed("symlinkLoops") { runCatching { SymlinkLoops.repair(root, log) }.onFailure { log("symlinks: loop check failed: ${it.message}") } }
         // 2026-12-04: before anything reads /product: the phone's init lays /mi_ext/product and /product/{codename} over it
         runCatching { ProductOverlay.apply(root, emptyList(), log)?.takeIf { it.merged > 0 || it.failed > 0 }?.let { log(it.report()) } }
             .onFailure { log("product overlay: ${it.message}") }
