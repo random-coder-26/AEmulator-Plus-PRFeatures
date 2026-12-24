@@ -4463,6 +4463,7 @@ class Importer(
         // a link listed twice (two images, an updater-script and the archive) is made once: the last one wins, as it did
         val wanted = LinkedHashMap<String, String>()
         for ((target, link) in symlinks) wanted[link.trimStart('/')] = target
+        val created = ArrayList<Pair<String, File>>(wanted.size)
         for ((rel, target) in wanted) {
             val link = "/$rel"
             val f = FirmwareContainers.destination(root, rel)
@@ -4479,7 +4480,20 @@ class Importer(
             // points at each other (/odm -> /vendor/odm here, /vendor/odm -> /odm there). Making the pair is harmless; only
             // the link that closes the loop is useless, and every later look at the tree through it would fail with ELOOP.
             if (closesLoop(f)) { runCatching { f.delete() }; looped++; log("symlink $rel -> $target skipped: it would point back at itself") }
-            else made++
+            else { made++; created.add(rel to f) }
+        }
+        // A directory link created later (such as /vendor/odm -> /odm when /odm is a real directory) resolves cleanly on its own
+        // yet closes a cycle through earlier child links inside its target (/odm/etc -> ../vendor/odm/etc). Re-check all created
+        // links once the full set is on disk, removing only symlinks that actually belong to a cycle.
+        for ((rel, f) in created) {
+            var guard = 0
+            while (guard++ < 16 && closesLoop(f)) {
+                val victim = app.aemu.core.SymlinkLoops.breakLoop(root, f) ?: break
+                looped++
+                if (made > 0) made--
+                val vRel = runCatching { victim.relativeTo(root).path }.getOrDefault(rel)
+                log("symlink $vRel removed: it loops after all symlinks are in place")
+            }
         }
         if (looped > 0) log("symlinks skipped because they would loop: $looped")
         for ((p, mode, rec) in perms) {
@@ -4500,6 +4514,8 @@ class Importer(
         rootLink("vendor", "system/vendor")
         rootLink("etc", "system/etc")
         rootLink("bin", "system/bin")
+        val postLooped = app.aemu.core.SymlinkLoops.repair(root, log)
+        if (postLooped > 0) made = (made - postLooped).coerceAtLeast(0)
         // pre-1.0: /javalib is the framework directory, and the programs are linked against /android
         LegacyFirmware.ensureLayout(root, log)
         runCatching { File(root, "system/etc/mtab").let { if (!it.exists() && !isLink(it)) Os.symlink("../../proc/mounts", it.absolutePath) } }
