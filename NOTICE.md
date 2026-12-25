@@ -796,3 +796,17 @@ effect configuration"), `system_server` is watchdog-killed and zygote restarts i
   `libaemu64_<tag>.so` rebuilt (24 with ziglang 0.13.0, the others with 0.17.1, as each shipped library was built).
   The rebuilt 30, 31, 35, 36 and 37 also carry the 2026-12-23 `/dev/binder` descriptor change that was in their
   source but not in their shipped libraries. Not run on a device.
+
+## 2026-12-24: zygote 137 on Samsung SM-G988U (S20 Ultra Snapdragon, One UI 5.0 / Android 13): `failed to parse IPv4 tether stats`
+
+- During boot phase 550, `NetworkStatsServiceInitializer` calls `INetd.tetherGetStats()`, which runs `-nvx -L tetherctrl_counters`
+  through netd's persistent `iptables-restore` / `ip6tables-restore` workers (`TetherController::getTetherStats()`). The runner's
+  `iptables-restore` stub echoed `#PING` only and printed nothing for `-L`, so `TetherController::addForwardChainStats()`
+  returned `-EREMOTEIO` (code 121), throwing an uncaught `ServiceSpecificException` in `NetworkStatsService` that killed
+  `system_server` and made `zygote` exit with code 137.
+- Added `native/guest64/iptables_stub.h` and wired it into `native/guest64/{26,27,28,29,30,31,33,34,35,36,37}/run64.c`:
+  list commands (`-L` / `--list`) emit the standard two-line empty chain header (no trailing blank line) before `#PING`,
+  and standalone `iptables` / `ip6tables` invocations with `-L` emit the same two-line header.
+- Rebuilt `app/src/main/jniLibs/arm64-v8a/libaemu64_{26,27,28,29,30,31,33,34,35,36,37}.so` with ziglang 0.17.1 (`build-zig.sh`
+  flags; verified byte-identical to the shipped binaries before the change).
+- Added host unit test `native/guest64/tests/iptables_stub_test.c` (compiled and passed on the build host). Not run on a device.
