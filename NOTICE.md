@@ -810,3 +810,29 @@ effect configuration"), `system_server` is watchdog-killed and zygote restarts i
 - Rebuilt `app/src/main/jniLibs/arm64-v8a/libaemu64_{26,27,28,29,30,31,33,34,35,36,37}.so` with ziglang 0.17.1 (`build-zig.sh`
   flags; verified byte-identical to the shipped binaries before the change).
 - Added host unit test `native/guest64/tests/iptables_stub_test.c` (compiled and passed on the build host). Not run on a device.
+
+## 2026-12-24: zygote 137 on Samsung SM-G998B (S21 Ultra Exynos, One UI 6.0 / Android 14): `Invalid service name.` on Java lazy system services
+
+- During boot, all 15 Samsung Java lazy system services (`EnterpriseDeviceManagerServiceImpl` / `enterprise_policy` /
+  `restriction_policy`, `DarManagerService`, `IcccManagerService`, `DsmsService`, etc.) failed to register in
+  `servicemanager` with `IllegalArgumentException: Invalid service name.` via `ServiceManager.addService()`. When
+  `AudioService` later processed `ACTION_USER_FOREGROUND`, `UserManagerService.setUserRestriction()` dereferenced the
+  unregistered `IRestrictionPolicy` (`null`), crashing `system_server` with a `NullPointerException` and causing `zygote`
+  to exit with code 137.
+- Root cause: three compounding SELinux context issues when `aemuseld` is disabled (the default):
+  1. `native/guest64/{31,33,34,35}/bclient.c` omitted `BINDER_SET_CONTEXT_MGR_EXT` (present in `36` and `37`), so
+     `servicemanager` received `-EINVAL`, fell back to plain `BINDER_SET_CONTEXT_MGR` without `BR_TRANSACTION_SEC_CTX`,
+     and called `libselinux` `getpidcon()` (`/proc/<pid>/attr/current`).
+  2. `native/guest64/idpriv.h` appended a trailing `\n` to `/proc/<pid>/attr/current` contexts (`"u:r:su:s0\n"`), which
+     `libselinux` `getcon_raw()` / `getpidcon_raw()` does not strip (matching Linux `selinux_getprocattr()` and
+     `aemuseld` requires a NUL-terminated string with no newline).
+  3. Both `idpriv.h` and `bclient.c` fell back to `"u:r:su:s0"` for `system_server` instead of `"u:r:system_server:s0"`,
+     causing Samsung's `servicemanager` to reject `system_server`'s lazy-service registrations.
+- Added `BINDER_SET_CONTEXT_MGR_EXT` to `native/guest64/{31,33,34,35}/bclient.c`, wired `idp_binder_ctx()` as the
+  `BR_TRANSACTION_SEC_CTX` fallback when `aemuseld` is disabled in `native/guest64/{31,33,34,35,36,37}/bclient.c`, and
+  updated `native/guest64/idpriv.h` to emit NUL-terminated contexts without `\n` and identify `system_server`
+  (`uid == 1000`, `argv[0] == "system_server"` -> `u:r:system_server:s0`) and the binder service managers
+  (`servicemanager`, `vndservicemanager`, `hwservicemanager`) from `/proc/<pid>/cmdline`.
+- Rebuilt all 16 `app/src/main/jniLibs/arm64-v8a/libaemu64_{21,22,23,24,25,26,27,28,29,30,31,33,34,35,36,37}.so` binaries
+  with ziglang 0.17.1 (`build-zig.sh` flags; verified baseline `libaemu64_34.so` byte-identical before the change).
+- Expanded and ran `native/guest64/tests/idpriv_test.c` on the build host (`-Wall -Wextra -Werror`, passed). Not run on a device.
