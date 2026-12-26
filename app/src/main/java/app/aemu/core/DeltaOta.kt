@@ -13,6 +13,7 @@ import app.aemu.importer.ChannelSource
 import app.aemu.importer.AbLayout
 import app.aemu.importer.Ext4Reader
 import app.aemu.importer.ErofsReader
+import app.aemu.importer.F2fsReader
 import app.aemu.importer.PartitionChoice
 import app.aemu.importer.tools.FirmwareToolset
 import java.io.File
@@ -1781,33 +1782,49 @@ object DeltaOta {
         return found
     }
 
-    /** A filesystem image as [payloadSync] reads it: EROFS (current MIUI / HyperOS) or ext4. */
-    private class ImgFs(val erofs: ErofsReader?, val ext4: Ext4Reader?) {
+    /** A filesystem image as [payloadSync] reads it: EROFS (current MIUI / HyperOS), F2FS (Samsung S22+) or ext4. */
+    private class ImgFs(val erofs: ErofsReader?, val f2fs: F2fsReader?, val ext4: Ext4Reader?) {
         /** [kind]: 1 file, 2 symlink, 3 folder */
         class Item(val path: String, val kind: Int, val perm: Int, val size: Long, val target: String,
-                   val node: Ext4Reader.Node?, val enode: ErofsReader.Node?)
+                   val node: Ext4Reader.Node?, val enode: ErofsReader.Node?, val fnode: F2fsReader.Node?)
 
         fun walk(visit: (Item) -> Unit) {
-            if (erofs != null) erofs.walk { path, n ->
-                if (n.type in 1..3) visit(Item(path, n.type, erofs.fileMode(n) and 0xfff, n.size, n.target, null, n))
-            } else ext4!!.walk { path, n ->
-                val kind = if (n.isDir) 3 else if (n.isLink) 2 else if (n.isFile) 1 else 0
-                if (kind != 0) visit(Item(path, kind, n.perm, n.size, if (kind == 2) ext4.linkTarget(n) else "", n, null))
+            when {
+                erofs != null -> erofs.walk { path, n ->
+                    if (n.type in 1..3) visit(Item(path, n.type, erofs.fileMode(n) and 0xfff, n.size, n.target, null, n, null))
+                }
+                f2fs != null -> f2fs.walk { path, n ->
+                    if (n.type in 1..3) visit(Item(path, n.type, f2fs.fileMode(n) and 0xfff, n.size, n.target, null, null, n))
+                }
+                else -> ext4!!.walk { path, n ->
+                    val kind = if (n.isDir) 3 else if (n.isLink) 2 else if (n.isFile) 1 else 0
+                    if (kind != 0) visit(Item(path, kind, n.perm, n.size, if (kind == 2) ext4.linkTarget(n) else "", n, null, null))
+                }
             }
         }
 
-        fun copy(i: Item, out: OutputStream) { if (erofs != null) erofs.copy(i.enode!!, out) else ext4!!.copy(i.node!!, out) }
+        fun copy(i: Item, out: OutputStream) {
+            when {
+                erofs != null -> erofs.copy(i.enode!!, out)
+                f2fs != null -> f2fs.copy(i.fnode!!, out)
+                else -> ext4!!.copy(i.node!!, out)
+            }
+        }
 
-        fun systemAsRoot(): Boolean =
-            if (erofs != null) AbLayout.isSystemAsRoot(erofs.lookup("init")?.type, erofs.lookup("system")?.type,
+        fun systemAsRoot(): Boolean = when {
+            erofs != null -> AbLayout.isSystemAsRoot(erofs.lookup("init")?.type, erofs.lookup("system")?.type,
                 erofs.lookup("system/build.prop") != null, erofs.lookup("system/framework") != null)
-            else AbLayout.isSystemAsRoot(ext4!!)
+            f2fs != null -> AbLayout.isSystemAsRoot(f2fs.lookup("init")?.type, f2fs.lookup("system")?.type,
+                f2fs.lookup("system/build.prop") != null, f2fs.lookup("system/framework") != null)
+            else -> AbLayout.isSystemAsRoot(ext4!!)
+        }
     }
 
     private fun openFs(src: ChannelSource): ImgFs = when {
-        ErofsReader.probe(src) -> ImgFs(ErofsReader(src), null)
-        Ext4Reader.probe(src) -> ImgFs(null, Ext4Reader(src))
-        else -> throw OtaException("the updated partition is neither EROFS nor ext4. Nothing was changed.")
+        ErofsReader.probe(src) -> ImgFs(ErofsReader(src), null, null)
+        F2fsReader.probe(src) -> ImgFs(null, F2fsReader(src), null)
+        Ext4Reader.probe(src) -> ImgFs(null, null, Ext4Reader(src))
+        else -> throw OtaException("the updated partition is neither EROFS, F2FS nor ext4. Nothing was changed.")
     }
 
     private class OldFile(val size: Long, val sha1: String)

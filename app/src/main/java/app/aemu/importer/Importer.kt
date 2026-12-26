@@ -623,7 +623,7 @@ class Importer(
     private fun isSquashFs(h: ByteArray) = h.size >= 4 &&
         (String(h, 0, 4, Charsets.ISO_8859_1).let { it == "hsqs" || it == "sqsh" })
 
-    /** ext4 / EROFS / UBIFS / YAFFS2: walks only until the first marker. */
+    /** ext4 / EROFS / F2FS / UBIFS / YAFFS2: walks only until the first marker. */
     private fun systemTree(src: RandomSource): Boolean {
         var found = false
         try {
@@ -633,6 +633,9 @@ class Importer(
                     fs.walk { path, _ -> if (path in SYSTEM_MARKERS) { found = true; throw FirstEntry() } }
                 }
                 ErofsReader.probe(src) -> ErofsReader(src).let { fs ->
+                    found = SYSTEM_MARKERS.any { fs.lookup(it) != null }
+                }
+                F2fsReader.probe(src) -> F2fsReader(src).let { fs ->
                     found = SYSTEM_MARKERS.any { fs.lookup(it) != null }
                 }
                 UbiFsReader.probe(src) -> UbiFsReader(src).walk { path, _ -> if (path in SYSTEM_MARKERS) { found = true; throw FirstEntry() } }
@@ -856,7 +859,7 @@ class Importer(
                 stage(src, name, role, depth)
             // an image no name says anything about: a system partition if its file system says so
             SparseSource.probe(src) || Ext4Reader.probe(src) || MotoImage.probe(src) || UbiFsReader.probe(src) ||
-                Yaffs2Reader.probe(src) || ErofsReader.probe(src) -> stage(src, name, role, depth, Part.SYSTEM)
+                Yaffs2Reader.probe(src) || ErofsReader.probe(src) || F2fsReader.probe(src) -> stage(src, name, role, depth, Part.SYSTEM)
             // Compression signatures win over misleading suffixes (a gzip file named *.tgz.tar is not a plain tar).
             // gzip / xz / lzma / bz2 / zstd / brotli; lz4 is handled further down (a recovery may be lz4-framed).
             codec != null -> importCompressed(ImageCodecs.open(codec, streamOf(src)), name, depth)
@@ -1333,7 +1336,7 @@ class Importer(
                 val h = head(e, 8)
                 if (String(h, Charsets.ISO_8859_1) == "ANDROID!" || (h[0].toInt() == 0x7f && h[1] == 'E'.code.toByte())) continue
                 val s = slice(e)
-                if (SparseSource.probe(s) || Ext4Reader.probe(s) || Yaffs2Reader.probe(s) || UbiFsReader.probe(s) || ErofsReader.probe(s)) fsEntries.add(e)
+                if (SparseSource.probe(s) || Ext4Reader.probe(s) || Yaffs2Reader.probe(s) || UbiFsReader.probe(s) || ErofsReader.probe(s) || F2fsReader.probe(s)) fsEntries.add(e)
             }
             fsEntries.firstOrNull { looksLikeSystem(slice(it)) }
         }
@@ -1456,7 +1459,7 @@ class Importer(
             val h = head(p, 8)
             if (String(h, Charsets.ISO_8859_1) == "ANDROID!" || (h[0].toInt() == 0x7f && h[1] == 'E'.code.toByte())) return@filter false
             val s = slice(p)
-            SparseSource.probe(s) || Ext4Reader.probe(s) || Yaffs2Reader.probe(s) || UbiFsReader.probe(s) || ErofsReader.probe(s)
+            SparseSource.probe(s) || Ext4Reader.probe(s) || Yaffs2Reader.probe(s) || UbiFsReader.probe(s) || ErofsReader.probe(s) || F2fsReader.probe(s)
         }
         // Added 2026-12-20: Kirin packages name their packets; SYSTEM has id 0x0d000000 there, not 0
         val systemPacket = fsParts.firstOrNull { it.name == "SYSTEM" }
@@ -1528,6 +1531,9 @@ class Importer(
         else if (ErofsReader.probe(s)) ErofsReader(s).let { fs ->
             for (n in listOf("xml", "etc", "app", "priv-app", "lib", "framework", "overlay", "media", "build.prop")) if (fs.lookup(n) != null) names.add(n)
         }
+        else if (F2fsReader.probe(s)) F2fsReader(s).let { fs ->
+            for (n in listOf("xml", "etc", "app", "priv-app", "lib", "framework", "overlay", "media", "build.prop")) if (fs.lookup(n) != null) names.add(n)
+        }
         names.toList()
     }.getOrDefault(emptyList())
 
@@ -1574,6 +1580,9 @@ class Importer(
         else if (ErofsReader.probe(s)) ErofsReader(s).let { fs ->
             found = fs.lookup("lib/libcutils.so") != null || fs.lookup("lib64/libcutils.so") != null || fs.lookup("lib/hw") != null
         }
+        else if (F2fsReader.probe(s)) F2fsReader(s).let { fs ->
+            found = fs.lookup("lib/libcutils.so") != null || fs.lookup("lib64/libcutils.so") != null || fs.lookup("lib/hw") != null
+        }
         found && !isSystem
     }.getOrDefault(false)
 
@@ -1585,6 +1594,9 @@ class Importer(
         // system-as-root (Android 9+ Huawei): init, sbin/ ... at the top, the system tree under system/
         else if (Ext4Reader.probe(s)) Ext4Reader(s).walk { path, _ -> if (path == "build.prop" || path == "framework" || path == "system/build.prop") found = true }
         else if (ErofsReader.probe(s)) ErofsReader(s).let { fs ->
+            found = fs.lookup("build.prop") != null || fs.lookup("framework") != null || fs.lookup("system/build.prop") != null
+        }
+        else if (F2fsReader.probe(s)) F2fsReader(s).let { fs ->
             found = fs.lookup("build.prop") != null || fs.lookup("framework") != null || fs.lookup("system/build.prop") != null
         }
         found
@@ -2346,10 +2358,10 @@ class Importer(
     private fun isGsiCandidate(base: String, m: Member): Boolean =
         base.endsWith(".img", true) && (m.size < 0 || m.size >= (1L shl 20)) && !NOT_SYSTEM_IMG.containsMatchIn(base)
 
-    /** Sparse, ext2/3/4 or EROFS by the first bytes: anything else is not worth unpacking an entry for. */
+    /** Sparse, ext2/3/4, EROFS or F2FS by the first bytes: anything else is not worth unpacking an entry for. */
     private fun looksLikeFilesystemHead(h: ByteArray): Boolean {
         fun at(o: Int, vararg v: Int) = o + v.size <= h.size && v.indices.all { (h[o + it].toInt() and 255) == v[it] }
-        return at(0, 0x3a, 0xff, 0x26, 0xed) || at(1080, 0x53, 0xef) || at(1024, 0xe2, 0xe1, 0xf5, 0xe0)
+        return at(0, 0x3a, 0xff, 0x26, 0xed) || at(1080, 0x53, 0xef) || at(1024, 0xe2, 0xe1, 0xf5, 0xe0) || at(1024, 0x10, 0x20, 0xf5, 0xf2)
     }
 
     /** True when the member is a filesystem image with build.prop at its top, in system/ or in system/system/. Never throws (but cancelling). */
@@ -2361,6 +2373,8 @@ class Importer(
             when {
                 Ext4Reader.probe(src) -> Ext4Reader(src).let { fs -> GSI_PROP_PATHS.any { fs.lookup(it)?.isFile == true } }
                 ErofsReader.probe(src) -> ErofsReader(src) { if (cancelled) throw IOException("cancelled") }
+                    .let { fs -> GSI_PROP_PATHS.any { fs.lookup(it)?.type == 1 } }
+                F2fsReader.probe(src) -> F2fsReader(src) { if (cancelled) throw IOException("cancelled") }
                     .let { fs -> GSI_PROP_PATHS.any { fs.lookup(it)?.type == 1 } }
                 else -> false
             }
@@ -2404,6 +2418,22 @@ class Importer(
             }
             ErofsReader.probe(src) -> {
                 val fs = ErofsReader(src) { if (cancelled) throw IOException("cancelled") }
+                val props = readBuildProp { path ->
+                    fs.lookup(path)?.takeIf { it.type == 1 && it.size in 1..PartitionChoice.MAX_PROP_BYTES.toLong() }?.let {
+                        val out = java.io.ByteArrayOutputStream(it.size.toInt())
+                        fs.copy(it, out)
+                        String(out.toByteArray(), Charsets.UTF_8)
+                    }
+                }
+                if (props != null) Inspected(false, props)
+                else {
+                    var any = false
+                    try { fs.walk { _, _ -> any = true; throw FirstEntry() } } catch (_: FirstEntry) {}
+                    Inspected(!any, null)
+                }
+            }
+            F2fsReader.probe(src) -> {
+                val fs = F2fsReader(src) { if (cancelled) throw IOException("cancelled") }
                 val props = readBuildProp { path ->
                     fs.lookup(path)?.takeIf { it.type == 1 && it.size in 1..PartitionChoice.MAX_PROP_BYTES.toLong() }?.let {
                         val out = java.io.ByteArrayOutputStream(it.size.toInt())
@@ -3688,6 +3718,7 @@ class Importer(
         if (UbiFsReader.probe(src)) { importUbifs(src, mount); return }
         if (Yaffs2Reader.probe(src)) { importYaffs2(src, mount); return }
         if (ErofsReader.probe(src)) { importErofs(src, mount); return }
+        if (F2fsReader.probe(src)) { importF2fs(src, mount); return }
         if (!Ext4Reader.probe(src)) { importOtherFilesystem(src, mount, keep = mount == "system" && src === source); return }
         val fs = Ext4Reader(src) { if (cancelled) throw IOException("cancelled") }
         // Android 7+ A/B ("system-as-root"): the partition IS the root file system, /system is a folder in it.
@@ -3767,7 +3798,7 @@ class Importer(
             FirmwareToolset.detect(headFile)
         } finally { headFile.delete() }
         if (kind != "SQUASHFS" && kind != "RFS" && kind != "XSR")
-            throw LocalizedIOException("unrecognized filesystem for $mount (expected ext4, YAFFS2, UBIFS, SquashFS or RFS)", R.string.imp_unrecognized_filesystem_for_expected_ext_yaf, mount)
+            throw LocalizedIOException("unrecognized filesystem for $mount (expected ext4, EROFS, F2FS, YAFFS2, UBIFS, SquashFS or RFS)", R.string.imp_unrecognized_filesystem_for_expected_ext_yaf, mount)
         val fsName = if (kind == "SQUASHFS") "SquashFS" else "RFS"
         onProgress(lt(R.string.imp_reading_image, mount, fsName), -1f)
         val dir = File(tmp, "fs-${System.nanoTime()}").apply { mkdirs() }
@@ -4073,6 +4104,70 @@ class Importer(
         }
         if (mount == "system") gotSystem = true
         log("EROFS $mount: $n objects")
+    }
+
+    /**
+     * F2FS partition (e.g. Samsung Galaxy S22-era read-only F2FS images inside super.img): supports standard and
+     * `F2FS_FEATURE_RO` images, inline data/dentries, extra attributes, and LZ4/ZSTD/LZO cluster compression.
+     * A system partition that is the root file system (init + system/) is laid out like the ext4/EROFS system-as-root case.
+     */
+    private fun importF2fs(src: RandomSource, mount: String) {
+        onProgress("Reading image $mount (F2FS)", -1f)
+        val fs = F2fsReader(src) { if (cancelled) throw IOException("cancelled") }
+        val asRoot = mount == "system" && runCatching {
+            AbLayout.isSystemAsRoot(fs.lookup("init")?.type, fs.lookup("system")?.type,
+                fs.lookup("system/build.prop") != null, fs.lookup("system/framework") != null)
+        }.getOrDefault(false)
+        if (asRoot) { systemAsRoot = true; log("image system: system-as-root layout (root file system in the partition)") }
+        var n = 0
+        val fileTasks = ArrayList<Pair<String, F2fsReader.Node>>()
+        fs.walk { path, node ->
+            if (mount == "system" && isCareMapMetadata(path)) return@walk
+            if (asRoot && AbLayout.skipRootEntry(path, node.type == 1, node.type == 2)) return@walk
+            val rel = if (asRoot) path else "$mount/$path"
+            val f = FirmwareContainers.destination(root, rel)
+            when (node.type) {
+                3 -> { if (!f.isDirectory && !f.mkdirs()) throw IOException("cannot create $rel") }
+                2 -> {
+                    val target = if (node.target.startsWith("/")) node.target.trimStart('/')
+                        else rel.substringBeforeLast('/', "") + "/" + node.target
+                    val normalized = java.nio.file.Paths.get(target).normalize().toString()
+                    if (node.target.isEmpty() || normalized == ".." || normalized.startsWith("../"))
+                        throw IOException("F2FS symlink escapes guest root: $rel")
+                    symlinks.add(node.target to "/$rel")
+                }
+                1 -> fileTasks.add(path to node)
+            }
+            if (++n % 4 == 0) progressTimed("$mount: ${path.substringAfterLast('/')}", -1f)
+        }
+        fun extractOne(path: String, node: F2fsReader.Node): Long {
+            val rel = if (asRoot) path else "$mount/$path"
+            val f = FirmwareContainers.destination(root, rel)
+            f.parentFile?.mkdirs()
+            // Links are only created by finishTree, after all file bytes.
+            if (isLink(f)) throw IOException("F2FS destination is a symlink: $rel")
+            f.outputStream().buffered(1 shl 20).use { fs.copy(node, it) }
+            applyMode(f, fs.fileMode(node) and 0xfff)
+            return f.length()
+        }
+        val lengths = LongArray(fileTasks.size)
+        val errors = arrayOfNulls<Throwable>(fileTasks.size)
+        runFilesParallel(fileTasks.size) { from, to, failed ->
+            for (i in from until to) {
+                if (failed.get()) return@runFilesParallel
+                try {
+                    if (cancelled) throw IOException("cancelled")
+                    lengths[i] = extractOne(fileTasks[i].first, fileTasks[i].second)
+                } catch (err: Throwable) { errors[i] = err; failed.set(true); return@runFilesParallel }
+            }
+        }
+        for (i in fileTasks.indices) {
+            errors[i]?.let { throw it }
+            files++; bytes += lengths[i]
+            if (i % 4 == 0) progressTimed("$mount: ${fileTasks[i].first.substringAfterLast('/')}", -1f)
+        }
+        if (mount == "system") gotSystem = true
+        log("F2FS $mount: $n objects")
     }
 
     // "ramdisk.img" is how Google's SDK system images (clockwork_sdk, sysimg_*) ship the root fs: a gzip'd cpio next to system.img
