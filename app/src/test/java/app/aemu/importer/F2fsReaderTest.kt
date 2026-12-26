@@ -241,18 +241,18 @@ class F2fsReaderTest {
     }
 
     @Test
-    fun decompressesLz4AndLzoClustersIncludingCrossNodeBoundaryAndReleasedBlocks() {
+    fun decompressesLz4AndLzoClustersWithClusterAlignedNodeBoundaries() {
         val b = F2fsBuilder(
             feature = F2FS_FEATURE_EXTRA_ATTR or F2FS_FEATURE_COMPRESSION or F2FS_FEATURE_RO,
             segCountSsa = 0,
             extraIsize = 36,
             inlineXattr = true,
         )
-        // With extraIsize=36 and default inline_xattr=50:
-        // addrsCount = (4096 - 24 - 20 - 50*4 - (360 + 36)) / 4 = (3852 - 396) / 4 = 864.
-        // 864 is divisible by 4! Let's use extraIsize=40 (863 addrs) so cluster 215 (blocks 860..863)
-        // has 3 blocks in inode.i_addr (860, 861, 862) and 1 block in direct node i_nid[0][0] (863)!
-        val bCross = F2fsBuilder(
+        // With extraIsize=40 and default inline_xattr=50:
+        // raw addrsCount = (4096 - 24 - 20 - 50*4 - (360 + 40)) / 4 = 863.
+        // Linux addrs_per_page(inode, true) aligns down to cluster_size (4): 863 -> 860, so slots 860..862
+        // in the inode are unused padding and cluster 215 (blocks 860..863) lives at direct node i_nid[0][0..3].
+        val bAligned = F2fsBuilder(
             feature = F2FS_FEATURE_EXTRA_ATTR or F2FS_FEATURE_COMPRESSION or F2FS_FEATURE_RO,
             segCountSsa = 0,
             extraIsize = 40,
@@ -303,25 +303,120 @@ class F2fsReaderTest {
         assertArrayEquals(expectedLz4, copyBytes(r, r.lookup("libart.so")!!))
         assertArrayEquals(lzoPlain.copyOf(12345), copyBytes(r, r.lookup("framework.jar")!!))
 
-        // Cross-node-boundary compressed cluster: 863 addrs in inode, so cluster 215 (blocks 860..863)
-        // spans inode.i_addr[860..862] and directNode[0] (logical block 863)!
-        val crossPlain = ByteArray(clusterBytes) { i -> ('Z'.code - (i % 26)).toByte() }
-        val crossFileSize = 864L * 4096L
-        bCross.addCrossBoundaryCompressedFile(
-            parentIno = bCross.rootIno,
-            name = "cross.bin",
-            fileSize = crossFileSize,
-            crossClusterIndex = 215,
-            compressedData = lz4CompressSimple(crossPlain),
+        // Unaligned inode addrsCount (863): ALIGN_DOWN(863, 4) = 860, so cluster 215 (blocks 860..863)
+        // sits in directNode[0][0..3] rather than spanning inode[860..862] + directNode[0][0].
+        val alignedPlain = ByteArray(clusterBytes) { i -> ('Z'.code - (i % 26)).toByte() }
+        val alignedFileSize = 864L * 4096L
+        bAligned.addMultiNodeCompressedFile(
+            parentIno = bAligned.rootIno,
+            name = "aligned.bin",
+            fileSize = alignedFileSize,
+            logClusterSize = 2,
+            clusters = mapOf(215L to ClusterSpec.Compressed(lz4CompressSimple(alignedPlain))),
         )
-        val rCross = F2fsReader(memSource(bCross.build()))
-        val actualCross = copyBytes(rCross, rCross.lookup("cross.bin")!!)
-        assertEquals(crossFileSize.toInt(), actualCross.size)
-        // First 215 clusters are sparse zeros, cluster 215 matches crossPlain
+        val rAligned = F2fsReader(memSource(bAligned.build()))
+        val actualAligned = copyBytes(rAligned, rAligned.lookup("aligned.bin")!!)
+        assertEquals(alignedFileSize.toInt(), actualAligned.size)
         for (i in 0 until 215 * clusterBytes) {
-            if (actualCross[i].toInt() != 0) throw AssertionError("Expected 0 at $i")
+            if (actualAligned[i].toInt() != 0) throw AssertionError("Expected 0 at $i")
         }
-        assertArrayEquals(crossPlain, actualCross.copyOfRange(215 * clusterBytes, 216 * clusterBytes))
+        assertArrayEquals(alignedPlain, actualAligned.copyOfRange(215 * clusterBytes, 216 * clusterBytes))
+    }
+
+    @Test
+    fun readsLargeCompressedFilesAcrossAlignedDirectAndIndirectNodes() {
+        // Reproduces Samsung Galaxy S22+ F2FS_FEATURE_RO + F2FS_FEATURE_COMPRESSION layout:
+        // extraIsize=36, default inline_xattr=50 -> inoAddrs = 864 (aligned to 4 and 16),
+        // while DEF_ADDRS_PER_BLOCK = 1018 is NOT aligned to 4 (ALIGN_DOWN(1018, 4) = 1016,
+        // leaving slots 1016..1017 unused in every direct node) nor to 16 (ALIGN_DOWN(1018, 16) = 1008).
+        val b = F2fsBuilder(
+            feature = F2FS_FEATURE_EXTRA_ATTR or F2FS_FEATURE_COMPRESSION or F2FS_FEATURE_RO,
+            segCountSsa = 0,
+            extraIsize = 36,
+            inlineXattr = true,
+        )
+
+        // logClusterSize = 2 (4 blocks = 16 KiB per cluster), directAddrs = 1016:
+        // - inode:     blocks 0..863      (clusters 0..215)
+        // - i_nid[0]:  blocks 864..1879   (clusters 216..469; tail cluster 469 = slots 1012..1015)
+        // - i_nid[1]:  blocks 1880..2895  (clusters 470..723; > 7.70 MB, e.g. surfaceflinger / runtime.apex)
+        // - i_nid[2]:  blocks 2896..      (dnode 0: clusters 724..977; dnode 1: clusters 978..1231, > 16 MB)
+        val cBytes4 = 4 * 4096
+        val cIno = ByteArray(cBytes4) { i -> ('A'.code + (i % 16)).toByte() }
+        val cD0Tail = ByteArray(cBytes4) { i -> ('a'.code + (i % 26)).toByte() }
+        val cD1Head = ByteArray(cBytes4) { i -> ((i * 53 + 11) and 0xff).toByte() } // raw cluster in compressed inode (e.g. .apex)
+        val cD1Tail = ByteArray(cBytes4) { i -> ('0'.code + (i % 10)).toByte() }
+        val cInd0 = ByteArray(cBytes4) { i -> ('K'.code + (i % 16)).toByte() }
+        val cInd1 = ByteArray(cBytes4) { i -> ((i * 97 + 3) and 0xff).toByte() } // raw tail in indirect dnode 1 (e.g. ZIP EOCD)
+
+        val expected4 = mapOf(
+            0L to cIno,
+            469L to cD0Tail,
+            470L to cD1Head,
+            723L to cD1Tail,
+            724L to cInd0,
+            978L to cInd1,
+        )
+        val size4 = 978L * cBytes4 + 12345L // partial tail cluster in indirect dnode 1
+        b.addMultiNodeCompressedFile(
+            parentIno = b.rootIno,
+            name = "com.android.runtime.apex",
+            fileSize = size4,
+            logClusterSize = 2,
+            clusters = mapOf(
+                0L to ClusterSpec.Compressed(lz4CompressSimple(cIno)),
+                469L to ClusterSpec.Compressed(lz4CompressSimple(cD0Tail)),
+                470L to ClusterSpec.Raw(cD1Head),
+                723L to ClusterSpec.Compressed(lz4CompressSimple(cD1Tail)),
+                724L to ClusterSpec.Compressed(lz4CompressSimple(cInd0)),
+                978L to ClusterSpec.Raw(cInd1),
+            ),
+        )
+
+        // logClusterSize = 4 (16 blocks = 64 KiB per cluster), directAddrs = ALIGN_DOWN(1018, 16) = 1008:
+        // - inode:    blocks 0..863    (clusters 0..53)
+        // - i_nid[0]: blocks 864..1871 (clusters 54..116)
+        // - i_nid[1]: blocks 1872..    (cluster 117 starts at i_nid[1][0..15])
+        val cBytes16 = 16 * 4096
+        val c16D1 = ByteArray(cBytes16) { i -> ('M'.code + (i % 16)).toByte() }
+        val size16 = 117L * cBytes16 + 5000L
+        b.addMultiNodeCompressedFile(
+            parentIno = b.rootIno,
+            name = "cluster16.bin",
+            fileSize = size16,
+            logClusterSize = 4,
+            clusters = mapOf(117L to ClusterSpec.Compressed(lz4CompressSimple(c16D1))),
+        )
+
+        // Directory with inherited F2FS_COMPR_FL must still be read normally (not treated as compressed file)
+        val comprDir = b.addDir(b.rootIno, "compr_dir", flags = F2FS_COMPR_FL)
+        b.addInlineFile(comprDir, "child.txt", "ok".toByteArray(), 0x81a4)
+
+        val r = F2fsReader(memSource(b.build()))
+
+        val actual4 = copyBytes(r, r.lookup("com.android.runtime.apex")!!)
+        assertEquals(size4.toInt(), actual4.size)
+        for (ci in 0L..978L) {
+            val start = (ci * cBytes4).toInt()
+            val end = minOf(actual4.size, start + cBytes4)
+            val exp = expected4[ci]
+            if (exp == null) {
+                for (p in start until end) {
+                    if (actual4[p].toInt() != 0) throw AssertionError("Expected 0 at cluster=$ci offset=${p - start}")
+                }
+            } else {
+                assertArrayEquals("cluster=$ci", exp.copyOf(end - start), actual4.copyOfRange(start, end))
+            }
+        }
+
+        val actual16 = copyBytes(r, r.lookup("cluster16.bin")!!)
+        assertEquals(size16.toInt(), actual16.size)
+        for (p in 0 until (117 * cBytes16)) {
+            if (actual16[p].toInt() != 0) throw AssertionError("Expected 0 at $p")
+        }
+        assertArrayEquals(c16D1.copyOf(5000), actual16.copyOfRange(117 * cBytes16, actual16.size))
+
+        assertEquals("ok", String(copyBytes(r, r.lookup("compr_dir/child.txt")!!), Charsets.UTF_8))
     }
 
     @Test
@@ -686,12 +781,13 @@ class F2fsReaderTest {
             return ino
         }
 
-        fun addCrossBoundaryCompressedFile(
+        fun addMultiNodeCompressedFile(
             parentIno: Int,
             name: String,
             fileSize: Long,
-            crossClusterIndex: Int,
-            compressedData: ByteArray,
+            logClusterSize: Int,
+            clusters: Map<Long, ClusterSpec>,
+            algo: Int = COMPRESS_LZ4,
         ): Int {
             val ino = nextIno++
             val inoBlk = allocBlock()
@@ -701,42 +797,90 @@ class F2fsReaderTest {
                 inlineFlags = baseInlineFlags(),
                 size = fileSize,
                 flags = F2FS_COMPR_FL,
-                comprAlgo = COMPRESS_LZ4,
-                logClusterSize = 2,
+                comprAlgo = algo,
+                logClusterSize = logClusterSize,
             )
             val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-            val dnodeNid = nextIno++
-            val dnodeRaw = ByteArray(blockSize)
-            val dnodeBb = ByteBuffer.wrap(dnodeRaw).order(ByteOrder.LITTLE_ENDIAN)
+            val clusterSize = 1 shl logClusterSize
+            val clusterMask = -clusterSize
+            val inoAddrs = (addrsCount and clusterMask).toLong()
+            val directAddrs = (((blockSize - 24) / 4) and clusterMask).toLong()
+            val d0End = inoAddrs + directAddrs
+            val d1End = d0End + directAddrs
+            val nidBase = blockSize - 24 - 20
 
-            val cbuf = wrapCompressHeader(compressedData)
-            // Pad cbuf to 3 blocks so the 3rd data block lands in direct node slot 0 (logical block 863)!
-            val physBlks = IntArray(3) { i ->
-                val dblk = allocBlock()
-                val blk = ByteArray(blockSize)
-                val start = i * blockSize
-                if (start < cbuf.size) cbuf.copyInto(blk, 0, start, minOf(cbuf.size, start + blockSize))
-                putBlock(dblk, blk)
-                dblk
+            val directNodes = HashMap<Int, ByteArray>()
+            val indNodes = HashMap<Int, ByteArray>()
+
+            fun getOrCreateNode(map: HashMap<Int, ByteArray>, existingNid: Int, writeNid: (Int) -> Unit): ByteArray {
+                if (existingNid > 0) return map[existingNid]!!
+                val nid = nextIno++
+                val arr = ByteArray(blockSize)
+                map[nid] = arr
+                writeNid(nid)
+                return arr
             }
 
-            val baseLblk = crossClusterIndex * 4
-            val vals = intArrayOf(COMPRESS_ADDR, physBlks[0], physBlks[1], physBlks[2])
-            for (k in 0 until 4) {
-                val lblk = baseLblk + k
-                if (lblk < addrsCount) {
-                    bb.putInt(addrsStart + lblk * 4, vals[k])
-                } else {
-                    dnodeBb.putInt((lblk - addrsCount) * 4, vals[k])
+            fun putAddr(lblk: Long, value: Int) {
+                when {
+                    lblk < inoAddrs -> bb.putInt(addrsStart + lblk.toInt() * 4, value)
+                    lblk < d0End -> {
+                        val dn = getOrCreateNode(directNodes, bb.getInt(nidBase)) { bb.putInt(nidBase, it) }
+                        ByteBuffer.wrap(dn).order(ByteOrder.LITTLE_ENDIAN)
+                            .putInt((lblk - inoAddrs).toInt() * 4, value)
+                    }
+                    lblk < d1End -> {
+                        val dn = getOrCreateNode(directNodes, bb.getInt(nidBase + 4)) { bb.putInt(nidBase + 4, it) }
+                        ByteBuffer.wrap(dn).order(ByteOrder.LITTLE_ENDIAN)
+                            .putInt((lblk - d0End).toInt() * 4, value)
+                    }
+                    else -> {
+                        val rel = lblk - d1End
+                        val dnIdx = (rel / directAddrs).toInt()
+                        val bIdx = (rel % directAddrs).toInt()
+                        val ind = getOrCreateNode(indNodes, bb.getInt(nidBase + 8)) { bb.putInt(nidBase + 8, it) }
+                        val indBb = ByteBuffer.wrap(ind).order(ByteOrder.LITTLE_ENDIAN)
+                        val dn = getOrCreateNode(directNodes, indBb.getInt(dnIdx * 4)) { indBb.putInt(dnIdx * 4, it) }
+                        ByteBuffer.wrap(dn).order(ByteOrder.LITTLE_ENDIAN).putInt(bIdx * 4, value)
+                    }
                 }
             }
-            val nidBase = blockSize - 24 - 20
-            bb.putInt(nidBase, dnodeNid)
 
-            val dnodeBlk = allocBlock()
-            putBlock(dnodeBlk, dnodeRaw)
-            registerNode(dnodeNid, dnodeBlk)
+            for ((clusterIdx, spec) in clusters) {
+                val baseLblk = clusterIdx * clusterSize
+                when (spec) {
+                    is ClusterSpec.Compressed -> {
+                        val cbuf = wrapCompressHeader(spec.data)
+                        val physCount = (cbuf.size + blockSize - 1) / blockSize
+                        require(physCount < clusterSize)
+                        putAddr(baseLblk, COMPRESS_ADDR)
+                        for (i in 0 until physCount) {
+                            val dblk = allocBlock()
+                            val blk = ByteArray(blockSize)
+                            cbuf.copyInto(blk, 0, i * blockSize, minOf(cbuf.size, (i + 1) * blockSize))
+                            putBlock(dblk, blk)
+                            putAddr(baseLblk + 1 + i, dblk)
+                        }
+                    }
+                    is ClusterSpec.Raw -> {
+                        for (i in 0 until clusterSize) {
+                            val dblk = allocBlock()
+                            val blk = ByteArray(blockSize)
+                            spec.data.copyInto(blk, 0, i * blockSize, minOf(spec.data.size, (i + 1) * blockSize))
+                            putBlock(dblk, blk)
+                            putAddr(baseLblk + i, dblk)
+                        }
+                    }
+                }
+            }
 
+            for (map in listOf(directNodes, indNodes)) {
+                for ((nid, arr) in map) {
+                    val nb = allocBlock()
+                    putBlock(nb, arr)
+                    registerNode(nid, nb)
+                }
+            }
             putBlock(inoBlk, raw)
             registerNode(ino, inoBlk)
             dirChildren[parentIno]!!.add(name to ino)
