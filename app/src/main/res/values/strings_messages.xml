@@ -165,7 +165,7 @@
     <string name="imp_nested_archive_depth_exceeded">nested archive depth exceeded</string>
     <string name="imp_rar_entry_failed_to_unpack_the">RAR entry \'%1$s\' failed to unpack (%2$s); the archive may be damaged or the RAR decoder (junrar) is too old</string>
     <string name="imp_image_parts_that_are_not_a">%1$s: %2$s image parts that are not a sparse set</string>
-    <string name="imp_unrecognized_filesystem_for_expected_ext_yaf">unrecognized filesystem for %1$s (expected ext4, YAFFS2, UBIFS, SquashFS or RFS)</string>
+    <string name="imp_unrecognized_filesystem_for_expected_ext_yaf">unrecognized filesystem for %1$s (expected ext4, EROFS, F2FS, YAFFS2, UBIFS, SquashFS or RFS)</string>
     <string name="imp_image_produced_no_files">%1$s image produced no files</string>
     <string name="imp_cannot_create">cannot create %1$s</string>
     <string name="imp_yaffs_symlink_escapes_guest_root">YAFFS2 symlink escapes guest root</string>

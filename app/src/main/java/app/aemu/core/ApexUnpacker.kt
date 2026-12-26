@@ -4,6 +4,7 @@ import android.system.Os
 import app.aemu.importer.ChannelSource
 import app.aemu.importer.ErofsImage
 import app.aemu.importer.Ext4Reader
+import app.aemu.importer.F2fsReader
 import java.io.File
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
@@ -77,34 +78,49 @@ object ApexUnpacker {
                     val src = ChannelSource(ch)
                     val links = ArrayList<Pair<String, File>>()
                     home.mkdirs()
-                    // (17: the payload of com.android.virt is EROFS)
-                    if (!Ext4Reader.probe(src)) (runCatching { ErofsImage(src) }.getOrNull() ?: error("payload is neither ext4 nor EROFS"))
-                        .walk { path, isDir, link, mode, _, data ->
-                            val f = File(home, path.trimStart('/'))
+                    // (17: the payload of com.android.virt is EROFS; some Samsung builds ship F2FS payloads)
+                    when {
+                        Ext4Reader.probe(src) -> Ext4Reader(src).let { fs -> fs.walk { path, node ->
+                            val f = File(home, path)
                             when {
-                                isDir -> f.mkdirs()
-                                link != null -> links.add(link to f)
-                                data != null -> {
+                                node.isDir -> f.mkdirs()
+                                node.isLink -> links.add(fs.linkTarget(node) to f)
+                                node.isFile -> {
                                     f.parentFile?.mkdirs()
-                                    data().use { i -> f.outputStream().use { o -> i.copyTo(o, 1 shl 20) } }
+                                    f.outputStream().buffered(1 shl 20).use { fs.copy(node, it) }
                                     f.setReadable(true, false)
-                                    if (mode and 0x49 != 0) f.setExecutable(true, false)
+                                    if (node.perm and 0x49 != 0) f.setExecutable(true, false)
                                 }
                             }
-                        }
-                    else Ext4Reader(src).let { fs -> fs.walk { path, node ->
-                        val f = File(home, path)
-                        when {
-                            node.isDir -> f.mkdirs()
-                            node.isLink -> links.add(fs.linkTarget(node) to f)
-                            node.isFile -> {
-                                f.parentFile?.mkdirs()
-                                f.outputStream().buffered(1 shl 20).use { fs.copy(node, it) }
-                                f.setReadable(true, false)
-                                if (node.perm and 0x49 != 0) f.setExecutable(true, false)
+                        } }
+                        F2fsReader.probe(src) -> F2fsReader(src).let { fs -> fs.walk { path, node ->
+                            val f = File(home, path)
+                            when (node.type) {
+                                3 -> f.mkdirs()
+                                2 -> links.add(node.target to f)
+                                1 -> {
+                                    f.parentFile?.mkdirs()
+                                    f.outputStream().buffered(1 shl 20).use { fs.copy(node, it) }
+                                    f.setReadable(true, false)
+                                    if ((fs.fileMode(node) and 0x49) != 0) f.setExecutable(true, false)
+                                }
                             }
-                        }
-                    } }
+                        } }
+                        else -> (runCatching { ErofsImage(src) }.getOrNull() ?: error("payload is neither ext4, F2FS nor EROFS"))
+                            .walk { path, isDir, link, mode, _, data ->
+                                val f = File(home, path.trimStart('/'))
+                                when {
+                                    isDir -> f.mkdirs()
+                                    link != null -> links.add(link to f)
+                                    data != null -> {
+                                        f.parentFile?.mkdirs()
+                                        data().use { i -> f.outputStream().use { o -> i.copyTo(o, 1 shl 20) } }
+                                        f.setReadable(true, false)
+                                        if (mode and 0x49 != 0) f.setExecutable(true, false)
+                                    }
+                                }
+                            }
+                    }
                     for ((target, f) in links) runCatching {
                         f.parentFile?.mkdirs()
                         // a link to an absolute guest path: relative to the image root, where the host resolves it

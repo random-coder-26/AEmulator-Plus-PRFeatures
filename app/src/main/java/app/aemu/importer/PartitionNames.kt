@@ -15,10 +15,10 @@ package app.aemu.importer
  * system-tree directories.
  */
 internal object PartitionNames {
-    private val SYSTEM = Regex("(?i)system(\\.ext4)?\\.img(\\.ext4)?|system\\.ext[234]|system_image\\.img|system\\.raw\\.img|system\\.rfs|factoryfs(\\.img|\\.rfs)?|system_signed(\\.img)?|system_a\\.(img|bin)")
+    private val SYSTEM = Regex("(?i)system(\\.ext4|\\.erofs|\\.f2fs)?\\.img(\\.ext4|\\.erofs|\\.f2fs)?|system\\.(ext[234]|erofs|f2fs)|system_image\\.img|system\\.raw\\.img|system\\.rfs|factoryfs(\\.img|\\.rfs)?|system_signed(\\.img)?|system_a\\.(img|bin)")
     private val BOOT = Regex("(?i)boot(\\.img|_signed(\\.img)?)|boot_a\\.(img|bin)")
-    private val OEM = Regex("(?i)oem(\\.ext4)?\\.img(\\.ext4)?|oem\\.ext[234]|oem_signed(\\.img)?|oem\\.rfs|oem_a\\.(img|bin)")
-    private val VENDOR = Regex("(?i)vendor(\\.ext4)?\\.img(\\.ext4)?|vendor\\.ext[234]|vendor_a\\.(img|bin)")
+    private val OEM = Regex("(?i)oem(\\.ext4|\\.erofs|\\.f2fs)?\\.img(\\.ext4|\\.erofs|\\.f2fs)?|oem\\.(ext[234]|erofs|f2fs)|oem_signed(\\.img)?|oem\\.rfs|oem_a\\.(img|bin)")
+    private val VENDOR = Regex("(?i)vendor(\\.ext4|\\.erofs|\\.f2fs)?\\.img(\\.ext4|\\.erofs|\\.f2fs)?|vendor\\.(ext[234]|erofs|f2fs)|vendor_a\\.(img|bin)")
     /** More partitions that keep their name as the mount point (carrier / region packs, GKI module partitions, Transsion tr_* / tranfs). The guest asks for them by that very path. */
     private const val EXTRA_NAMES = "cust|preload|carrier|hw_product|hw_odm|hw_country|special_preload|system_dlkm|vendor_dlkm|odm_dlkm|tr_carrier|tr_company|tr_mi|tr_preload|tr_region|tr_theme|tranfs"
     /**

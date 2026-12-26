@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 
 class PartitionNamesTest {
     @Test fun signedSystemWithAndWithoutExtension() {
-        for (n in listOf("system_signed", "system_signed.img", "SYSTEM_SIGNED", "system.img", "factoryfs.img")) assertTrue(n, PartitionNames.isSystem(n))
+        for (n in listOf("system_signed", "system_signed.img", "SYSTEM_SIGNED", "system.img", "factoryfs.img", "system.f2fs.img", "system.img.f2fs", "system.erofs.img", "system.img.erofs")) assertTrue(n, PartitionNames.isSystem(n))
         for (n in listOf("system", "system_signed.xml", "cdrom_signed", "system_signed.bak")) assertFalse(n, PartitionNames.isSystem(n))
     }
 
@@ -49,7 +49,7 @@ class PartitionNamesTest {
     }
 
     @Test fun vendorImageNames() {
-        for (n in listOf("vendor.img", "vendor.ext4.img", "vendor.img.ext4", "vendor.img.ext4.lz4", "vendor.img.lz4", "VENDOR.IMG")) assertTrue(n, PartitionNames.isVendor(n))
+        for (n in listOf("vendor.img", "vendor.ext4.img", "vendor.img.ext4", "vendor.img.ext4.lz4", "vendor.f2fs.img", "vendor.img.f2fs", "vendor.erofs.img", "vendor.img.lz4", "VENDOR.IMG")) assertTrue(n, PartitionNames.isVendor(n))
         for (n in listOf("vendor", "vendor.xml", "vendor.new.dat", "vendor_config.bin")) assertFalse(n, PartitionNames.isVendor(n))
     }
 
