@@ -69,7 +69,7 @@ class F2fsReader(private val src: RandomSource, private val checkCancelled: () -
         val isLink get() = (mode and S_IFMT) == S_IFLNK
         val hasInlineData get() = (inlineFlags and F2FS_INLINE_DATA) != 0
         val hasInlineDentry get() = (inlineFlags and F2FS_INLINE_DENTRY) != 0
-        val isCompressed get() = (flags and F2FS_COMPR_FL) != 0 && logClusterSize in 2..8
+        val isCompressed get() = isFile && (flags and F2FS_COMPR_FL) != 0 && logClusterSize in 2..8
         val isEncrypted get() = (advise and FADVISE_ENCRYPT_BIT) != 0 || (flags and F2FS_ENCRYPT_FL) != 0
         val inlineDataOffset get() = addrsStart + 4
         val maxInlineData get() = maxOf(0, (addrsCount - 1) * 4)
@@ -265,8 +265,9 @@ class F2fsReader(private val src: RandomSource, private val checkCancelled: () -
             else -> DEFAULT_INLINE_XATTR_ADDRS
         }
 
-        val comprAlgo = if (hasExtra && extraIsize >= 33) (b.get(OFFSET_END_OF_I_EXT + 32).toInt() and 0xff) else 0
-        val logClusterSize = if (hasExtra && extraIsize >= 34) (b.get(OFFSET_END_OF_I_EXT + 33).toInt() and 0xff) else 0
+        val sbHasCompression = (feature and F2FS_FEATURE_COMPRESSION) != 0
+        val comprAlgo = if (sbHasCompression && hasExtra && extraIsize >= 33) (b.get(OFFSET_END_OF_I_EXT + 32).toInt() and 0xff) else 0
+        val logClusterSize = if (sbHasCompression && hasExtra && extraIsize >= 34) (b.get(OFFSET_END_OF_I_EXT + 33).toInt() and 0xff) else 0
 
         val addrsStart = OFFSET_END_OF_I_EXT + extraIsize
         val addrsEnd = blockSize - NODE_FOOTER_SIZE - SIZE_OF_I_NID - inlineXattrAddrs * 4
@@ -505,12 +506,21 @@ class F2fsReader(private val src: RandomSource, private val checkCancelled: () -
         return out
     }
 
-    /** Per-call node block cache for walking an inode's direct/indirect/double-indirect tree. Thread-safe by confinement. */
+    /**
+     * Per-call node block cache for walking an inode's direct/indirect/double-indirect tree. Thread-safe by confinement.
+     *
+     * Matches Linux `addrs_per_page()` / `get_node_path()`: for compressed regular files (`f2fs_compressed_file`),
+     * both `ADDRS_PER_INODE` and `ADDRS_PER_BLOCK` are aligned down to `1 << logClusterSize` so compressed clusters
+     * never cross node boundaries (e.g. `1018 -> 1016` for 4-block clusters), while `NIDS_PER_BLOCK` stays unaligned.
+     */
     private inner class BlockCursor(private val inode: Inode) {
-        private val inoEnd = inode.addrsCount.toLong()
-        private val d0End = inoEnd + addrsPerBlock
-        private val d1End = d0End + addrsPerBlock
-        private val indSpan = nidsPerBlock.toLong() * addrsPerBlock
+        private val clusterMask = if (inode.isCompressed) -(1 shl inode.logClusterSize) else -1
+        private val inoAddrs = inode.addrsCount and clusterMask
+        private val directAddrs = addrsPerBlock and clusterMask
+        private val inoEnd = inoAddrs.toLong()
+        private val d0End = inoEnd + directAddrs
+        private val d1End = d0End + directAddrs
+        private val indSpan = nidsPerBlock.toLong() * directAddrs
         private val ind0End = d1End + indSpan
         private val ind1End = ind0End + indSpan
 
@@ -536,7 +546,7 @@ class F2fsReader(private val src: RandomSource, private val checkCancelled: () -
             if (nid <= 0) return 0L
             val buf = if (nid == cachedDnodeNid && cachedDnode != null) cachedDnode!! else {
                 val blkAddr = nidToBlkAddr(nid)
-                if (blkAddr == 0L || blkAddr == NEW_ADDR) return 0L
+                if (blkAddr == 0L || blkAddr == NEW_ADDR || blkAddr == COMPRESS_ADDR) return 0L
                 ByteBuffer.wrap(readBlock(blkAddr)).order(ByteOrder.LITTLE_ENDIAN).also {
                     cachedDnodeNid = nid
                     cachedDnode = it
@@ -546,13 +556,13 @@ class F2fsReader(private val src: RandomSource, private val checkCancelled: () -
         }
 
         private fun indirectAddr(indNid: Int, rel: Long): Long {
-            if (indNid <= 0) return 0L
-            val dnodeIdx = (rel / addrsPerBlock).toInt()
-            val blkIdx = (rel % addrsPerBlock).toInt()
+            if (indNid <= 0 || directAddrs <= 0) return 0L
+            val dnodeIdx = (rel / directAddrs).toInt()
+            val blkIdx = (rel % directAddrs).toInt()
             if (dnodeIdx >= nidsPerBlock) return 0L
             val buf = if (indNid == cachedIndNid && cachedInd != null) cachedInd!! else {
                 val blkAddr = nidToBlkAddr(indNid)
-                if (blkAddr == 0L || blkAddr == NEW_ADDR) return 0L
+                if (blkAddr == 0L || blkAddr == NEW_ADDR || blkAddr == COMPRESS_ADDR) return 0L
                 ByteBuffer.wrap(readBlock(blkAddr)).order(ByteOrder.LITTLE_ENDIAN).also {
                     cachedIndNid = indNid
                     cachedInd = it
@@ -562,13 +572,13 @@ class F2fsReader(private val src: RandomSource, private val checkCancelled: () -
         }
 
         private fun doubleIndirectAddr(dindNid: Int, rel: Long): Long {
-            if (dindNid <= 0) return 0L
+            if (dindNid <= 0 || indSpan <= 0L) return 0L
             val indIdx = (rel / indSpan).toInt()
             val rem = rel % indSpan
             if (indIdx >= nidsPerBlock) return 0L
             val buf = if (dindNid == cachedDindNid && cachedDind != null) cachedDind!! else {
                 val blkAddr = nidToBlkAddr(dindNid)
-                if (blkAddr == 0L || blkAddr == NEW_ADDR) return 0L
+                if (blkAddr == 0L || blkAddr == NEW_ADDR || blkAddr == COMPRESS_ADDR) return 0L
                 ByteBuffer.wrap(readBlock(blkAddr)).order(ByteOrder.LITTLE_ENDIAN).also {
                     cachedDindNid = dindNid
                     cachedDind = it
@@ -591,6 +601,7 @@ class F2fsReader(private val src: RandomSource, private val checkCancelled: () -
         private const val CP_MIN_CHKSUM_OFFSET = 192
 
         private const val F2FS_FEATURE_FLEXIBLE_INLINE_XATTR = 0x0040
+        private const val F2FS_FEATURE_COMPRESSION = 0x2000
 
         private const val F2FS_INLINE_XATTR = 0x01
         private const val F2FS_INLINE_DATA = 0x02
