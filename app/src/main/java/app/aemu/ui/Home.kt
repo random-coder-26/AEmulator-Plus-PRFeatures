@@ -195,7 +195,14 @@ fun MachineCard(
 
 /** "+": an M3 Expressive FAB menu — import a firmware file, open the firmware library, or make a folder. */
 @Composable
-fun HomeFab(expanded: Boolean, onToggle: (Boolean) -> Unit, onImport: () -> Unit, onCatalog: () -> Unit, onLibrary: () -> Unit, onNewFolder: () -> Unit) {
+fun HomeFab(
+    expanded: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onImport: () -> Unit,
+    onCatalog: () -> Unit,
+    onLibrary: () -> Unit,
+    onNewFolder: (() -> Unit)? = null,
+) {
     FloatingActionButtonMenu(
         expanded = expanded,
         button = {
@@ -211,7 +218,7 @@ fun HomeFab(expanded: Boolean, onToggle: (Boolean) -> Unit, onImport: () -> Unit
             text = { Text(stringResource(R.string.catalog_title)) })
         FloatingActionButtonMenuItem(onClick = { onToggle(false); onLibrary() }, icon = { Icon(Icons.Rounded.Inventory2, null) },
             text = { Text(stringResource(R.string.lib_title)) })
-        FloatingActionButtonMenuItem(onClick = { onToggle(false); onNewFolder() }, icon = { Icon(Icons.Rounded.CreateNewFolder, null) },
+        if (onNewFolder != null) FloatingActionButtonMenuItem(onClick = { onToggle(false); onNewFolder() }, icon = { Icon(Icons.Rounded.CreateNewFolder, null) },
             text = { Text(stringResource(R.string.folder_new)) })
     }
 }

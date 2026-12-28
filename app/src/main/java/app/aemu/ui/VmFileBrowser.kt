@@ -52,7 +52,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,7 +80,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -294,31 +292,34 @@ private fun VmFileBrowserDialog(img: GuestImage, onDismiss: () -> Unit) {
         }
     }
 
-    Dialog(onDismissRequest = {
-        if (selected.isNotEmpty()) selected.clear()
-        else if (searching) { searching = false; query = "" }
-        else up(current)?.let { current = it } ?: onDismiss()
-    }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        VmDialogWindowConfig()
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                val dirAccess = VmFileOps.dirInside(vm, current)
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { up(current)?.let { current = it } ?: onDismiss() }) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.fb_up))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(if (current == vm) img.name else current.name, style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(current.path.removePrefix(vm.path).ifEmpty { "/" }, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                            overflow = TextOverflow.StartEllipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    IconButton(onClick = {
-                        if (searching) query = ""
-                        searching = !searching
-                    }) { Icon(Icons.Rounded.Search, stringResource(R.string.fb_search)) }
-                    if (dirAccess) IconButton(onClick = { addPicker.launch() }) { Icon(Icons.Rounded.UploadFile, stringResource(R.string.vmf_add_from_device)) }
+    TabletDialogPopupContainer(
+        onBackPress = {
+            if (selected.isNotEmpty()) selected.clear()
+            else if (searching) { searching = false; query = "" }
+            else up(current)?.let { current = it } ?: onDismiss()
+        },
+        onOutsideDismiss = { if (working == null) onDismiss() },
+        useVmWindowConfig = true,
+    ) { popup ->
+        Column(Modifier.fillMaxSize().then(if (popup.inPopup) Modifier else Modifier.safeDrawingPadding())) {
+            val dirAccess = VmFileOps.dirInside(vm, current)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { up(current)?.let { current = it } ?: onDismiss() }) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.fb_up))
                 }
+                Column(Modifier.weight(1f)) {
+                    Text(if (current == vm) img.name else current.name, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(current.path.removePrefix(vm.path).ifEmpty { "/" }, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                        overflow = TextOverflow.StartEllipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = {
+                    if (searching) query = ""
+                    searching = !searching
+                }) { Icon(Icons.Rounded.Search, stringResource(R.string.fb_search)) }
+                if (dirAccess) IconButton(onClick = { addPicker.launch() }) { Icon(Icons.Rounded.UploadFile, stringResource(R.string.vmf_add_from_device)) }
+                PopupFullscreenButton(popup)
+            }
                 if (searching) {
                     val focus = remember { FocusRequester() }
                     val focusManager = LocalFocusManager.current
@@ -439,7 +440,6 @@ private fun VmFileBrowserDialog(img: GuestImage, onDismiss: () -> Unit) {
                         }
                     }
                 }
-            }
         }
     }
 
@@ -549,23 +549,25 @@ private fun PreviewDialog(node: VmNode, canChange: Boolean, onDismiss: () -> Uni
     val data by produceState<Result<TextPreview>?>(null, node.path) {
         value = withContext(Dispatchers.IO) { runCatching { VmFileOps.readPreview(node.file) } }
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        VmDialogWindowConfig()
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
-                    Column(Modifier.weight(1f)) {
-                        Text(node.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(Formatter.formatFileSize(ctx, node.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    IconButton(onClick = onCopy) { Icon(Icons.Rounded.ContentCopy, stringResource(R.string.vmf_copy)) }
-                    if (canChange) {
-                        if (node.isRegular && !node.isLink) IconButton(onClick = onReplace) { Icon(Icons.Rounded.SwapHoriz, stringResource(R.string.vmf_replace_from_device)) }
-                        IconButton(onClick = onRename) { Icon(Icons.Rounded.DriveFileRenameOutline, stringResource(R.string.rename)) }
-                        IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, stringResource(R.string.delete), tint = MaterialTheme.colorScheme.error) }
-                    }
+    TabletDialogPopupContainer(
+        onBackPress = onDismiss,
+        useVmWindowConfig = true,
+    ) { popup ->
+        Column(Modifier.fillMaxSize().then(if (popup.inPopup) Modifier else Modifier.safeDrawingPadding())) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
+                Column(Modifier.weight(1f)) {
+                    Text(node.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Formatter.formatFileSize(ctx, node.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                IconButton(onClick = onCopy) { Icon(Icons.Rounded.ContentCopy, stringResource(R.string.vmf_copy)) }
+                if (canChange) {
+                    if (node.isRegular && !node.isLink) IconButton(onClick = onReplace) { Icon(Icons.Rounded.SwapHoriz, stringResource(R.string.vmf_replace_from_device)) }
+                    IconButton(onClick = onRename) { Icon(Icons.Rounded.DriveFileRenameOutline, stringResource(R.string.rename)) }
+                    IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, stringResource(R.string.delete), tint = MaterialTheme.colorScheme.error) }
+                }
+                PopupFullscreenButton(popup)
+            }
                 HorizontalDivider()
                 val d = data
                 when {
@@ -584,7 +586,6 @@ private fun PreviewDialog(node: VmNode, canChange: Boolean, onDismiss: () -> Uni
                         }
                     }
                 }
-            }
         }
     }
 }
@@ -624,19 +625,22 @@ internal fun FolderChooserDialog(
     var newFolder by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    Dialog(onDismissRequest = { back() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                val dir = current
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.fb_up)) }
-                    Column(Modifier.weight(1f)) {
-                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (dir != null) Text(dir.path, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                            overflow = TextOverflow.StartEllipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (onSystemPicker != null) TextButton(onClick = onSystemPicker) { Text(stringResource(R.string.fb_system_picker)) }
+    TabletDialogPopupContainer(
+        onBackPress = { back() },
+        onOutsideDismiss = onDismiss,
+    ) { popup ->
+        Column(Modifier.fillMaxSize().then(if (popup.inPopup) Modifier else Modifier.safeDrawingPadding())) {
+            val dir = current
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.fb_up)) }
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (dir != null) Text(dir.path, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                        overflow = TextOverflow.StartEllipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (onSystemPicker != null) TextButton(onClick = onSystemPicker) { Text(stringResource(R.string.fb_system_picker)) }
+                PopupFullscreenButton(popup)
+            }
                 HorizontalDivider()
                 androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxWidth()) {
                     when {
@@ -671,7 +675,6 @@ internal fun FolderChooserDialog(
                         Spacer(Modifier.weight(1f)); Button(enabled = accept(dir), onClick = { onChoose(dir) }) { Text(confirm) }
                     }
                 }
-            }
         }
     }
     if (newFolder) AlertDialog(

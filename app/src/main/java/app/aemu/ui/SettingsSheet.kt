@@ -89,12 +89,14 @@ import app.aemu.core.VmSettings
 import app.aemu.core.VmThemes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloseFullscreen
-import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.material3.Card
@@ -104,9 +106,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.aemu.AppPrefs
 import app.aemu.core.WifiNetworkDef
 import app.aemu.core.WifiBand
 import app.aemu.core.WifiSecurity
@@ -170,14 +174,15 @@ private fun CategoryCard(title: String, content: @Composable () -> Unit) {
 
 @Composable
 fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, String) -> Unit) {
+    val ctx = LocalContext.current
+    val isTablet = isTabletOrUnfolded()
     var s by remember { mutableStateOf(img.settings) }
     var name by remember { mutableStateOf(img.name) }
     var selectedCategory by remember { mutableStateOf(SettingsCategory.ALL) }
-    var isExpanded by remember { mutableStateOf(false) }
-    var widthFraction by remember { mutableFloatStateOf(0.92f) }
-    var heightFraction by remember { mutableFloatStateOf(0.88f) }
-    var gridColumns by remember { mutableIntStateOf(0) }
-    val ctx = LocalContext.current
+    var isExpanded by rememberSaveable(img.id) { mutableStateOf(AppPrefs.vmSettingsExpandedDefault(ctx, isTablet)) }
+    var widthFraction by rememberSaveable(img.id) { mutableFloatStateOf(0.92f) }
+    var heightFraction by rememberSaveable(img.id) { mutableFloatStateOf(0.88f) }
+    var gridColumns by rememberSaveable(img.id) { mutableIntStateOf(0) }
     val wifiOffered = WifiEmu.offered(img.copy(settings = s))
     val fwLteOnCdma = remember(img.id) { CdmaMode.supported(img.api) && CdmaMode.firmwareLteOnCdma(app.aemu.core.VmPaths(ctx, img.id)) }
     val cdmaOn = CdmaMode.supported(img.api) && (s.cdma ?: fwLteOnCdma)
@@ -578,112 +583,129 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
     if (isExpanded) {
         Dialog(
             onDismissRequest = { if (!resetting) onDismiss() },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
-            Surface(
-                shape = MaterialTheme.shapes.extraLarge,
-                tonalElevation = 6.dp,
-                modifier = Modifier
-                    .fillMaxWidth(widthFraction)
-                    .fillMaxHeight(heightFraction)
+            val scrimInteraction = remember { MutableInteractionSource() }
+            val surfaceInteraction = remember { MutableInteractionSource() }
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(interactionSource = scrimInteraction, indication = null) { if (!resetting) onDismiss() }
+                    .safeDrawingPadding()
+                    .padding(8.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Column(Modifier.fillMaxHeight()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall)
-                            Text(img.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            FilterChip(
-                                selected = gridColumns == 0,
-                                onClick = { gridColumns = 0 },
-                                label = { Text(stringResource(R.string.vs_col_auto), style = MaterialTheme.typography.labelSmall) }
-                            )
-                            listOf(1, 2, 3).forEach { cols ->
-                                FilterChip(
-                                    selected = gridColumns == cols,
-                                    onClick = { gridColumns = cols },
-                                    label = { Text(stringResource(R.string.vs_col_n, cols), style = MaterialTheme.typography.labelSmall) }
-                                )
+                val density = LocalDensity.current
+                val availWPx = with(density) { maxWidth.toPx() }
+                val availHPx = with(density) { maxHeight.toPx() }
+                val compactHeader = maxWidth * widthFraction < 580.dp
+                Surface(
+                    shape = MaterialTheme.shapes.extraLarge,
+                    tonalElevation = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(widthFraction)
+                        .fillMaxHeight(heightFraction)
+                        .clickable(interactionSource = surfaceInteraction, indication = null, onClick = {})
+                ) {
+                    Column(Modifier.fillMaxHeight()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall)
+                                Text(img.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        IconButton(onClick = { isExpanded = false }) {
-                            Icon(Icons.Rounded.CloseFullscreen, contentDescription = stringResource(R.string.vs_contract))
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Button(enabled = !resetting && wifiOk, onClick = { onSave(s, name) }) { Text(stringResource(R.string.save)) }
-                    }
-                    SecondaryScrollableTabRow(
-                        selectedTabIndex = SettingsCategory.entries.indexOf(selectedCategory),
-                        edgePadding = 16.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        SettingsCategory.entries.forEach { category ->
-                            Tab(
-                                selected = selectedCategory == category,
-                                onClick = { selectedCategory = category },
-                                text = { Text(stringResource(category.titleRes), maxLines = 1) }
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    val columns = if (gridColumns > 0) GridCells.Fixed(gridColumns) else GridCells.Adaptive(minSize = 340.dp)
-                    LazyVerticalGrid(
-                        columns = columns,
-                        modifier = Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        val activeCategories = if (selectedCategory == SettingsCategory.ALL) {
-                            SettingsCategory.entries.filter { it != SettingsCategory.ALL }
-                        } else {
-                            listOf(selectedCategory)
-                        }
-                        items(activeCategories.size, key = { activeCategories[it].name }) { index ->
-                            val category = activeCategories[index]
-                            CategoryCard(stringResource(category.titleRes)) {
-                                RenderCategoryContent(category)
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .pointerInput(Unit) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    widthFraction = (widthFraction + dragAmount.x / 1000f).coerceIn(0.45f, 0.98f)
-                                    heightFraction = (heightFraction + dragAmount.y / 1000f).coerceIn(0.45f, 0.98f)
+                            if (!compactHeader) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FilterChip(
+                                        selected = gridColumns == 0,
+                                        onClick = { gridColumns = 0 },
+                                        label = { Text(stringResource(R.string.vs_col_auto), style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                    listOf(1, 2, 3).forEach { cols ->
+                                        FilterChip(
+                                            selected = gridColumns == cols,
+                                            onClick = { gridColumns = cols },
+                                            label = { Text(stringResource(R.string.vs_col_n, cols), style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
                                 }
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.DragHandle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            IconButton(onClick = { isExpanded = false }) {
+                                Icon(Icons.Rounded.CloseFullscreen, contentDescription = stringResource(R.string.vs_contract))
+                            }
                             Spacer(Modifier.width(8.dp))
-                            Text(
-                                stringResource(R.string.vs_resize) + " (${(widthFraction * 100).roundToInt()}% × ${(heightFraction * 100).roundToInt()}%)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Button(enabled = !resetting && wifiOk, onClick = { onSave(s, name) }) { Text(stringResource(R.string.save)) }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            listOf(0.65f, 0.80f, 0.92f, 0.98f).forEach { scale ->
+                        if (compactHeader) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 FilterChip(
-                                    selected = kotlin.math.abs(widthFraction - scale) < 0.03f,
-                                    onClick = { widthFraction = scale; heightFraction = scale },
-                                    label = { Text("${(scale * 100).toInt()}%", style = MaterialTheme.typography.labelSmall) }
+                                    selected = gridColumns == 0,
+                                    onClick = { gridColumns = 0 },
+                                    label = { Text(stringResource(R.string.vs_col_auto), style = MaterialTheme.typography.labelSmall) }
+                                )
+                                listOf(1, 2, 3).forEach { cols ->
+                                    FilterChip(
+                                        selected = gridColumns == cols,
+                                        onClick = { gridColumns = cols },
+                                        label = { Text(stringResource(R.string.vs_col_n, cols), style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                        SecondaryScrollableTabRow(
+                            selectedTabIndex = SettingsCategory.entries.indexOf(selectedCategory),
+                            edgePadding = 16.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            SettingsCategory.entries.forEach { category ->
+                                Tab(
+                                    selected = selectedCategory == category,
+                                    onClick = { selectedCategory = category },
+                                    text = { Text(stringResource(category.titleRes), maxLines = 1) }
                                 )
                             }
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        val columns = if (gridColumns > 0) GridCells.Fixed(gridColumns) else GridCells.Adaptive(minSize = 340.dp)
+                        LazyVerticalGrid(
+                            columns = columns,
+                            modifier = Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            val activeCategories = if (selectedCategory == SettingsCategory.ALL) {
+                                SettingsCategory.entries.filter { it != SettingsCategory.ALL }
+                            } else {
+                                listOf(selectedCategory)
+                            }
+                            items(activeCategories.size, key = { activeCategories[it].name }) { index ->
+                                val category = activeCategories[index]
+                                CategoryCard(stringResource(category.titleRes)) {
+                                    RenderCategoryContent(category)
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        PopupResizeBar(
+                            widthFraction = widthFraction,
+                            heightFraction = heightFraction,
+                            onDrag = { dx, dy ->
+                                widthFraction = TabletUiPolicy.applyResizeDelta(widthFraction, dx, availWPx)
+                                heightFraction = TabletUiPolicy.applyResizeDelta(heightFraction, dy, availHPx)
+                            },
+                            onPreset = { scale ->
+                                widthFraction = scale
+                                heightFraction = scale
+                            },
+                            presets = listOf(0.65f, 0.80f, 0.92f, 0.98f),
+                        )
                     }
                 }
             }

@@ -125,6 +125,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -314,12 +315,19 @@ fun Library(model: LibraryModel) {
         }
     }
 
+    val isTablet = isTabletOrUnfolded()
+
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
             LargeFlexibleTopAppBar(
                 title = { SunsetTitle() },
                 actions = {
+                    if (isTablet) {
+                        IconButton(onClick = { openNewFolder() }) {
+                            Icon(Icons.Rounded.CreateNewFolder, stringResource(R.string.folder_new))
+                        }
+                    }
                     IconButton(onClick = { ctx.startActivity(Intent(ctx, RomCatalogActivity::class.java)) }) {
                         Icon(Icons.Rounded.List, stringResource(R.string.catalog_title))
                     }
@@ -332,7 +340,8 @@ fun Library(model: LibraryModel) {
             if (newHome) HomeFab(expanded = addMenu, onToggle = { addMenu = it },
                 onImport = { pick.launch(arrayOf("*/*")) },
                 onCatalog = { ctx.startActivity(Intent(ctx, RomCatalogActivity::class.java)) },
-                onLibrary = { library = true }, onNewFolder = { openNewFolder() })
+                onLibrary = { library = true },
+                onNewFolder = if (isTablet) null else ({ openNewFolder() }))
             else ExtendedFloatingActionButton(
                 onClick = { if (images.isEmpty()) pick.launch(arrayOf("*/*")) else addMenu = true },
                 icon = { Icon(Icons.Rounded.Add, null) },
@@ -349,7 +358,7 @@ fun Library(model: LibraryModel) {
             LibraryDragAutoScroll(controller)
             androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                 state = gridState,
-                columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(148.dp),
+                columns = androidx.compose.foundation.lazy.grid.GridCells.Adaptive(if (isTablet) 180.dp else 148.dp),
                 modifier = Modifier.fillMaxSize().padding(pad)
                     .libraryDragGesture(controller) { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
@@ -578,7 +587,7 @@ fun Library(model: LibraryModel) {
         onImport = { addMenu = false; pick.launch(arrayOf("*/*")) },
         onCatalog = { addMenu = false; ctx.startActivity(Intent(ctx, RomCatalogActivity::class.java)) },
         onContainer = { addMenu = false; containerFrom = it },
-        onNewFolder = { addMenu = false; openNewFolder() })
+        onNewFolder = if (isTablet) null else ({ addMenu = false; openNewFolder() }))
     if (newHome && library) LibrarySheet(images.filter { it.baseId.isEmpty() }, onDismiss = { library = false },
         onImportFile = { library = false; pick.launch(arrayOf("*/*")) },
         onImportFolder = { f -> library = false; model.import(android.net.Uri.fromFile(f)) },

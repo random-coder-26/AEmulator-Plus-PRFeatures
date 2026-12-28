@@ -60,7 +60,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -87,8 +86,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -378,34 +375,37 @@ internal fun FileBrowserDialog(
         return if (parent.canRead()) parent else null
     }
 
-    // Back is the only way the dialog asks to be dismissed (it fills the screen): first ends a selection, then one folder up, then out
-    Dialog(onDismissRequest = {
-        if (selected.isNotEmpty()) selected.clear()
-        else if (searching) { searching = false; query = "" }
-        else current?.let { go(up(it)) } ?: onDismiss()
-    }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                val dir = current
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { if (dir != null) go(up(dir)) else onDismiss() }) {
-                        if (dir != null) Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.fb_up))
-                        else Icon(Icons.Rounded.Close, stringResource(R.string.cancel))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            dir?.let { d -> places.firstOrNull { it.dir == d }?.label ?: d.name.ifEmpty { d.path } }
-                                ?: stringResource(if (saving) R.string.fb_title_save else if (multiple) R.string.fb_title_multi else R.string.fb_title_single),
-                            style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (dir != null) Text(dir.path, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                            overflow = TextOverflow.StartEllipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (granted && dir != null) IconButton(onClick = {
-                        if (searching) query = "" // a tap on the icon while searching closes the field
-                        searching = !searching
-                    }) { Icon(Icons.Rounded.Search, stringResource(R.string.fb_search)) }
-                    TextButton(onClick = onSystemPicker) { Text(stringResource(R.string.fb_system_picker)) }
+    // Back first ends a selection, then closes search, then navigates up one folder, then dismisses; tapping outside the tablet popup dismisses at once.
+    TabletDialogPopupContainer(
+        onBackPress = {
+            if (selected.isNotEmpty()) selected.clear()
+            else if (searching) { searching = false; query = "" }
+            else current?.let { go(up(it)) } ?: onDismiss()
+        },
+        onOutsideDismiss = onDismiss,
+    ) { popup ->
+        Column(Modifier.fillMaxSize().then(if (popup.inPopup) Modifier else Modifier.safeDrawingPadding())) {
+            val dir = current
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { if (dir != null) go(up(dir)) else onDismiss() }) {
+                    if (dir != null) Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.fb_up))
+                    else Icon(Icons.Rounded.Close, stringResource(R.string.cancel))
                 }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        dir?.let { d -> places.firstOrNull { it.dir == d }?.label ?: d.name.ifEmpty { d.path } }
+                            ?: stringResource(if (saving) R.string.fb_title_save else if (multiple) R.string.fb_title_multi else R.string.fb_title_single),
+                        style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (dir != null) Text(dir.path, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                        overflow = TextOverflow.StartEllipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (granted && dir != null) IconButton(onClick = {
+                    if (searching) query = "" // a tap on the icon while searching closes the field
+                    searching = !searching
+                }) { Icon(Icons.Rounded.Search, stringResource(R.string.fb_search)) }
+                TextButton(onClick = onSystemPicker) { Text(stringResource(R.string.fb_system_picker)) }
+                PopupFullscreenButton(popup)
+            }
 
                 if (!granted) {
                     AccessPane(onGranted = { granted = FileAccess.granted(ctx) }, onSystemPicker = onSystemPicker)
@@ -510,7 +510,6 @@ internal fun FileBrowserDialog(
                         }
                     }
                 }
-            }
         }
     }
 }

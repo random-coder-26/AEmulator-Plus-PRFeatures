@@ -25,4 +25,10 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+    <!-- Added for AEmulator Plus: translucent window for screens that open as resizable popups on tablets and unfolded
+         foldables (and fill the screen with an opaque Surface on phones or in full-screen mode). -->
+    <style name="Theme.AEmulator.Popup" parent="Theme.AEmulator">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
 </resources>

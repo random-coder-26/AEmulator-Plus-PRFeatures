@@ -943,4 +943,13 @@
     <string name="as_import_threads_value" tools:ignore="MissingTranslation">%1$d</string>
     <string name="as_import_threads_value_default" tools:ignore="MissingTranslation">%1$d (default)</string>
     <string name="as_import_threads_reset" tools:ignore="MissingTranslation">Reset</string>
+    <string name="as_tablet_popups" tools:ignore="MissingTranslation">Resizable popup menus</string>
+    <string name="as_tablet_popups_sub" tools:ignore="MissingTranslation">On tablets and unfolded foldables, open Settings, file picker, activity picker, and ROM catalog in resizable popups. Turn off to open them full screen by default.</string>
+    <string name="as_vm_settings_expanded" tools:ignore="MissingTranslation">Expanded VM settings by default</string>
+    <string name="as_vm_settings_expanded_sub" tools:ignore="MissingTranslation">Open VM settings in the expanded multi-column window instead of the bottom sheet (default on tablets and unfolded foldables).</string>
+    <string name="popup_fullscreen" tools:ignore="MissingTranslation">Full screen</string>
+    <string name="popup_exit_fullscreen" tools:ignore="MissingTranslation">Exit full screen</string>
+    <string name="popup_resize" tools:ignore="MissingTranslation">Drag to resize</string>
+    <string name="catalog_layout_grid" tools:ignore="MissingTranslation">Multi-row grid layout</string>
+    <string name="catalog_layout_list" tools:ignore="MissingTranslation">Single-column list</string>
 </resources>

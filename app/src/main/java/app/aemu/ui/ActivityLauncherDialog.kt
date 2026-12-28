@@ -17,8 +17,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import app.aemu.R
 import app.aemu.core.GuestVm
 import kotlinx.coroutines.Dispatchers
@@ -141,58 +139,60 @@ internal fun ActivityLauncherDialog(vm: GuestVm, onDismiss: () -> Unit) {
 
     fun back() { if (selected != null) { selected = null; query = "" } else onDismiss() }
 
-    Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        VmDialogWindowConfig()
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.al_title), style = MaterialTheme.typography.titleMedium)
-                        selected?.let { Text(it.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, stringResource(R.string.close)) }
+    TabletDialogPopupContainer(
+        onBackPress = ::back,
+        onOutsideDismiss = onDismiss,
+        useVmWindowConfig = true,
+    ) { popup ->
+        Column(Modifier.fillMaxSize().then(if (popup.inPopup) Modifier else Modifier.safeDrawingPadding())) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) }
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.al_title), style = MaterialTheme.typography.titleMedium)
+                    selected?.let { Text(it.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), singleLine = true,
-                    placeholder = { Text(stringResource(if (selected == null) R.string.al_search_packages else R.string.al_search_activities)) })
-                HorizontalDivider()
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    val needle = query.trim()
-                    val pkg = selected
-                    if (pkg == null) when (val p = packages) {
-                        Loaded.Loading -> Centered { CircularProgressIndicator() }
-                        is Loaded.Ok -> {
-                            val shown = p.items.filter { needle.isEmpty() || it.name.contains(needle, ignoreCase = true) }
-                            if (shown.isEmpty()) Centered {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                                    Text(stringResource(R.string.al_no_packages))
-                                    if (needle.isEmpty()) packagesNote?.let {
-                                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                            else LazyColumn(Modifier.fillMaxSize()) {
-                                items(shown, key = { it.name }) { it2 ->
-                                    ListItem(modifier = Modifier.clickable { selected = it2; query = "" },
-                                        headlineContent = { Text(it2.name, maxLines = 2, overflow = TextOverflow.Ellipsis) })
+                PopupFullscreenButton(popup)
+                IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, stringResource(R.string.close)) }
+            }
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), singleLine = true,
+                placeholder = { Text(stringResource(if (selected == null) R.string.al_search_packages else R.string.al_search_activities)) })
+            HorizontalDivider()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val needle = query.trim()
+                val pkg = selected
+                if (pkg == null) when (val p = packages) {
+                    Loaded.Loading -> Centered { CircularProgressIndicator() }
+                    is Loaded.Ok -> {
+                        val shown = p.items.filter { needle.isEmpty() || it.name.contains(needle, ignoreCase = true) }
+                        if (shown.isEmpty()) Centered {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
+                                Text(stringResource(R.string.al_no_packages))
+                                if (needle.isEmpty()) packagesNote?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
-                    } else when (val a = activities) {
-                        Loaded.Loading -> Centered { CircularProgressIndicator() }
-                        is Loaded.Ok -> {
-                            val shown = a.items.filter { needle.isEmpty() || it.name.contains(needle, ignoreCase = true) || it.label?.contains(needle, ignoreCase = true) == true }
-                            if (shown.isEmpty()) Centered { Text(stringResource(R.string.al_no_activities)) }
-                            else LazyColumn(Modifier.fillMaxSize()) {
-                                items(shown, key = { it.name }) { act ->
-                                    ListItem(modifier = Modifier.clickable { start(pkg, act) },
-                                        headlineContent = { Text(act.label ?: act.name.substringAfterLast('.'), maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                                        supportingContent = {
-                                            Text(act.name + if (act.exported == false) "  ·  " + stringResource(R.string.al_not_exported) else "",
-                                                maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        })
-                                }
+                        else LazyColumn(Modifier.fillMaxSize()) {
+                            items(shown, key = { it.name }) { it2 ->
+                                ListItem(modifier = Modifier.clickable { selected = it2; query = "" },
+                                    headlineContent = { Text(it2.name, maxLines = 2, overflow = TextOverflow.Ellipsis) })
+                            }
+                        }
+                    }
+                } else when (val a = activities) {
+                    Loaded.Loading -> Centered { CircularProgressIndicator() }
+                    is Loaded.Ok -> {
+                        val shown = a.items.filter { needle.isEmpty() || it.name.contains(needle, ignoreCase = true) || it.label?.contains(needle, ignoreCase = true) == true }
+                        if (shown.isEmpty()) Centered { Text(stringResource(R.string.al_no_activities)) }
+                        else LazyColumn(Modifier.fillMaxSize()) {
+                            items(shown, key = { it.name }) { act ->
+                                ListItem(modifier = Modifier.clickable { start(pkg, act) },
+                                    headlineContent = { Text(act.label ?: act.name.substringAfterLast('.'), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                    supportingContent = {
+                                        Text(act.name + if (act.exported == false) "  ·  " + stringResource(R.string.al_not_exported) else "",
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    })
                             }
                         }
                     }

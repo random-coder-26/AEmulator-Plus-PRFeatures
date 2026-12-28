@@ -73,10 +73,16 @@
         <activity
             android:name=".ui.AppSettingsActivity"
             android:exported="false"
-            android:parentActivityName=".ui.MainActivity" />
+            android:parentActivityName=".ui.MainActivity"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.AEmulator.Popup" />
 
-        <activity android:name=".ui.RomCatalogActivity" android:exported="false"
-            android:parentActivityName=".ui.MainActivity" />
+        <activity
+            android:name=".ui.RomCatalogActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.AEmulator.Popup" />
 
         <activity
             android:name=".ui.VmActivity"

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -33,6 +34,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.History
@@ -53,11 +55,13 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
@@ -129,6 +133,8 @@ private fun AppSettings(onBack: () -> Unit, onRestyle: () -> Unit) {
     var accent by remember { mutableStateOf(AppPrefs.accentColor(ctx)) }
     var accentDialog by remember { mutableStateOf(false) }
     var hostUi by remember { mutableStateOf(AppPrefs.hostUiOptions(ctx)) }
+    var tabletUi by remember { mutableStateOf(AppPrefs.tabletUiOptions(ctx)) }
+    val isTablet = isTabletOrUnfolded()
     val scope = rememberCoroutineScope()
     var autoUpdates by remember { mutableStateOf(AppPrefs.autoCheckUpdates(ctx)) }
     var library3d by remember { mutableStateOf(AppPrefs.library3d(ctx)) }
@@ -193,20 +199,33 @@ private fun AppSettings(onBack: () -> Unit, onRestyle: () -> Unit) {
     val langTag = AppPrefs.language(ctx)
     val langName = AppPrefs.LANGUAGES.firstOrNull { it.first == langTag }?.second?.ifEmpty { null } ?: stringResource(R.string.as_lang_system)
 
-    Scaffold(
-        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        topBar = {
-            LargeFlexibleTopAppBar(
-                title = { Text(stringResource(R.string.settings)) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) } },
-                scrollBehavior = scroll,
-            )
-        },
-    ) { pad ->
-        LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = pad.calculateTopPadding() + 8.dp, bottom = pad.calculateBottomPadding() + 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+    TabletActivityPopupContainer(popupEnabled = tabletUi.popupMenus, onDismiss = onBack) { popup ->
+        val sidePad = if (!popup.inPopup && popup.containerWidth > 840.dp) (popup.containerWidth - 840.dp) / 2 else 16.dp
+        Scaffold(
+            modifier = if (popup.inPopup) Modifier else Modifier.nestedScroll(scroll.nestedScrollConnection),
+            contentWindowInsets = if (popup.inPopup) WindowInsets(0) else ScaffoldDefaults.contentWindowInsets,
+            topBar = {
+                if (popup.inPopup) {
+                    TopAppBar(
+                        title = { Text(stringResource(R.string.settings)) },
+                        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Rounded.Close, stringResource(R.string.close)) } },
+                        actions = { PopupFullscreenButton(popup) },
+                        windowInsets = WindowInsets(0),
+                    )
+                } else {
+                    LargeFlexibleTopAppBar(
+                        title = { Text(stringResource(R.string.settings)) },
+                        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back)) } },
+                        actions = { PopupFullscreenButton(popup) },
+                        scrollBehavior = scroll,
+                    )
+                }
+            },
+        ) { pad ->
+            LazyColumn(
+                contentPadding = PaddingValues(start = sidePad, end = sidePad, top = pad.calculateTopPadding() + 8.dp, bottom = pad.calculateBottomPadding() + 32.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
             item { AboutCard() }
 
             item {
@@ -247,6 +266,16 @@ private fun AppSettings(onBack: () -> Unit, onRestyle: () -> Unit) {
                     }
                     Toggle(stringResource(R.string.as_builtin_browser), stringResource(R.string.as_builtin_browser_sub), builtinBrowser) {
                         builtinBrowser = it; AppPrefs.setBuiltinBrowser(ctx, it)
+                    }
+                    Toggle(stringResource(R.string.as_tablet_popups), stringResource(R.string.as_tablet_popups_sub), tabletUi.popupMenus) {
+                        tabletUi = tabletUi.copy(popupMenus = it); AppPrefs.setTabletUiOptions(ctx, tabletUi)
+                    }
+                    Toggle(
+                        stringResource(R.string.as_vm_settings_expanded),
+                        stringResource(R.string.as_vm_settings_expanded_sub),
+                        TabletUiPolicy.resolveVmSettingsExpandedDefault(tabletUi.vmSettingsExpandedDefault, isTablet),
+                    ) {
+                        tabletUi = tabletUi.copy(vmSettingsExpandedDefault = it); AppPrefs.setTabletUiOptions(ctx, tabletUi)
                     }
                     if (app.aemu.core.HostDisplayPolicy.rotateWindow(ctx.resources.configuration.smallestScreenWidthDp)) {
                         Toggle(stringResource(R.string.as_tablet_navbar_rotation), stringResource(R.string.as_tablet_navbar_rotation_sub), hostUi.tabletNavbarRotation) {
@@ -341,6 +370,7 @@ private fun AppSettings(onBack: () -> Unit, onRestyle: () -> Unit) {
                 }
             }
         }
+    }
     }
 
     if (legalDialog) {

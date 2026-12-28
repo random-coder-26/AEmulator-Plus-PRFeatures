@@ -140,6 +140,66 @@ object AppPrefs {
         } catch (error: Throwable) { file.failWrite(stream); throw error }
     }
 
+    /**
+     * Added for AEmulator Plus: tablet and unfolded-foldable UI preferences, stored in an atomic file so both the main
+     * process (Home, Settings, ROM catalog) and the :vm processes (Activity picker, file picker) read live updates.
+     * [vmSettingsExpandedDefault]: null = automatic (expanded on tablets/unfolded foldables, sheet on phones).
+     */
+    data class TabletUiOptions(
+        val popupMenus: Boolean = true,
+        val vmSettingsExpandedDefault: Boolean? = null,
+        val catalogGrid: Boolean = false,
+    )
+
+    internal fun parseTabletUiOptions(raw: String): TabletUiOptions = runCatching {
+        val json = org.json.JSONObject(raw)
+        val expanded = if (json.has("vmSettingsExpandedDefault") && !json.isNull("vmSettingsExpandedDefault")) {
+            json.optBoolean("vmSettingsExpandedDefault")
+        } else {
+            null
+        }
+        TabletUiOptions(
+            popupMenus = json.optBoolean("popupMenus", true),
+            vmSettingsExpandedDefault = expanded,
+            catalogGrid = json.optBoolean("catalogGrid", false),
+        )
+    }.getOrDefault(TabletUiOptions())
+
+    internal fun formatTabletUiOptions(options: TabletUiOptions): String = org.json.JSONObject()
+        .put("popupMenus", options.popupMenus)
+        .apply {
+            if (options.vmSettingsExpandedDefault != null) {
+                put("vmSettingsExpandedDefault", options.vmSettingsExpandedDefault)
+            }
+        }
+        .put("catalogGrid", options.catalogGrid)
+        .toString()
+
+    fun tabletUiOptions(ctx: Context): TabletUiOptions = runCatching {
+        val file = android.util.AtomicFile(java.io.File(ctx.filesDir, "tablet-ui.json"))
+        parseTabletUiOptions(file.openRead().bufferedReader().use { it.readText() })
+    }.getOrDefault(TabletUiOptions())
+
+    fun setTabletUiOptions(ctx: Context, options: TabletUiOptions) {
+        val file = android.util.AtomicFile(java.io.File(ctx.filesDir, "tablet-ui.json"))
+        val stream = file.startWrite()
+        try {
+            stream.write(formatTabletUiOptions(options).toByteArray(Charsets.UTF_8))
+            file.finishWrite(stream)
+        } catch (error: Throwable) { file.failWrite(stream); throw error }
+    }
+
+    fun tabletPopupMenus(ctx: Context): Boolean = tabletUiOptions(ctx).popupMenus
+
+    fun vmSettingsExpandedDefault(ctx: Context, isTablet: Boolean): Boolean =
+        tabletUiOptions(ctx).vmSettingsExpandedDefault ?: isTablet
+
+    fun catalogGrid(ctx: Context): Boolean = tabletUiOptions(ctx).catalogGrid
+
+    fun setCatalogGrid(ctx: Context, enabled: Boolean) {
+        setTabletUiOptions(ctx, tabletUiOptions(ctx).copy(catalogGrid = enabled))
+    }
+
     fun language(ctx: Context): String = sp(ctx).getString("lang", "") ?: ""
     fun setLanguage(ctx: Context, tag: String) = sp(ctx).edit().putString("lang", tag).apply()
 

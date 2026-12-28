@@ -10,17 +10,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -136,129 +141,189 @@ private fun CatalogScreen(onBack: () -> Unit) {
         catch (e: Exception) { error = e.userMessage(ctx) }
         finally { loading = false }
     }
-    Scaffold(topBar = {
-        TopAppBar(title = {
-            if (searching) TextField(
-                value = query, onValueChange = { query = it }, singleLine = true,
-                placeholder = { Text(stringResource(R.string.catalog_search_hint)) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
-                modifier = Modifier.fillMaxWidth().focusRequester(searchFocus))
-            else Text(sub?.name ?: section?.name?.ifEmpty { stringResource(R.string.catalog_roms) }
-                ?: stringResource(R.string.catalog_title))
-        }, navigationIcon = {
-            IconButton(onClick = { if (searching) { searching = false; query = "" } else if (selectedSection >= 0) goUp() else onBack() }) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(
-                    if (searching) R.string.catalog_search_close
-                    else if (selectedSection >= 0 && selectedSub < 0) R.string.catalog_back_sections else R.string.back))
-            }
-        }, actions = {
-            if (searching) {
-                if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, stringResource(R.string.catalog_search_clear)) }
-                return@TopAppBar
-            }
-            IconButton(onClick = { searching = true }) { Icon(Icons.Rounded.Search, stringResource(R.string.catalog_search)) }
-            if (apiBase != null) IconButton(onClick = { submitting = true }) { Icon(Icons.Rounded.Add, stringResource(R.string.submit_action)) }
-            IconButton(onClick = { selectedSection = -1; selectedSub = -1; revision++ }, enabled = !loading) { Icon(Icons.Rounded.Refresh, stringResource(R.string.catalog_refresh)) }
-        })
-    }) { pad ->
-        key(selectedSection, selectedSub) {
-            LazyColumn(modifier = Modifier.fillMaxSize().padding(pad), state = rememberLazyListState(),
-            contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            error?.let { problem -> item {
-                Card {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(stringResource(R.string.catalog_load_failed, problem), color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { revision++ }, enabled = !loading) { Text(stringResource(R.string.catalog_retry)) }
-                    }
-                }
-            } }
-            catalog?.let { list ->
-                if (!searching && selectedSection < 0 && list.motd.isNotEmpty()) item {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                        Text(list.motd, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                if (list.warningLines.isNotEmpty()) item {
-                    Text(stringResource(R.string.catalog_warnings, list.warningLines.take(10).joinToString(", ") +
-                        if (list.warningLines.size > 10) "…" else ""),
-                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                if (list.sections.isEmpty()) item { Text(stringResource(R.string.catalog_no_roms)) }
-                if (searching) {
-                    if (searchActive && hits.isEmpty()) item(key = "search-empty") {
-                        Text(stringResource(R.string.catalog_search_empty), Modifier.padding(vertical = 8.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (searchActive) item(key = "search-count") {
-                        Text(pluralStringResource(R.plurals.catalog_search_results, hits.size, hits.size),
-                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (searchActive) hits.forEachIndexed { i, hit ->
-                        item(key = "hit-$i") {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                val where = listOfNotNull(hit.section.ifEmpty { null }, hit.folder).joinToString(" › ")
-                                if (where.isNotEmpty()) Text(where, style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
-                                CatalogRomCard(hit.rom, startDownload)
+    val isTablet = isTabletOrUnfolded()
+    val popupEnabled = remember { AppPrefs.tabletPopupMenus(ctx) }
+    var gridLayout by rememberSaveable { mutableStateOf(AppPrefs.catalogGrid(ctx)) }
+    val fullSpan: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
+
+    TabletActivityPopupContainer(
+        popupEnabled = popupEnabled,
+        onDismiss = onBack,
+        defaultWidthFraction = 0.80f,
+        defaultHeightFraction = 0.86f,
+    ) { popup ->
+        val canSwitchLayout = TabletUiPolicy.canSwitchCatalogMultiColumn(
+            isTablet = isTablet,
+            inPopup = popup.inPopup,
+            containerWidthDp = popup.containerWidth.value.toInt(),
+        )
+        val useMultiColumn = canSwitchLayout && gridLayout
+        Scaffold(
+            contentWindowInsets = if (popup.inPopup) WindowInsets(0) else ScaffoldDefaults.contentWindowInsets,
+            topBar = {
+                TopAppBar(
+                    windowInsets = if (popup.inPopup) WindowInsets(0) else TopAppBarDefaults.windowInsets,
+                    title = {
+                        if (searching) TextField(
+                            value = query, onValueChange = { query = it }, singleLine = true,
+                            placeholder = { Text(stringResource(R.string.catalog_search_hint)) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
+                            modifier = Modifier.fillMaxWidth().focusRequester(searchFocus))
+                        else Text(sub?.name ?: section?.name?.ifEmpty { stringResource(R.string.catalog_roms) }
+                            ?: stringResource(R.string.catalog_title))
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = { if (searching) { searching = false; query = "" } else if (selectedSection >= 0) goUp() else onBack() }) {
+                            val showClose = popup.inPopup && !searching && selectedSection < 0
+                            Icon(
+                                if (showClose) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+                                stringResource(
+                                    if (searching) R.string.catalog_search_close
+                                    else if (showClose) R.string.close
+                                    else if (selectedSection >= 0 && selectedSub < 0) R.string.catalog_back_sections else R.string.back
+                                ),
+                            )
+                        }
+                    },
+                    actions = {
+                        if (searching) {
+                            if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, stringResource(R.string.catalog_search_clear)) }
+                            if (canSwitchLayout) IconButton(onClick = {
+                                gridLayout = !gridLayout
+                                AppPrefs.setCatalogGrid(ctx, gridLayout)
+                            }) {
+                                Icon(
+                                    if (gridLayout) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                                    stringResource(if (gridLayout) R.string.catalog_layout_list else R.string.catalog_layout_grid),
+                                )
+                            }
+                            PopupFullscreenButton(popup)
+                            return@TopAppBar
+                        }
+                        IconButton(onClick = { searching = true }) { Icon(Icons.Rounded.Search, stringResource(R.string.catalog_search)) }
+                        if (canSwitchLayout) IconButton(onClick = {
+                            gridLayout = !gridLayout
+                            AppPrefs.setCatalogGrid(ctx, gridLayout)
+                        }) {
+                            Icon(
+                                if (gridLayout) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                                stringResource(if (gridLayout) R.string.catalog_layout_list else R.string.catalog_layout_grid),
+                            )
+                        }
+                        if (apiBase != null) IconButton(onClick = { submitting = true }) { Icon(Icons.Rounded.Add, stringResource(R.string.submit_action)) }
+                        IconButton(onClick = { selectedSection = -1; selectedSub = -1; revision++ }, enabled = !loading) { Icon(Icons.Rounded.Refresh, stringResource(R.string.catalog_refresh)) }
+                        PopupFullscreenButton(popup)
+                    },
+                )
+            },
+        ) { pad ->
+            key(selectedSection, selectedSub) {
+                LazyVerticalGrid(
+                    columns = if (useMultiColumn) GridCells.Adaptive(minSize = 280.dp) else GridCells.Fixed(1),
+                    modifier = Modifier.fillMaxSize().padding(pad),
+                    state = rememberLazyGridState(),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (loading) item(span = fullSpan) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    error?.let { problem -> item(span = fullSpan) {
+                        Card {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(stringResource(R.string.catalog_load_failed, problem), color = MaterialTheme.colorScheme.error)
+                                TextButton(onClick = { revision++ }, enabled = !loading) { Text(stringResource(R.string.catalog_retry)) }
                             }
                         }
-                    }
-                } else if (section == null) list.sections.forEachIndexed { sectionIndex, entry ->
-                    item(key = "section-$sectionIndex") {
-                        Card(Modifier.fillMaxWidth()) {
-                            ListItem(modifier = Modifier.clickable { selectedSection = sectionIndex },
-                                headlineContent = { Text(entry.name.ifEmpty { stringResource(R.string.catalog_roms) },
-                                    style = MaterialTheme.typography.titleMedium) },
-                                supportingContent = {
-                                    Column {
-                                        Text(if (entry.romCount == 0) stringResource(R.string.catalog_no_roms)
-                                            else pluralStringResource(R.plurals.catalog_rom_count, entry.romCount, entry.romCount))
-                                        if (entry.comment.isNotEmpty()) Text(entry.comment, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    } }
+                    catalog?.let { list ->
+                        if (!searching && selectedSection < 0 && list.motd.isNotEmpty()) item(span = fullSpan) {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                                Text(list.motd, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        if (list.warningLines.isNotEmpty()) item(span = fullSpan) {
+                            Text(stringResource(R.string.catalog_warnings, list.warningLines.take(10).joinToString(", ") +
+                                if (list.warningLines.size > 10) "…" else ""),
+                                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (list.sections.isEmpty()) item(span = fullSpan) { Text(stringResource(R.string.catalog_no_roms)) }
+                        if (searching) {
+                            if (searchActive && hits.isEmpty()) item(key = "search-empty", span = fullSpan) {
+                                Text(stringResource(R.string.catalog_search_empty), Modifier.padding(vertical = 8.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (searchActive) item(key = "search-count", span = fullSpan) {
+                                Text(pluralStringResource(R.plurals.catalog_search_results, hits.size, hits.size),
+                                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (searchActive) hits.forEachIndexed { i, hit ->
+                                item(key = "hit-$i") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        val where = listOfNotNull(hit.section.ifEmpty { null }, hit.folder).joinToString(" › ")
+                                        if (where.isNotEmpty()) Text(where, style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+                                        CatalogRomCard(hit.rom, startDownload)
                                     }
-                                },
-                                trailingContent = { Icon(Icons.Rounded.ChevronRight, null) })
-                        }
-                    }
-                } else if (sub != null) {
-                    // inside a sub category folder: just its ROMs
-                    if (sub.roms.isEmpty()) item(key = "sub-empty") {
-                        Text(stringResource(R.string.catalog_no_roms), Modifier.padding(vertical = 8.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    sub.roms.forEachIndexed { romIndex, rom ->
-                        item(key = "rom-$romIndex") { CatalogRomCard(rom, startDownload) }
-                    }
-                } else {
-                    item(key = "section-info") {
-                        Column {
-                            if (section.comment.isNotEmpty()) Text(section.comment, style = MaterialTheme.typography.bodyMedium)
-                            section.source?.let { url -> TextButton(onClick = { openBrowser(ctx, url) }) {
-                                Text(stringResource(R.string.catalog_section_source))
-                            } }
-                            if (section.romCount == 0) Text(stringResource(R.string.catalog_no_roms),
-                                Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    // sub categories are folders, like the sections themselves
-                    section.subsections.forEachIndexed { subIndex, entry ->
-                        item(key = "sub-$subIndex") {
-                            Card(Modifier.fillMaxWidth()) {
-                                ListItem(modifier = Modifier.clickable { selectedSub = subIndex },
-                                    headlineContent = { Text(entry.name, style = MaterialTheme.typography.titleMedium) },
-                                    supportingContent = { Text(pluralStringResource(R.plurals.catalog_rom_count, entry.roms.size, entry.roms.size)) },
-                                    trailingContent = { Icon(Icons.Rounded.ChevronRight, null) })
+                                }
+                            }
+                        } else if (section == null) list.sections.forEachIndexed { sectionIndex, entry ->
+                            item(key = "section-$sectionIndex") {
+                                Card(Modifier.fillMaxWidth()) {
+                                    ListItem(modifier = Modifier.clickable { selectedSection = sectionIndex },
+                                        headlineContent = { Text(entry.name.ifEmpty { stringResource(R.string.catalog_roms) },
+                                            style = MaterialTheme.typography.titleMedium) },
+                                        supportingContent = {
+                                            Column {
+                                                Text(if (entry.romCount == 0) stringResource(R.string.catalog_no_roms)
+                                                    else pluralStringResource(R.plurals.catalog_rom_count, entry.romCount, entry.romCount))
+                                                if (entry.comment.isNotEmpty()) Text(entry.comment, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        },
+                                        trailingContent = { Icon(Icons.Rounded.ChevronRight, null) })
+                                }
+                            }
+                        } else if (sub != null) {
+                            // inside a sub category folder: just its ROMs
+                            if (sub.roms.isEmpty()) item(key = "sub-empty", span = fullSpan) {
+                                Text(stringResource(R.string.catalog_no_roms), Modifier.padding(vertical = 8.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            sub.roms.forEachIndexed { romIndex, rom ->
+                                item(key = "rom-$romIndex") { CatalogRomCard(rom, startDownload) }
+                            }
+                        } else {
+                            if (section.comment.isNotEmpty() || section.source != null || section.romCount == 0) {
+                                item(key = "section-info", span = fullSpan) {
+                                    Column {
+                                        if (section.comment.isNotEmpty()) Text(section.comment, style = MaterialTheme.typography.bodyMedium)
+                                        section.source?.let { url -> TextButton(onClick = { openBrowser(ctx, url) }) {
+                                            Text(stringResource(R.string.catalog_section_source))
+                                        } }
+                                        if (section.romCount == 0) Text(stringResource(R.string.catalog_no_roms),
+                                            Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            // sub categories are folders, like the sections themselves
+                            section.subsections.forEachIndexed { subIndex, entry ->
+                                item(key = "sub-$subIndex") {
+                                    Card(Modifier.fillMaxWidth()) {
+                                        ListItem(modifier = Modifier.clickable { selectedSub = subIndex },
+                                            headlineContent = { Text(entry.name, style = MaterialTheme.typography.titleMedium) },
+                                            supportingContent = { Text(pluralStringResource(R.plurals.catalog_rom_count, entry.roms.size, entry.roms.size)) },
+                                            trailingContent = { Icon(Icons.Rounded.ChevronRight, null) })
+                                    }
+                                }
+                            }
+                            // ROMs filed under no category sit directly in the section, after the folders
+                            section.roms.forEachIndexed { romIndex, rom ->
+                                item(key = "rom-$romIndex") { CatalogRomCard(rom, startDownload) }
                             }
                         }
                     }
-                    // ROMs filed under no category sit directly in the section, after the folders
-                    section.roms.forEachIndexed { romIndex, rom ->
-                        item(key = "rom-$romIndex") { CatalogRomCard(rom, startDownload) }
-                    }
                 }
-            }
             }
         }
     }
