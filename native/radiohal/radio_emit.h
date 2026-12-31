@@ -104,25 +104,31 @@ static void sim_io(i32 cmd, i32 file, const char *path, i32 p1, i32 p2, i32 p3) 
     g_sw1 = 0x90; g_sw2 = 0;
     if (cmd == 0xf2) { hex_set_str("00000000" "7F20" "02" "0000000000" "09" "00" "00" "0A" "03" "00" "838A838A"); return; }
     if (n < 0) { g_sw1 = 0x6a; g_sw2 = 0x82; return; }
-    if (p1 < 0 || p1 > 255 || p2 < 0 || p2 > 255 || p3 < 0 || p3 > 255) { g_sw1 = 0x6a; g_sw2 = 0x86; return; }
     char *d = g_hex;
-    if (cmd == 0xc0) {
-        if (p1 != 0 || p2 != 0 || p3 != 15) { g_sw1 = 0x6a; g_sw2 = 0x86; return; }
+    /* Modified for AEmulator Plus (2026-12-26): lengths are taken as a card that corrects them would. Only one exact
+     * GET RESPONSE and READ BINARY were accepted, a Sony Android 9 image got 6A86 for some of its reads and never learnt the
+     * ICCID, without which Android makes no subscription for the card. What is still refused is written to the log. */
+    if (cmd == 0xc0) {                       /* GET RESPONSE: the whole description, whatever P1, P2, P3 say */
         memcpy(d, "0000", 4); d += 4;
         put_hex(&d, (u32)n, 4);
         put_hex(&d, (u32)file, 4);
         memcpy(d, "04000000000102", 14); d += 14;
         put_hex(&d, record ? 1 : 0, 2);
         put_hex(&d, record ? (u32)n : 0, 2);
-    } else if (cmd == 0xb0) {
-        int off = (p1 << 8) | p2;
-        if (record || p3 == 0 || off + p3 > n) { g_sw1 = 0x6a; g_sw2 = 0x86; return; }
-        for (int i = 0; i < p3; i++) put_hex(&d, data[off + i], 2);
-    } else if (cmd == 0xb2) {
-        if (!record || p2 != 4 || p1 != 1 || p3 != n) { g_sw1 = 0x6a; g_sw2 = 0x86; return; }
-        for (int i = 0; i < p3; i++) put_hex(&d, data[i], 2);
-    } else { g_sw1 = 0x6d; g_sw2 = 0; return; }
+    } else if (cmd == 0xb0) {                /* READ BINARY: P3 = 0 or past the end means "the rest of the file" */
+        int off = (p1 >= 0 && p1 <= 255 && p2 >= 0 && p2 <= 255) ? (p1 << 8) | p2 : -1;
+        if (record || off < 0 || off >= n) goto refused;
+        int len = (p3 <= 0 || p3 > n - off) ? n - off : p3;
+        for (int i = 0; i < len; i++) put_hex(&d, data[off + i], 2);
+    } else if (cmd == 0xb2) {                /* READ RECORD: the one record */
+        if (!record || p1 != 1 || p2 != 4) goto refused;
+        for (int i = 0; i < n; i++) put_hex(&d, data[i], 2);
+    } else { g_sw1 = 0x6d; g_sw2 = 0; goto refused; }
     *d = 0;
+    return;
+refused:
+    if (g_sw1 == 0x90) { g_sw1 = 0x6a; g_sw2 = 0x86; }
+    LOG(5, "SIM_IO refused: command 0x%x file 0x%x p1 %d p2 %d p3 %d", cmd, file, p1, p2, p3);
 }
 
 static void pb_info(struct pb *p, i32 serial, i32 err) {

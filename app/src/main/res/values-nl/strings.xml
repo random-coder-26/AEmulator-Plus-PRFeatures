@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">Installeren…</string>
     <string name="vs_recovery_failed">Geen recovery-image</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Delta-OTA-image bovenop deze systeemimage installeren</string>
-    <string name="vs_ota_sub">Een incrementele update-zip. De metadata ervan wordt vergeleken met de build.prop van dit systeem voordat er iets wordt gewijzigd.</string>
     <string name="vs_ota_button">Installeren…</string>
     <string name="vs_ota_checking">OTA controleren…</string>
     <string name="vs_ota_confirm_title">Deze OTA installeren?</string>

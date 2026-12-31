@@ -1,4 +1,5 @@
-/* Modified for AEmulator Super Plus, 2026-10-11: configurable SIM card, empty SIM slot.
+/* Modified for AEmulator Plus, 2026-12-27: Sprint system properties over OEM_HOOK_RAW (SprintOemHook).
+ * Modified for AEmulator Super Plus, 2026-10-11: configurable SIM card, empty SIM slot.
  * Modified for AEmulator Super Plus, 2026-10-23: CDMA modem mode.
  * Modified for AEmulator Plus, 2026-10-25: wireless emergency alerts.
  * Modified for AEmulator Plus, 2026-12-23: several calls at once and conference calls (see CallBook); Samsung 6.0 call list layout.
@@ -211,7 +212,18 @@ class RilStub(
      * loop. When the guest drops the connection right after the state was sent, the next candidate is used; the one that
      * keeps the connection is remembered in run/radio-on-state.
      */
-    private val onStates: IntArray = if (api < 14 || (samsung && api <= 15)) intArrayOf(4, 10, 2) else intArrayOf(10, 4, 2)
+    /**
+     * Added for AEmulator Plus (2026-12-31): Gingerbread / Honeycomb (RIL.java up to 3.2) have no single "on" state, the state says which
+     * family the radio is: SIM_READY (4) is GSM, NV_READY (9) is a CDMA phone with its subscription in the modem's NV. A CDMAPhone (mode 4,
+     * Verizon Xoom 3.2) that was told SIM_READY got "radio technology change CDMA OFF to GSM" from BaseCommands, PhoneProxy threw the
+     * CDMAPhone away while CallManager still held it, and com.android.phone died in CDMAPhone.getForegroundCall (NullPointerException)
+     * from BluetoothHandsfree. A plain CDMA modem answers NV_READY on those builds; LTE-on-CDMA firmwares are 4.x and later and keep "on".
+     */
+    private val onStates: IntArray = when {
+        cdma && !lteOnCdma && api < 14 -> intArrayOf(9, 10, 4)
+        api < 14 || (samsung && api <= 15) -> intArrayOf(4, 10, 2)
+        else -> intArrayOf(10, 4, 2)
+    }
     @Volatile private var onIdx: Int = runCatching { radioStateFile.readText().trim().toInt() }
         .getOrNull()?.takeIf { it in onStates.indices } ?: 0
     @Volatile private var onSentAt = 0L
@@ -253,6 +265,30 @@ class RilStub(
     private val mtkCalls: Boolean by lazy {
         api in 16..19 && !cdma && MtkCalls.speaks(File(paths.root, "system/framework"))
     }
+    /**
+     * Added for AEmulator Plus (2026-12-31): does the guest's RIL.responseIccCardStatus read an IMS application index after the CDMA one?
+     * Android 4.1+ does, and so do the LTE-era 3.2 builds (Motorola Xoom 4G, HTK75D: ISIM is in its IccCardApplication). Without the field the
+     * guest reads the application count as the IMS index and the first application's type as the count, and dies in
+     * "Unrecognized RIL_AppType: 5" (APPSTATE_READY taken for a type): GET_SIM_STATUS never answers, the SIM stays "not ready".
+     * Android 3.x firmwares are told apart by their telephony code (the name of the setter is in the dex or the .odex).
+     */
+    private val imsIndexInStatus: Boolean by lazy {
+        if (api >= 16) return@lazy true
+        if (api !in 11..15) return@lazy false
+        val fw = File(paths.root, "system/framework")
+        fun has(b: ByteArray) = "setImsSubscriptionAppIndex" in b.toString(Charsets.ISO_8859_1)
+        listOf("framework.odex", "framework.jar", "telephony-common.odex").any { n ->
+            runCatching {
+                val f = File(fw, n)
+                if (n.endsWith(".jar")) java.util.zip.ZipFile(f).use { z -> z.getEntry("classes.dex")?.let { e -> has(z.getInputStream(e).use { it.readBytes() }) } ?: false }
+                else has(f.readBytes())
+            }.getOrDefault(false)
+        }
+    }
+    /** MediaTek 2.3 dual SIM telephony, see [MtkGemini] */
+    val mtkGemini: Boolean by lazy { !cdma && MtkGemini.speaks(api, File(paths.root, "system/framework")) }
+    /** the second modem of a [mtkGemini] guest: the first one receives the power switch for both */
+    @Volatile var geminiPeer: RilStub? = null
     /** the guest's call tracker has been told about a call that has not ended yet */
     @Volatile private var mtkTracked = false
     /** number and direction of the call reported last: the hang-up message comes after the call left the list */
@@ -532,6 +568,7 @@ class RilStub(
             answered++
             radioOnAccepted()
             if (request == RIL_REQUEST_RADIO_POWER) afterPower(o, b)
+            if (mtkGemini && request == MtkGemini.REQUEST_DUAL_SIM_MODE_SWITCH) afterDualSimMode(body)
             if (mtkCalls) mtkAfter(o, request)
             else if (request in CALL_CHANGES) unsol(o, UNSOL_RESPONSE_CALL_STATE_CHANGED, ByteArray(0))
             if (request == RIL_REQUEST_ANSWER || request == RIL_REQUEST_SWITCH) joinPending(o)
@@ -579,6 +616,7 @@ class RilStub(
         val up = registered
         if (cdma) handleCdma(req, args)?.let { return it }
         if (mtkCalls) handleMtk(req, args)?.let { return it }
+        if (mtkGemini) handleGemini(req)?.let { return it }
         return when (req) {
             RIL_REQUEST_GET_SIM_STATUS -> 0 to simStatus()
             RIL_REQUEST_GET_CURRENT_CALLS -> 0 to callList()
@@ -633,8 +671,35 @@ class RilStub(
             // ArrayIndexOutOfBoundsException (length=4; index=4) in PhoneInterfaceManagerEx$DeviceIdQueryHandler on every connect, the
             // modem fell back to "radio unavailable". MediaTek's own handlers index past the fourth element, so on a MediaTek
             // firmware the filler has eight (it still parses as int[8] of zeros and String[8] of "").
-            else -> { log("radio: unhandled request $req"); 0 to (if (mtkPlatform) le(FILLER_MTK) + ByteArray(FILLER_MTK * 8) else le(4) + ByteArray(32)) }
+            // Added for AEmulator Plus (2026-12-27): Sprint's system properties (MDN, NAI, MEID...) are read through this request, see SprintOemHook
+            RIL_REQUEST_OEM_HOOK_RAW -> sprintOemHook(args) ?: unhandled(req)
+            else -> unhandled(req)
         }
+    }
+
+    private fun unhandled(req: Int): Pair<Int, ByteArray> {
+        log("radio: unhandled request $req")
+        return 0 to (if (mtkPlatform) le(FILLER_MTK) + ByteArray(FILLER_MTK * 8) else le(4) + ByteArray(32))
+    }
+
+    /** values a Sprint application wrote with a set (read back by the next get) */
+    private val sprintValues = java.util.concurrent.ConcurrentHashMap<Int, String>()
+    private val sprintLogged = Compat.keySet<Int>()
+
+    /** args: the request's byte array (int length, bytes). Null = not a Sprint request, the generic answer applies. */
+    private fun sprintOemHook(args: ByteBuffer): Pair<Int, ByteArray>? {
+        if (args.remaining() < 4) return null
+        val n = args.getInt()
+        if (n < 0 || n > args.remaining()) return null
+        val raw = ByteArray(n)
+        args.get(raw)
+        val id = SprintOemHook.Identity(cdmaMdn, cdmaMin, esn, meid)
+        val out = SprintOemHook.answer(raw, id, sprintValues) ?: return null
+        val prop = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(16)
+        if (sprintLogged.add(prop)) log("radio: Sprint system property $prop " +
+            (if (ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(8) == SprintOemHook.REQUEST_GET)
+                "read: \"${String(out, 4, out.size - 4)}\"" else "written"))
+        return 0 to (le(out.size) + out)
     }
 
     /** RadioAccessFamily bits for the capability reply: GPRS, EDGE, UMTS, HSDPA, HSUPA, HSPA, LTE, HSPAP, GSM (+ IS95, 1xRTT, EVDO, EHRPD on CDMA) */
@@ -656,6 +721,22 @@ class RilStub(
         }
         in MtkCalls.HANGUPS -> { calls.clear(); 0 to ByteArray(0) }
         else -> null
+    }
+
+    private fun handleGemini(req: Int): Pair<Int, ByteArray>? = when (req) {
+        MtkGemini.REQUEST_DUAL_SIM_MODE_SWITCH -> 0 to ByteArray(0)
+        // an error for an empty slot: the framework then records no card there
+        MtkGemini.REQUEST_QUERY_ICCID -> if (sim.present) 0 to str(card.iccid) else E_GENERIC_FAILURE to ByteArray(0)
+        else -> null
+    }
+
+    private fun afterDualSimMode(body: ByteArray) {
+        // request, serial, count, mode
+        if (body.size < 16) return
+        val mode = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
+        log("radio: MediaTek dual SIM mode $mode")
+        setPower(mode and 1 != 0)
+        geminiPeer?.setPower(mode and 2 != 0)
     }
 
     /** Responses while a simulated CP/modem crash is active: no calls, no service, no signal, radio unavailable. */
@@ -705,10 +786,16 @@ class RilStub(
         if (up) "1" else "0", "0", "0", voiceTech.toString(), "1", "0", "0", "0", CDMA_SID, CDMA_NID, "1", "1", "1", "0", "0")
 
     /** MDN, SID, NID, MIN, PRL version. A MIN of zeros (or the factory 1111110111) would start the OTASP activation wizard. */
-    private fun cdmaSubscription(): ByteArray {
-        val min = card.imsi.filter(Char::isDigit).takeLast(10).takeIf { it.length == 10 && !it.startsWith("000000") && it != "1111110111" } ?: "5555550100"
-        return strs(card.number.filter(Char::isDigit), CDMA_SID, CDMA_NID, min, "1")
-    }
+    private fun cdmaSubscription(): ByteArray =
+        strs(card.number.filter(Char::isDigit), CDMA_SID, CDMA_NID, cdmaMin, "1")
+
+    /** the MIN (MSID): the last ten digits of the IMSI, never zeros or the factory value */
+    private val cdmaMin: String get() =
+        card.imsi.filter(Char::isDigit).takeLast(10).takeIf { it.length == 10 && !it.startsWith("000000") && it != "1111110111" } ?: "5555550100"
+
+    /** the MDN as ten digits, not starting with zeros (the Sprint installer takes 000000 for a phone that was never activated) */
+    private val cdmaMdn: String get() =
+        card.number.filter(Char::isDigit).takeLast(10).takeIf { it.length == 10 && !it.startsWith("000000") } ?: cdmaMin
 
     /** gsm, ber, CDMA dBm and Ec/Io, EV-DO dBm, Ec/Io and SNR, LTE signal, RSRP, RSRQ, RSSNR, CQI, TD-SCDMA; the technologies the modem is not on stay unknown */
     private fun cdmaSignal(): ByteArray {
@@ -724,10 +811,15 @@ class RilStub(
             unsol(o, UNSOL_RADIO_STATE_CHANGED, le(RADIO_STATE_UNAVAILABLE))
             return
         }
-        val on = runCatching { args.position(12); args.getInt() != 0 }.getOrDefault(true)
+        setPower(runCatching { args.position(12); args.getInt() != 0 }.getOrDefault(true))
+    }
+
+    private fun setPower(on: Boolean) {
+        val o = out ?: return
+        if (modemCrashed) return
         // 4.0+ knows only OFF/UNAVAILABLE/ON(10); 2.3 has "SIM ready" (4) instead of ON
         if (on && !onConfirmed) onSentAt = System.currentTimeMillis()
-        unsol(o, UNSOL_RADIO_STATE_CHANGED, le(if (!on) 0 else radioOnState))
+        unsol(o, UNSOL_RADIO_STATE_CHANGED, le(if (!on) 0 else if (mtkGemini && !sim.present) 3 else radioOnState))
         if (on) {
             if (api > 4) unsol(o, UNSOL_RESPONSE_SIM_STATUS_CHANGED, ByteArray(0))   // Cupcake RIL does not know 1019
             unsol(o, UNSOL_RESPONSE_VOICE_NETWORK_STATE_CHANGED, ByteArray(0))
@@ -859,7 +951,7 @@ class RilStub(
         if (!sim.present) {                               // empty slot: "No SIM card"
             b.write(le(0)); b.write(le(0))                // CARDSTATE_ABSENT, universal PIN unknown
             b.write(le(-1)); b.write(le(-1))              // no GSM/UMTS app, no CDMA app
-            if (api >= 16) b.write(le(-1))                // no IMS app
+            if (imsIndexInStatus) b.write(le(-1))         // no IMS app
             b.write(le(0))                                // no applications
             return b.toByteArray()
         }
@@ -869,7 +961,7 @@ class RilStub(
         // that is not a CSIM / RUIM, so without it the card stays "not ready" although SIMRecords loaded. Its files are not
         // emulated (reads fail, which the records tolerate); the phone's IMSI, number and operator come from the USIM.
         b.write(le(0)); b.write(le(if (cdma) 1 else -1))
-        if (api >= 16) b.write(le(-1))                    // no IMS app (field added in 4.1)
+        if (imsIndexInStatus) b.write(le(-1))             // no IMS app (field added in 4.1, and in the LTE-era 3.2 builds)
         b.write(le(if (cdma) 2 else 1))                   // applications
         b.write(le(if (api >= 14) 2 else 1))              // USIM (SIM on 2.3)
         b.write(le(5))                                    // APPSTATE_READY
@@ -1158,8 +1250,13 @@ class VoldStub(
             head == "cryptfs" -> { log("vold: cryptfs ${args.drop(1).joinToString(" ")}"); if (sub == "getfield") listOf("200 0 0") else listOf("200 0") }
             else -> listOf("200 ok")
         }
+        // timing of volume commands: tells a late reply of this stub from a guest that reads it late
+        val timed = head == "volume"
+        if (timed) log("vold: got ${args.joinToString(" ")} (seq $seq)")
+        val t0 = System.nanoTime()
         send(out, reply.map { withSeq(it, seq) })
         after?.invoke()
+        if (timed) log("vold: replied to seq $seq in ${(System.nanoTime() - t0) / 1_000_000} ms")
     }
 
     /**

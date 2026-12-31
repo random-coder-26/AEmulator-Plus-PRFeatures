@@ -7,7 +7,7 @@ for api in "$@"; do
       system_tools_hidl:platform_system_tools_hidl system_core:platform_system_core system_libhwbinder:platform_system_libhwbinder system_libfmq:platform_system_libfmq \
       system_media:platform_system_media system_libbase:platform_system_libbase system_logging:platform_system_logging system_keymaster:platform_system_keymaster \
       bionic:platform_bionic frameworks_av:platform_frameworks_av libcxx:platform_external_libcxx libcxxabi:platform_external_libcxxabi tinyxml2:platform_external_tinyxml2 \
-      boringssl:platform_external_boringssl frameworks_native:platform_frameworks_native libnativehelper:platform_libnativehelper; do
+      boringssl:platform_external_boringssl frameworks_native:platform_frameworks_native libnativehelper:platform_libnativehelper libcppbor:platform_external_libcppbor; do
     n=${spec%:*}; r=${spec#*:}; [ -d $n ] && continue
     ( GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 -b ${BR[$api]} https://github.com/aosp-mirror-neo/$r $n 2>/dev/null && rm -rf $n/.git \
       && case $n in boringssl) find $n -mindepth 1 -maxdepth 1 ! -name src ! -name include -exec rm -rf {} +; [ -d $n/src ] && find $n/src -mindepth 1 -maxdepth 1 ! -name include -exec rm -rf {} + ;;

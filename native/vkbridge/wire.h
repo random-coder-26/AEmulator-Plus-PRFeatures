@@ -21,6 +21,11 @@
 #define VKB_MAX_MSG (256u << 20)                 /* the largest payload either side accepts */
 #define VKB_MAX_COUNT (1u << 22)                 /* the largest array either side accepts */
 
+/* AEmulator Plus, 2026-12-30 (32-bit ARM phones). Non-dispatchable Vulkan handles are pointers in a 64-bit build but uint64_t in a
+ * 32-bit one, where a (uintptr_t) cast would silently cut off their upper half. These two are right for both kinds. */
+#define VKB_H_U64(h) ((uint64_t)_Generic((h), uint64_t: (h), default: (uintptr_t)(h)))
+#define VKB_H_FROM(T, v) ((T)_Generic((T)0, uint64_t: (v), default: (uintptr_t)(v)))
+
 /* Calls that are not Vulkan entry points. Opcodes of Vulkan commands (g_ops.h) start at VKB_OP_FIRST_CMD. */
 enum {
     VKB_OP_HELLO = 1,       /* u32 protocol, u32 command-list hash -> u32 protocol (0: refused) */

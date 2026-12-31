@@ -3,7 +3,6 @@
 package app.aemu.core
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -29,7 +28,7 @@ open class Keeper : Service() {
         val title = i?.getStringExtra("title") ?: "Android"
         runCatching { startForeground(noteId(VmSlots.current()), note(this, title)) }
         if (i?.action == STOP) {
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { androidx.core.app.ServiceCompat.stopForeground(this, androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE) }
             stopSelf()
         }
         return START_NOT_STICKY
@@ -45,8 +44,7 @@ open class Keeper : Service() {
 
         fun ensureChannel(ctx: Context) {
             runCatching {
-                ctx.getSystemService(NotificationManager::class.java)
-                    .createNotificationChannel(NotificationChannel(CH, ctx.getString(R.string.channel_vm), NotificationManager.IMPORTANCE_LOW))
+                ctx.ensureChannel(CH, ctx.getString(R.string.channel_vm), NotificationManager.IMPORTANCE_LOW)
             }
         }
 
@@ -56,7 +54,7 @@ open class Keeper : Service() {
             val intent = Intent(ctx, VmSlots.activityClass(slot))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             val open = PendingIntent.getActivity(ctx, slot, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            return Notification.Builder(ctx, CH)
+            return ctx.notificationBuilder(CH)
                 .setContentTitle(ctx.getString(R.string.vm_running, title))
                 .setContentText(ctx.getString(R.string.vm_running_hint))
                 .setSmallIcon(R.drawable.ic_stat_vm)
@@ -67,7 +65,7 @@ open class Keeper : Service() {
 
         /** called inside a VM process: its own Keeper */
         fun hold(ctx: Context, title: String) {
-            runCatching { ctx.startForegroundService(Intent(ctx, VmSlots.keeperClass(VmSlots.current())).putExtra("title", title)) }
+            runCatching { androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, VmSlots.keeperClass(VmSlots.current())).putExtra("title", title)) }
         }
 
         fun release(ctx: Context) {

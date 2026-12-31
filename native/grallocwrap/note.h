@@ -19,6 +19,14 @@ struct rgb_note_handle { int version, num_fds, num_ints, fd, magic, flags, size,
 /* Exynos on Android 11 (Vivo V2047A): libgui's queueBuffer wants numFds + numInts = 83 and follows the pointer at byte
  * 0x130 if it is not null. Same word positions as above, only longer (native/guest64/30/gralloc_exynos.c). */
 #define SEC11_NOTE_INTS 82
+/* Samsung 8.1 on the Galaxy Note9 (native/guest64/27/gralloc_exynos.c, -DEXYNOS_SUM47): numFds + numInts = 47 */
+#define SEC81_NOTE_INTS 46
+/* Added 2026-12-29: Samsung's layout is told by its words, not by one length per release (36, 38, 46, 82 so far, and the next release
+ * has another): version 12, one fd, -1 in words 4 and 5, the magic at word 6 (checked below), and a length with room for words 0..33. A
+ * Qualcomm handle has its magic at word 5 and a default one has 6..16 ints, so neither passes. */
+#define SEC_SHAPE_INTS(n) ((n) >= 34 && (n) <= 126)
+/* Samsung 6.0 (native/guest64/23/gralloc_exynos.c): numFds + numInts = 37 */
+#define SEC23_NOTE_INTS 36
 #define SEC_NOTE_TAG 0x424d4541     /* word 24 */
 enum { SEC_W_MAGIC = 6, SEC_W_FLAGS = 7, SEC_W_SIZE = 8, SEC_W_OFFSET = 9, SEC_W_TAG = 24, SEC_W_BASE = 26 /* 8 bytes, not read: libgui writes here */, SEC_W_ROM = 28 /* 8 bytes */, SEC_W_PID = 30 };
 /*  - Qualcomm's layout, as the engine's wrapper gives it out in front of the default gralloc (native/guest64/{23..29}/gralloc_qcom.c):
@@ -118,10 +126,15 @@ static inline uint64_t qcom_base(const int *w, int size) {
  * not mapped here). 0: not a handle of the engine's gralloc. */
 static inline int note_handle_read_raw(const void *handle, struct rgb_note_handle *out) {
     const struct rgb_note_handle *p = handle;
-    if (!p || p->version != 12 || p->num_fds != 1) return 0;
+    /* (AEmulator Plus, 2026-12-28: a buffer whose handle word was really something else - the framebuffer window of a firmware with a
+     * longer ANativeWindowBuffer, read at the AOSP displacement, gave -1 - sent SurfaceFlinger to SIGSEGV at 0xffffffff here. A handle is
+     * only followed when it is an address this process maps, as sec_base() does for the pointer inside one.) */
+    if (!p || (uintptr_t)p < 4096 || (uintptr_t)p >= (uintptr_t)0 - 4096) return 0;
+    if (!note_byte_mapped((uint64_t)(uintptr_t)p) || !note_byte_mapped((uint64_t)(uintptr_t)p + 11)) return 0;
+    if (p->version != 12 || p->num_fds != 1) return 0;
     if (p->num_ints >= 6 && p->num_ints <= 16 && p->magic == 0x3141592) { *out = *p; return 1; }
     const int *w = handle;
-    if ((p->num_ints == SEC_NOTE_INTS || p->num_ints == SEC11_NOTE_INTS) && w[SEC_W_MAGIC] == 0x3141592 && w[4] == -1 && w[5] == -1) {
+    if (SEC_SHAPE_INTS(p->num_ints) && w[SEC_W_MAGIC] == 0x3141592 && w[4] == -1 && w[5] == -1) {
         out->version = 12; out->num_fds = 1; out->num_ints = 8;
         out->fd = w[3]; out->magic = 0x3141592; out->flags = w[SEC_W_FLAGS]; out->size = w[SEC_W_SIZE]; out->offset = w[SEC_W_OFFSET];
         out->base = sec_base(w);

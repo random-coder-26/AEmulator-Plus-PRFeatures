@@ -78,7 +78,7 @@ class UnixServer(
          */
         fun poke(file: File, text: String) {
             runCatching {
-                val fd = Os.open(file.absolutePath, OsConstants.O_WRONLY or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC, 0)
+                val fd = Os.open(file.absolutePath, OsConstants.O_WRONLY or OsConstants.O_NONBLOCK or Compat.O_CLOEXEC, 0)
                 try {
                     val b = text.toByteArray()
                     Os.write(fd, b, 0, b.size)

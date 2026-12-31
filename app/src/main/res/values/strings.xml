@@ -33,7 +33,7 @@
     <string name="start">Start</string>
     <string name="rename">Rename</string>
     <string name="help_title">Supported firmware</string>
-    <string name="help_text">• Android 2.3 and 4.0–4.4: main support; 5.x and newer: experimental.\n\nFormats:\n• CWM/TWRP recovery ZIP (MIUI, CyanogenMod, ports, most custom ROMs);\n• Samsung: Odin .tar / .tar.md5 or a ZIP with AP_*.tar.md5;\n• Google factory images (.tgz / .zip);\n• system.img (ext4, sparse), TWRP backup system.ext4.win;\n• OTA with system.new.dat(.br) + system.transfer.list.\n\nBest if the archive contains boot.img: the service start order is taken from it.</string>
+    <string name="help_text">• Android 2.3 and 4.0–4.4: main support; 5.x and newer: experimental.\n\nFormats:\n• Windows Phone 8.0 RM820 retail FFU (ARM64 host, 4 KiB pages);\n• CWM/TWRP recovery ZIP (MIUI, CyanogenMod, ports, most custom ROMs);\n• Samsung: Odin .tar / .tar.md5 or a ZIP with AP_*.tar.md5;\n• Google factory images (.tgz / .zip);\n• system.img (ext4, sparse), TWRP backup system.ext4.win;\n• OTA with system.new.dat(.br) + system.transfer.list.\n\nBest if the archive contains boot.img: the service start order is taken from it.</string>
     <string name="vs_screen">Guest screen</string>
     <string name="vs_fixed_2x">Android 2.x uses a fixed 480×800 screen at 240 dpi.</string>
     <string name="vs_screen_hint">A smaller screen makes the system faster.</string>
@@ -43,6 +43,10 @@
     <string name="vs_refresh_custom_hint">Rate (10-1000)</string>
     <string name="vs_refresh_sub">Rate the guest reports and draws at. Applies at the next full VM boot.</string>
     <string name="vs_refresh_cap">Your phone\'s display tops out at %1$d Hz. The guest will report %2$d Hz but can only render at %1$d Hz.</string>
+    <string name="vs_refresh_cap_fb">Your phone\'s display tops out at %1$d Hz, so this firmware runs at %1$d Hz.</string>
+    <string name="vs_vsync">VSync</string>
+    <string name="vs_vsync_sub">Limit frames to the refresh rate. Off lets the guest draw as fast as it can. Applies at the next full VM boot.</string>
+    <string name="vs_vsync_fixed">Always on: Android 4.1 and newer times its frames by VSync.</string>
     <string name="vs_refresh_needs_gpu">SwiftShader draws on the CPU and cannot keep up. Turn on Phone GPU to change this; the guest stays at 60 Hz.</string>
     <string name="vs_perf">Performance</string>
     <string name="vs_gpu">Phone GPU</string>
@@ -304,8 +308,16 @@
     <string name="vs_recovery_install">Install…</string>
     <string name="vs_recovery_failed">Not a recovery image</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Install an OTA update (full or delta) on this system image</string>
-    <string name="vs_ota_sub">A full or an incremental update zip. Its metadata is checked against this system’s build.prop before anything is changed. A full OTA replaces /system; apps and data are kept.</string>
+    <string name="vs_pkg_install">Install update package/ZIP</string>
+    <string name="vs_pkg_sub">An OTA, a custom ROM or firmware to flash over this system, or a GApps zip (Open GApps, NikGapps, MindTheGapps). Shut down all VMs first.</string>
+    <string name="vs_pkg_checking">Checking the package…</string>
+    <string name="vs_pkg_failed">Not installed: %1$s</string>
+    <string name="vs_pkg_done">Installed %1$d files. If Google apps crash on the next start, reset the VM’s data.</string>
+    <string name="vs_pkg_rom_title">Replace this system?</string>
+    <string name="vs_pkg_rom_confirm">%1$s will replace this VM’s system and boot image. Compatibility is not checked, so it may not boot. Clone the VM first if you want a way back.\n\nKeeping data from a different ROM often causes a bootloop.</string>
+    <string name="vs_pkg_wipe">Wipe data (clean flash)</string>
+    <string name="vs_pkg_addon_title">Install add-on?</string>
+    <string name="vs_pkg_addon_confirm">%1$s\n\nThese will be written to the system. Stock apps that these replace are removed. Clone the VM first if you want a way back.</string>
     <string name="vs_ota_button">Install…</string>
     <string name="vs_ota_checking">Checking the OTA…</string>
     <string name="vs_ota_confirm_title">Install this OTA?</string>
@@ -695,6 +707,10 @@
     <string name="m_record_stop">Stop recording</string>
     <string name="vs_a32jit">A32 JIT for 32-bit programs (experimental)</string>
     <string name="vs_a32jit_sub">Runs 32-bit ARM code with a new JIT instead of QEMU\'s translator. Turn it off if apps crash or misbehave. Takes effect on the next start.</string>
+    <string name="vs_x86jit">x86 JIT for x86 programs (experimental)</string>
+    <string name="vs_x86jit_sub">Runs x86 and x86-64 code with a new JIT instead of QEMU\'s translator. Turn it off if apps crash or misbehave. Takes effect on the next start.</string>
+    <string name="vs_enginejit">Universal engine JIT (experimental)</string>
+    <string name="vs_enginejit_sub">Runs guest code with a JIT to make it faster. Turn it off if the system or apps crash. Takes effect on the next start.</string>
     <string name="m_terminal">Terminal</string>
     <string name="vmos_add_title">Add Virtual Machine</string>
     <string name="vmos_tab_roms">Installed ROMs</string>
@@ -943,4 +959,13 @@
     <string name="as_import_threads_value" tools:ignore="MissingTranslation">%1$d</string>
     <string name="as_import_threads_value_default" tools:ignore="MissingTranslation">%1$d (default)</string>
     <string name="as_import_threads_reset" tools:ignore="MissingTranslation">Reset</string>
+    <string name="pack_open">Open</string>
+    <string name="pack_menu">Compress / decompress system</string>
+    <string name="pack_compress">Compress system (test)</string>
+    <string name="pack_restore">Decompress system (test)</string>
+    <string name="pack_compress_sub">Experimental. Compresses system, vendor and other partition files while the VM is off. Most are decompressed when the guest opens them; libraries, apps, jars and programs are restored at start. Try it on a copy of a machine.</string>
+    <string name="pack_restore_sub">Restores the compressed /system files.</string>
+    <string name="pack_working">Working. Keep the app open.</string>
+    <string name="pack_restored">System files restored.</string>
+    <string name="pack_done">Compressed %1$d files: %2$d MB to %3$d MB. %4$d MB of them are only decompressed when opened.</string>
 </resources>

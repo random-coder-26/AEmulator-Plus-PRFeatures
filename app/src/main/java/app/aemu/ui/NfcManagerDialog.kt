@@ -1,6 +1,8 @@
 /* Added for AEmulator Plus (2026-12-05): emulated NFC manager. GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.ui
 
+import app.aemu.core.service
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -207,7 +209,7 @@ fun NfcManagerDialog(vm: GuestVm, onDone: () -> Unit) {
                     Row {
                         TextButton(onClick = {
                             val all = nfc.entries.joinToString("\n") { "${fmt.format(Date(it.time))} ${arrow(it.kind)} ${it.text}" }
-                            ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("NFC log", all))
+                            ctx.service(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("NFC log", all))
                         }) { Text(stringResource(R.string.nfc_copy)) }
                         TextButton(onClick = { nfc.clearLog() }) { Text(stringResource(R.string.nfc_clear)) }
                     }

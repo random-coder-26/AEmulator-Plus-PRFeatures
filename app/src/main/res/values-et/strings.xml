@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Paigalda…</string>
     <string name="vs_recovery_failed">See ei ole taasterežiimi kujutis</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Paigalda delta-OTA selle süsteemikujutise peale</string>
-    <string name="vs_ota_sub">Inkrementaalne värskenduse ZIP. Selle metaandmeid kontrollitakse enne mis tahes muudatust selle süsteemi build.prop-iga.</string>
     <string name="vs_ota_button">Paigalda…</string>
     <string name="vs_ota_checking">OTA kontrollimine…</string>
     <string name="vs_ota_confirm_title">Kas paigaldada see OTA?</string>

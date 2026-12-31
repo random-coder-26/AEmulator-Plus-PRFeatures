@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">Log disimpan: %1$s</string>
     <string name="m_save_logs_fail">Tidak dapat menyimpan log: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Pasang image OTA delta di atas image sistem ini</string>
-    <string name="vs_ota_sub">Zip pembaruan inkremental. Metadatanya diperiksa terhadap build.prop sistem ini sebelum ada yang diubah.</string>
     <string name="vs_ota_button">Pasang…</string>
     <string name="vs_ota_checking">Memeriksa OTA…</string>
     <string name="vs_ota_confirm_title">Pasang OTA ini?</string>

@@ -1,0 +1,27 @@
+Descriptor 4 of every guest process is the translator's owner map; move it above the guest's numbers (AEmulator Plus, 2026-12-28).
+
+Gecko's b2g reserves descriptors 3..7 at start and MOZ_CRASHes (exit 139, b2g+0xc598,
+fstat() == 0 on a descriptor it expects to be free) when the translator holds one of them.
+The owner map was read through open() at the lowest free number (4). It now sits at 900 or
+above, like the lifeline descriptor (guest_lifeline.c). The binder / net logs get the same
+treatment in src/guest_binder.c and src/guest_net.c.
+
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index fb2ce45..5685b01 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -8427,6 +8427,14 @@ static void guest_own_refresh(void)
+             /* Файла ещё нет — появится при первом chown, попробуем позже. */
+             return;
+         }
++        /* AEmulator Plus 2026-12-28: далеко от номеров гостя (он делит с нами таблицу): b2g требует свободных 3..7 */
++        {
++            int hi = fcntl(guest_own_fd, F_DUPFD_CLOEXEC, 900);
++            if (hi >= 0) {
++                close(guest_own_fd);
++                guest_own_fd = hi;
++            }
++        }
+     }
+     if (fstat(guest_own_fd, &sb) != 0 || sb.st_size <= guest_own_seen) {
+         return;

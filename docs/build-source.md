@@ -28,8 +28,8 @@ sh gradlew --no-daemon '-Dorg.gradle.jvmargs=-Xmx1536m -Dfile.encoding=UTF-8' \
 ```
 
 Output: `app/build/outputs/apk/release/`. The package is `app.aemu.plus` (there is no clone
-variant); it installs next to Sunset (`app.aemu`) and cannot update it. It requires an
-arm64-v8a Android host, API 26 or newer. `./gradlew copyReleaseApks` copies the APK to
+variant); it installs next to Sunset (`app.aemu`) and cannot update it. It runs on an
+arm64-v8a or armeabi-v7a Android host (see the README for what a 32-bit phone can run), API 26 or newer. `./gradlew copyReleaseApks` copies the APK to
 `release-apks/AEmulator-Plus-app.aemu.plus.apk`.
 
 Release signing uses private, untracked `keystore.properties`. Without it,

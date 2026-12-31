@@ -388,7 +388,7 @@ static void h_vkCreateInstance(Conn *c, Rd *r, Wr *w) {
     vkh_pre_vkCreateInstance(c, pCreateInfo, pInstance);
     VkResult res_ = vkh_create_instance(pCreateInfo, pInstance);
     wr_u32(w, (uint32_t)res_);
-    if (has_pInstance) wr_u64(w, VKB_ADD(c, K_Instance, (uint64_t)(uintptr_t)st_pInstance, 0));
+    if (has_pInstance) wr_u64(w, VKB_ADD(c, K_Instance, VKB_H_U64(st_pInstance), 0));
 }
 
 static void h_vkDestroyInstance(Conn *c, Rd *r, Wr *w) {
@@ -396,9 +396,9 @@ static void h_vkDestroyInstance(Conn *c, Rd *r, Wr *w) {
     VkInstance instance; memset(&instance, 0, sizeof(instance));
     instance = VKB_DEC_D(r, K_Instance, __typeof__(instance), rd_u64(r));
     if (r->err) { return; }
-    uint64_t did_ = vkh_id_of(c, K_Instance, (uint64_t)(uintptr_t)instance);
+    uint64_t did_ = vkh_id_of(c, K_Instance, VKB_H_U64(instance));
     p_vkDestroyInstance(instance, NULL);
-    vkh_remove(c, K_Instance, (uint64_t)(uintptr_t)instance);
+    vkh_remove(c, K_Instance, VKB_H_U64(instance));
     vkh_remove_children(c, did_);
 }
 
@@ -421,7 +421,7 @@ static void h_vkEnumeratePhysicalDevices(Conn *c, Rd *r, Wr *w) {
     wr_u32(w, (uint32_t)res_);
     if (has_pPhysicalDeviceCount) { wr_u32(w, (uint32_t)(st_pPhysicalDeviceCount)); }
     { uint32_t n_ = pPhysicalDevices ? (uint32_t)((*pPhysicalDeviceCount)) : 0; if (n_ > cap_pPhysicalDevices) n_ = cap_pPhysicalDevices; wr_u32(w, n_);
-      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_PhysicalDevice, (uint64_t)(uintptr_t)pPhysicalDevices[i_], vkh_id_of(c, K_Instance, (uint64_t)(uintptr_t)(instance))));
+      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_PhysicalDevice, VKB_H_U64(pPhysicalDevices[i_]), vkh_id_of(c, K_Instance, VKB_H_U64(instance))));
     }
 }
 
@@ -535,7 +535,7 @@ static void h_vkCreateDevice(Conn *c, Rd *r, Wr *w) {
     vkh_pre_vkCreateDevice(c, physicalDevice, pCreateInfo, pDevice);
     VkResult res_ = p_vkCreateDevice(physicalDevice, pCreateInfo, NULL, pDevice);
     wr_u32(w, (uint32_t)res_);
-    if (has_pDevice) wr_u64(w, VKB_ADD(c, K_Device, (uint64_t)(uintptr_t)st_pDevice, vkh_id_of(c, K_PhysicalDevice, (uint64_t)(uintptr_t)(physicalDevice))));
+    if (has_pDevice) wr_u64(w, VKB_ADD(c, K_Device, VKB_H_U64(st_pDevice), vkh_id_of(c, K_PhysicalDevice, VKB_H_U64(physicalDevice))));
     vkh_post_vkCreateDevice(c, physicalDevice, pCreateInfo, pDevice, res_);
 }
 
@@ -544,10 +544,10 @@ static void h_vkDestroyDevice(Conn *c, Rd *r, Wr *w) {
     VkDevice device; memset(&device, 0, sizeof(device));
     device = VKB_DEC_D(r, K_Device, __typeof__(device), rd_u64(r));
     if (r->err) { return; }
-    uint64_t did_ = vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)device);
+    uint64_t did_ = vkh_id_of(c, K_Device, VKB_H_U64(device));
     vkh_pre_vkDestroyDevice(c, device);
     p_vkDestroyDevice(device, NULL);
-    vkh_remove(c, K_Device, (uint64_t)(uintptr_t)device);
+    vkh_remove(c, K_Device, VKB_H_U64(device));
     vkh_remove_children(c, did_);
 }
 
@@ -564,7 +564,7 @@ static void h_vkGetDeviceQueue(Conn *c, Rd *r, Wr *w) {
     if (!has_pQueue) r->err = 1;
     if (r->err) { return; }
     p_vkGetDeviceQueue(device, queueFamilyIndex, queueIndex, pQueue);
-    if (has_pQueue) wr_u64(w, VKB_ADD(c, K_Queue, (uint64_t)(uintptr_t)st_pQueue, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pQueue) wr_u64(w, VKB_ADD(c, K_Queue, VKB_H_U64(st_pQueue), vkh_id_of(c, K_Device, VKB_H_U64(device))));
     vkh_post_vkGetDeviceQueue(c, device, queueFamilyIndex, queueIndex, pQueue);
 }
 
@@ -620,7 +620,7 @@ static void h_vkAllocateMemory(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkAllocateMemory(device, pAllocateInfo, NULL, pMemory);
     wr_u32(w, (uint32_t)res_);
-    if (has_pMemory) wr_u64(w, VKB_ADD(c, K_DeviceMemory, (uint64_t)(uintptr_t)st_pMemory, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pMemory) wr_u64(w, VKB_ADD(c, K_DeviceMemory, VKB_H_U64(st_pMemory), vkh_id_of(c, K_Device, VKB_H_U64(device))));
     vkh_post_vkAllocateMemory(c, device, pAllocateInfo, pMemory, res_);
 }
 
@@ -633,7 +633,7 @@ static void h_vkFreeMemory(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkFreeMemory(device, memory, NULL);
-    vkh_remove(c, K_DeviceMemory, (uint64_t)(uintptr_t)memory);
+    vkh_remove(c, K_DeviceMemory, VKB_H_U64(memory));
 }
 
 static void h_vkCreateFence(Conn *c, Rd *r, Wr *w) {
@@ -649,7 +649,7 @@ static void h_vkCreateFence(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateFence(device, pCreateInfo, NULL, pFence);
     wr_u32(w, (uint32_t)res_);
-    if (has_pFence) wr_u64(w, VKB_ADD(c, K_Fence, (uint64_t)(uintptr_t)st_pFence, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pFence) wr_u64(w, VKB_ADD(c, K_Fence, VKB_H_U64(st_pFence), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyFence(Conn *c, Rd *r, Wr *w) {
@@ -661,7 +661,7 @@ static void h_vkDestroyFence(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyFence(device, fence, NULL);
-    vkh_remove(c, K_Fence, (uint64_t)(uintptr_t)fence);
+    vkh_remove(c, K_Fence, VKB_H_U64(fence));
 }
 
 static void h_vkResetFences(Conn *c, Rd *r, Wr *w) {
@@ -728,7 +728,7 @@ static void h_vkCreateSemaphore(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateSemaphore(device, pCreateInfo, NULL, pSemaphore);
     wr_u32(w, (uint32_t)res_);
-    if (has_pSemaphore) wr_u64(w, VKB_ADD(c, K_Semaphore, (uint64_t)(uintptr_t)st_pSemaphore, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pSemaphore) wr_u64(w, VKB_ADD(c, K_Semaphore, VKB_H_U64(st_pSemaphore), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroySemaphore(Conn *c, Rd *r, Wr *w) {
@@ -740,7 +740,7 @@ static void h_vkDestroySemaphore(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroySemaphore(device, semaphore, NULL);
-    vkh_remove(c, K_Semaphore, (uint64_t)(uintptr_t)semaphore);
+    vkh_remove(c, K_Semaphore, VKB_H_U64(semaphore));
 }
 
 static void h_vkCreateBuffer(Conn *c, Rd *r, Wr *w) {
@@ -756,7 +756,7 @@ static void h_vkCreateBuffer(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateBuffer(device, pCreateInfo, NULL, pBuffer);
     wr_u32(w, (uint32_t)res_);
-    if (has_pBuffer) wr_u64(w, VKB_ADD(c, K_Buffer, (uint64_t)(uintptr_t)st_pBuffer, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pBuffer) wr_u64(w, VKB_ADD(c, K_Buffer, VKB_H_U64(st_pBuffer), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyBuffer(Conn *c, Rd *r, Wr *w) {
@@ -768,7 +768,7 @@ static void h_vkDestroyBuffer(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyBuffer(device, buffer, NULL);
-    vkh_remove(c, K_Buffer, (uint64_t)(uintptr_t)buffer);
+    vkh_remove(c, K_Buffer, VKB_H_U64(buffer));
 }
 
 static void h_vkGetBufferMemoryRequirements(Conn *c, Rd *r, Wr *w) {
@@ -817,7 +817,7 @@ static void h_vkCreateBufferView(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateBufferView(device, pCreateInfo, NULL, pView);
     wr_u32(w, (uint32_t)res_);
-    if (has_pView) wr_u64(w, VKB_ADD(c, K_BufferView, (uint64_t)(uintptr_t)st_pView, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pView) wr_u64(w, VKB_ADD(c, K_BufferView, VKB_H_U64(st_pView), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyBufferView(Conn *c, Rd *r, Wr *w) {
@@ -829,7 +829,7 @@ static void h_vkDestroyBufferView(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyBufferView(device, bufferView, NULL);
-    vkh_remove(c, K_BufferView, (uint64_t)(uintptr_t)bufferView);
+    vkh_remove(c, K_BufferView, VKB_H_U64(bufferView));
 }
 
 static void h_vkCreateImage(Conn *c, Rd *r, Wr *w) {
@@ -845,7 +845,7 @@ static void h_vkCreateImage(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateImage(device, pCreateInfo, NULL, pImage);
     wr_u32(w, (uint32_t)res_);
-    if (has_pImage) wr_u64(w, VKB_ADD(c, K_Image, (uint64_t)(uintptr_t)st_pImage, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pImage) wr_u64(w, VKB_ADD(c, K_Image, VKB_H_U64(st_pImage), vkh_id_of(c, K_Device, VKB_H_U64(device))));
     vkh_post_vkCreateImage(c, device, pCreateInfo, pImage, res_);
 }
 
@@ -858,7 +858,7 @@ static void h_vkDestroyImage(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyImage(device, image, NULL);
-    vkh_remove(c, K_Image, (uint64_t)(uintptr_t)image);
+    vkh_remove(c, K_Image, VKB_H_U64(image));
 }
 
 static void h_vkGetImageMemoryRequirements(Conn *c, Rd *r, Wr *w) {
@@ -926,7 +926,7 @@ static void h_vkCreateImageView(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateImageView(device, pCreateInfo, NULL, pView);
     wr_u32(w, (uint32_t)res_);
-    if (has_pView) wr_u64(w, VKB_ADD(c, K_ImageView, (uint64_t)(uintptr_t)st_pView, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pView) wr_u64(w, VKB_ADD(c, K_ImageView, VKB_H_U64(st_pView), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyImageView(Conn *c, Rd *r, Wr *w) {
@@ -938,7 +938,7 @@ static void h_vkDestroyImageView(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyImageView(device, imageView, NULL);
-    vkh_remove(c, K_ImageView, (uint64_t)(uintptr_t)imageView);
+    vkh_remove(c, K_ImageView, VKB_H_U64(imageView));
 }
 
 static void h_vkCreateSampler(Conn *c, Rd *r, Wr *w) {
@@ -954,7 +954,7 @@ static void h_vkCreateSampler(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateSampler(device, pCreateInfo, NULL, pSampler);
     wr_u32(w, (uint32_t)res_);
-    if (has_pSampler) wr_u64(w, VKB_ADD(c, K_Sampler, (uint64_t)(uintptr_t)st_pSampler, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pSampler) wr_u64(w, VKB_ADD(c, K_Sampler, VKB_H_U64(st_pSampler), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroySampler(Conn *c, Rd *r, Wr *w) {
@@ -966,7 +966,7 @@ static void h_vkDestroySampler(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroySampler(device, sampler, NULL);
-    vkh_remove(c, K_Sampler, (uint64_t)(uintptr_t)sampler);
+    vkh_remove(c, K_Sampler, VKB_H_U64(sampler));
 }
 
 static void h_vkCreateSamplerYcbcrConversion(Conn *c, Rd *r, Wr *w) {
@@ -982,7 +982,7 @@ static void h_vkCreateSamplerYcbcrConversion(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateSamplerYcbcrConversion(device, pCreateInfo, NULL, pYcbcrConversion);
     wr_u32(w, (uint32_t)res_);
-    if (has_pYcbcrConversion) wr_u64(w, VKB_ADD(c, K_SamplerYcbcrConversion, (uint64_t)(uintptr_t)st_pYcbcrConversion, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pYcbcrConversion) wr_u64(w, VKB_ADD(c, K_SamplerYcbcrConversion, VKB_H_U64(st_pYcbcrConversion), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroySamplerYcbcrConversion(Conn *c, Rd *r, Wr *w) {
@@ -994,7 +994,7 @@ static void h_vkDestroySamplerYcbcrConversion(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroySamplerYcbcrConversion(device, ycbcrConversion, NULL);
-    vkh_remove(c, K_SamplerYcbcrConversion, (uint64_t)(uintptr_t)ycbcrConversion);
+    vkh_remove(c, K_SamplerYcbcrConversion, VKB_H_U64(ycbcrConversion));
 }
 
 static void h_vkCreateShaderModule(Conn *c, Rd *r, Wr *w) {
@@ -1010,7 +1010,7 @@ static void h_vkCreateShaderModule(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateShaderModule(device, pCreateInfo, NULL, pShaderModule);
     wr_u32(w, (uint32_t)res_);
-    if (has_pShaderModule) wr_u64(w, VKB_ADD(c, K_ShaderModule, (uint64_t)(uintptr_t)st_pShaderModule, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pShaderModule) wr_u64(w, VKB_ADD(c, K_ShaderModule, VKB_H_U64(st_pShaderModule), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyShaderModule(Conn *c, Rd *r, Wr *w) {
@@ -1022,7 +1022,7 @@ static void h_vkDestroyShaderModule(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyShaderModule(device, shaderModule, NULL);
-    vkh_remove(c, K_ShaderModule, (uint64_t)(uintptr_t)shaderModule);
+    vkh_remove(c, K_ShaderModule, VKB_H_U64(shaderModule));
 }
 
 static void h_vkCreatePipelineCache(Conn *c, Rd *r, Wr *w) {
@@ -1038,7 +1038,7 @@ static void h_vkCreatePipelineCache(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreatePipelineCache(device, pCreateInfo, NULL, pPipelineCache);
     wr_u32(w, (uint32_t)res_);
-    if (has_pPipelineCache) wr_u64(w, VKB_ADD(c, K_PipelineCache, (uint64_t)(uintptr_t)st_pPipelineCache, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pPipelineCache) wr_u64(w, VKB_ADD(c, K_PipelineCache, VKB_H_U64(st_pPipelineCache), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyPipelineCache(Conn *c, Rd *r, Wr *w) {
@@ -1050,7 +1050,7 @@ static void h_vkDestroyPipelineCache(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyPipelineCache(device, pipelineCache, NULL);
-    vkh_remove(c, K_PipelineCache, (uint64_t)(uintptr_t)pipelineCache);
+    vkh_remove(c, K_PipelineCache, VKB_H_U64(pipelineCache));
 }
 
 static void h_vkCreateGraphicsPipelines(Conn *c, Rd *r, Wr *w) {
@@ -1077,7 +1077,7 @@ static void h_vkCreateGraphicsPipelines(Conn *c, Rd *r, Wr *w) {
     VkResult res_ = p_vkCreateGraphicsPipelines(device, pipelineCache, createInfoCount, pCreateInfos, NULL, pPipelines);
     wr_u32(w, (uint32_t)res_);
     { uint32_t n_ = pPipelines ? (uint32_t)(createInfoCount) : 0; if (n_ > cap_pPipelines) n_ = cap_pPipelines; wr_u32(w, n_);
-      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_Pipeline, (uint64_t)(uintptr_t)pPipelines[i_], vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_Pipeline, VKB_H_U64(pPipelines[i_]), vkh_id_of(c, K_Device, VKB_H_U64(device))));
     }
 }
 
@@ -1105,7 +1105,7 @@ static void h_vkCreateComputePipelines(Conn *c, Rd *r, Wr *w) {
     VkResult res_ = p_vkCreateComputePipelines(device, pipelineCache, createInfoCount, pCreateInfos, NULL, pPipelines);
     wr_u32(w, (uint32_t)res_);
     { uint32_t n_ = pPipelines ? (uint32_t)(createInfoCount) : 0; if (n_ > cap_pPipelines) n_ = cap_pPipelines; wr_u32(w, n_);
-      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_Pipeline, (uint64_t)(uintptr_t)pPipelines[i_], vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_Pipeline, VKB_H_U64(pPipelines[i_]), vkh_id_of(c, K_Device, VKB_H_U64(device))));
     }
 }
 
@@ -1118,7 +1118,7 @@ static void h_vkDestroyPipeline(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyPipeline(device, pipeline, NULL);
-    vkh_remove(c, K_Pipeline, (uint64_t)(uintptr_t)pipeline);
+    vkh_remove(c, K_Pipeline, VKB_H_U64(pipeline));
 }
 
 static void h_vkCreatePipelineLayout(Conn *c, Rd *r, Wr *w) {
@@ -1134,7 +1134,7 @@ static void h_vkCreatePipelineLayout(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreatePipelineLayout(device, pCreateInfo, NULL, pPipelineLayout);
     wr_u32(w, (uint32_t)res_);
-    if (has_pPipelineLayout) wr_u64(w, VKB_ADD(c, K_PipelineLayout, (uint64_t)(uintptr_t)st_pPipelineLayout, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pPipelineLayout) wr_u64(w, VKB_ADD(c, K_PipelineLayout, VKB_H_U64(st_pPipelineLayout), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyPipelineLayout(Conn *c, Rd *r, Wr *w) {
@@ -1146,7 +1146,7 @@ static void h_vkDestroyPipelineLayout(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyPipelineLayout(device, pipelineLayout, NULL);
-    vkh_remove(c, K_PipelineLayout, (uint64_t)(uintptr_t)pipelineLayout);
+    vkh_remove(c, K_PipelineLayout, VKB_H_U64(pipelineLayout));
 }
 
 static void h_vkCreateDescriptorSetLayout(Conn *c, Rd *r, Wr *w) {
@@ -1162,7 +1162,7 @@ static void h_vkCreateDescriptorSetLayout(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateDescriptorSetLayout(device, pCreateInfo, NULL, pSetLayout);
     wr_u32(w, (uint32_t)res_);
-    if (has_pSetLayout) wr_u64(w, VKB_ADD(c, K_DescriptorSetLayout, (uint64_t)(uintptr_t)st_pSetLayout, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pSetLayout) wr_u64(w, VKB_ADD(c, K_DescriptorSetLayout, VKB_H_U64(st_pSetLayout), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyDescriptorSetLayout(Conn *c, Rd *r, Wr *w) {
@@ -1174,7 +1174,7 @@ static void h_vkDestroyDescriptorSetLayout(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyDescriptorSetLayout(device, descriptorSetLayout, NULL);
-    vkh_remove(c, K_DescriptorSetLayout, (uint64_t)(uintptr_t)descriptorSetLayout);
+    vkh_remove(c, K_DescriptorSetLayout, VKB_H_U64(descriptorSetLayout));
 }
 
 static void h_vkCreateDescriptorPool(Conn *c, Rd *r, Wr *w) {
@@ -1190,7 +1190,7 @@ static void h_vkCreateDescriptorPool(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateDescriptorPool(device, pCreateInfo, NULL, pDescriptorPool);
     wr_u32(w, (uint32_t)res_);
-    if (has_pDescriptorPool) wr_u64(w, VKB_ADD(c, K_DescriptorPool, (uint64_t)(uintptr_t)st_pDescriptorPool, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pDescriptorPool) wr_u64(w, VKB_ADD(c, K_DescriptorPool, VKB_H_U64(st_pDescriptorPool), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyDescriptorPool(Conn *c, Rd *r, Wr *w) {
@@ -1201,9 +1201,9 @@ static void h_vkDestroyDescriptorPool(Conn *c, Rd *r, Wr *w) {
     descriptorPool = VKB_DEC_N(r, K_DescriptorPool, __typeof__(descriptorPool), rd_u64(r));
     if (!device) r->err = 1;
     if (r->err) { return; }
-    uint64_t did_ = vkh_id_of(c, K_DescriptorPool, (uint64_t)(uintptr_t)descriptorPool);
+    uint64_t did_ = vkh_id_of(c, K_DescriptorPool, VKB_H_U64(descriptorPool));
     p_vkDestroyDescriptorPool(device, descriptorPool, NULL);
-    vkh_remove(c, K_DescriptorPool, (uint64_t)(uintptr_t)descriptorPool);
+    vkh_remove(c, K_DescriptorPool, VKB_H_U64(descriptorPool));
     vkh_remove_children(c, did_);
 }
 
@@ -1219,7 +1219,7 @@ static void h_vkResetDescriptorPool(Conn *c, Rd *r, Wr *w) {
     if (!descriptorPool) r->err = 1;
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkResetDescriptorPool(device, descriptorPool, flags);
-    vkh_remove_children(c, vkh_id_of(c, K_DescriptorPool, (uint64_t)(uintptr_t)descriptorPool));
+    vkh_remove_children(c, vkh_id_of(c, K_DescriptorPool, VKB_H_U64(descriptorPool)));
     wr_u32(w, (uint32_t)res_);
 }
 
@@ -1241,7 +1241,7 @@ static void h_vkAllocateDescriptorSets(Conn *c, Rd *r, Wr *w) {
     VkResult res_ = p_vkAllocateDescriptorSets(device, pAllocateInfo, pDescriptorSets);
     wr_u32(w, (uint32_t)res_);
     { uint32_t n_ = pDescriptorSets ? (uint32_t)(pAllocateInfo->descriptorSetCount) : 0; if (n_ > cap_pDescriptorSets) n_ = cap_pDescriptorSets; wr_u32(w, n_);
-      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_DescriptorSet, (uint64_t)(uintptr_t)pDescriptorSets[i_], vkh_id_of(c, K_DescriptorPool, (uint64_t)(uintptr_t)(pAllocateInfo->descriptorPool))));
+      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_DescriptorSet, VKB_H_U64(pDescriptorSets[i_]), vkh_id_of(c, K_DescriptorPool, VKB_H_U64(pAllocateInfo->descriptorPool))));
     }
 }
 
@@ -1262,7 +1262,7 @@ static void h_vkFreeDescriptorSets(Conn *c, Rd *r, Wr *w) {
     if (!pDescriptorSets && (uint64_t)(descriptorSetCount)) r->err = 1;
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkFreeDescriptorSets(device, descriptorPool, descriptorSetCount, pDescriptorSets);
-    for (uint32_t i_ = 0; i_ < descriptorSetCount; i_++) vkh_remove(c, K_DescriptorSet, (uint64_t)(uintptr_t)pDescriptorSets[i_]);
+    for (uint32_t i_ = 0; i_ < descriptorSetCount; i_++) vkh_remove(c, K_DescriptorSet, VKB_H_U64(pDescriptorSets[i_]));
     wr_u32(w, (uint32_t)res_);
 }
 
@@ -1302,7 +1302,7 @@ static void h_vkCreateRenderPass(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateRenderPass(device, pCreateInfo, NULL, pRenderPass);
     wr_u32(w, (uint32_t)res_);
-    if (has_pRenderPass) wr_u64(w, VKB_ADD(c, K_RenderPass, (uint64_t)(uintptr_t)st_pRenderPass, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pRenderPass) wr_u64(w, VKB_ADD(c, K_RenderPass, VKB_H_U64(st_pRenderPass), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyRenderPass(Conn *c, Rd *r, Wr *w) {
@@ -1314,7 +1314,7 @@ static void h_vkDestroyRenderPass(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyRenderPass(device, renderPass, NULL);
-    vkh_remove(c, K_RenderPass, (uint64_t)(uintptr_t)renderPass);
+    vkh_remove(c, K_RenderPass, VKB_H_U64(renderPass));
 }
 
 static void h_vkCreateFramebuffer(Conn *c, Rd *r, Wr *w) {
@@ -1330,7 +1330,7 @@ static void h_vkCreateFramebuffer(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateFramebuffer(device, pCreateInfo, NULL, pFramebuffer);
     wr_u32(w, (uint32_t)res_);
-    if (has_pFramebuffer) wr_u64(w, VKB_ADD(c, K_Framebuffer, (uint64_t)(uintptr_t)st_pFramebuffer, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pFramebuffer) wr_u64(w, VKB_ADD(c, K_Framebuffer, VKB_H_U64(st_pFramebuffer), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyFramebuffer(Conn *c, Rd *r, Wr *w) {
@@ -1342,7 +1342,7 @@ static void h_vkDestroyFramebuffer(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyFramebuffer(device, framebuffer, NULL);
-    vkh_remove(c, K_Framebuffer, (uint64_t)(uintptr_t)framebuffer);
+    vkh_remove(c, K_Framebuffer, VKB_H_U64(framebuffer));
 }
 
 static void h_vkCreateCommandPool(Conn *c, Rd *r, Wr *w) {
@@ -1358,7 +1358,7 @@ static void h_vkCreateCommandPool(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateCommandPool(device, pCreateInfo, NULL, pCommandPool);
     wr_u32(w, (uint32_t)res_);
-    if (has_pCommandPool) wr_u64(w, VKB_ADD(c, K_CommandPool, (uint64_t)(uintptr_t)st_pCommandPool, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pCommandPool) wr_u64(w, VKB_ADD(c, K_CommandPool, VKB_H_U64(st_pCommandPool), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyCommandPool(Conn *c, Rd *r, Wr *w) {
@@ -1369,9 +1369,9 @@ static void h_vkDestroyCommandPool(Conn *c, Rd *r, Wr *w) {
     commandPool = VKB_DEC_N(r, K_CommandPool, __typeof__(commandPool), rd_u64(r));
     if (!device) r->err = 1;
     if (r->err) { return; }
-    uint64_t did_ = vkh_id_of(c, K_CommandPool, (uint64_t)(uintptr_t)commandPool);
+    uint64_t did_ = vkh_id_of(c, K_CommandPool, VKB_H_U64(commandPool));
     p_vkDestroyCommandPool(device, commandPool, NULL);
-    vkh_remove(c, K_CommandPool, (uint64_t)(uintptr_t)commandPool);
+    vkh_remove(c, K_CommandPool, VKB_H_U64(commandPool));
     vkh_remove_children(c, did_);
 }
 
@@ -1408,7 +1408,7 @@ static void h_vkAllocateCommandBuffers(Conn *c, Rd *r, Wr *w) {
     VkResult res_ = p_vkAllocateCommandBuffers(device, pAllocateInfo, pCommandBuffers);
     wr_u32(w, (uint32_t)res_);
     { uint32_t n_ = pCommandBuffers ? (uint32_t)(pAllocateInfo->commandBufferCount) : 0; if (n_ > cap_pCommandBuffers) n_ = cap_pCommandBuffers; wr_u32(w, n_);
-      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_CommandBuffer, (uint64_t)(uintptr_t)pCommandBuffers[i_], vkh_id_of(c, K_CommandPool, (uint64_t)(uintptr_t)(pAllocateInfo->commandPool))));
+      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, K_CommandBuffer, VKB_H_U64(pCommandBuffers[i_]), vkh_id_of(c, K_CommandPool, VKB_H_U64(pAllocateInfo->commandPool))));
     }
 }
 
@@ -1429,7 +1429,7 @@ static void h_vkFreeCommandBuffers(Conn *c, Rd *r, Wr *w) {
     if (!pCommandBuffers && (uint64_t)(commandBufferCount)) r->err = 1;
     if (r->err) { return; }
     p_vkFreeCommandBuffers(device, commandPool, commandBufferCount, pCommandBuffers);
-    for (uint32_t i_ = 0; i_ < commandBufferCount; i_++) vkh_remove(c, K_CommandBuffer, (uint64_t)(uintptr_t)pCommandBuffers[i_]);
+    for (uint32_t i_ = 0; i_ < commandBufferCount; i_++) vkh_remove(c, K_CommandBuffer, VKB_H_U64(pCommandBuffers[i_]));
 }
 
 static void h_vkBeginCommandBuffer(Conn *c, Rd *r, Wr *w) {
@@ -2156,7 +2156,7 @@ static void h_vkCreateEvent(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateEvent(device, pCreateInfo, NULL, pEvent);
     wr_u32(w, (uint32_t)res_);
-    if (has_pEvent) wr_u64(w, VKB_ADD(c, K_Event, (uint64_t)(uintptr_t)st_pEvent, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pEvent) wr_u64(w, VKB_ADD(c, K_Event, VKB_H_U64(st_pEvent), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyEvent(Conn *c, Rd *r, Wr *w) {
@@ -2168,7 +2168,7 @@ static void h_vkDestroyEvent(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyEvent(device, event, NULL);
-    vkh_remove(c, K_Event, (uint64_t)(uintptr_t)event);
+    vkh_remove(c, K_Event, VKB_H_U64(event));
 }
 
 static void h_vkGetEventStatus(Conn *c, Rd *r, Wr *w) {
@@ -2292,7 +2292,7 @@ static void h_vkCreateQueryPool(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateQueryPool(device, pCreateInfo, NULL, pQueryPool);
     wr_u32(w, (uint32_t)res_);
-    if (has_pQueryPool) wr_u64(w, VKB_ADD(c, K_QueryPool, (uint64_t)(uintptr_t)st_pQueryPool, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pQueryPool) wr_u64(w, VKB_ADD(c, K_QueryPool, VKB_H_U64(st_pQueryPool), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkDestroyQueryPool(Conn *c, Rd *r, Wr *w) {
@@ -2304,7 +2304,7 @@ static void h_vkDestroyQueryPool(Conn *c, Rd *r, Wr *w) {
     if (!device) r->err = 1;
     if (r->err) { return; }
     p_vkDestroyQueryPool(device, queryPool, NULL);
-    vkh_remove(c, K_QueryPool, (uint64_t)(uintptr_t)queryPool);
+    vkh_remove(c, K_QueryPool, VKB_H_U64(queryPool));
 }
 
 static void h_vkGetQueryPoolResults(Conn *c, Rd *r, Wr *w) {
@@ -2490,7 +2490,7 @@ static void h_vkCreateRenderPass2(Conn *c, Rd *r, Wr *w) {
     if (r->err) { wr_u32(w, (uint32_t)VK_ERROR_INITIALIZATION_FAILED); return; }
     VkResult res_ = p_vkCreateRenderPass2(device, pCreateInfo, NULL, pRenderPass);
     wr_u32(w, (uint32_t)res_);
-    if (has_pRenderPass) wr_u64(w, VKB_ADD(c, K_RenderPass, (uint64_t)(uintptr_t)st_pRenderPass, vkh_id_of(c, K_Device, (uint64_t)(uintptr_t)(device))));
+    if (has_pRenderPass) wr_u64(w, VKB_ADD(c, K_RenderPass, VKB_H_U64(st_pRenderPass), vkh_id_of(c, K_Device, VKB_H_U64(device))));
 }
 
 static void h_vkCmdBeginRenderPass2(Conn *c, Rd *r, Wr *w) {

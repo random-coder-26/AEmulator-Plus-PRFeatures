@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">Asenna…</string>
     <string name="vs_recovery_failed">Ei ole recovery-vedos</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Asenna delta-OTA-vedos tämän järjestelmävedoksen päälle</string>
-    <string name="vs_ota_sub">Inkrementaalinen päivitys-zip. Sen metatiedot tarkistetaan tämän järjestelmän build.prop-tiedostoa vasten ennen kuin mitään muutetaan.</string>
     <string name="vs_ota_button">Asenna…</string>
     <string name="vs_ota_checking">Tarkistetaan OTA:ta…</string>
     <string name="vs_ota_confirm_title">Asennetaanko tämä OTA?</string>

@@ -1,0 +1,61 @@
+Print why the host refuses when no guest_base is found (diagnostics only).
+
+--- a/linux-user/elfload.c
++++ b/linux-user/elfload.c
+@@ -3022,6 +3022,48 @@
+     }
+ }
+ 
++/* Say why the host refuses: the only output we get from the phone is stderr. */
++static void pgb_diagnose(const PGBAddrs *ga, uintptr_t brk)
++{
++    static const uintptr_t bases[] = {
++        0x20000, 0x100000, 0x1000000, 0x10000000, 0x40000000, 0x80000000u
++    };
++    char line[256];
++    FILE *fp;
++
++    error_printf("guest_base diag: mmap_min_addr=0x%lx brk=0x%lx page=0x%lx\n",
++                 mmap_min_addr, (unsigned long)brk,
++                 (unsigned long)qemu_host_page_size);
++
++    for (int b = 0; b < ARRAY_SIZE(bases); b++) {
++        for (int i = 0; i < ga->nbounds; i++) {
++            uintptr_t addr = bases[b] + ga->bounds[i][0];
++            size_t size = ga->bounds[i][1] - ga->bounds[i][0] + 1;
++            void *p = mmap((void *)addr, size, PROT_NONE,
++                           MAP_ANONYMOUS | MAP_PRIVATE |
++                           MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
++            int err = p == MAP_FAILED ? errno : 0;
++
++            error_printf("  base=0x%lx want=0x%lx size=0x%zx got=%p errno=%d\n",
++                         (unsigned long)bases[b], (unsigned long)addr,
++                         size, p, err);
++            if (p != MAP_FAILED) {
++                munmap(p, size);
++            }
++        }
++    }
++
++    fp = fopen("/proc/self/maps", "r");
++    if (!fp) {
++        error_printf("  maps: not readable, errno=%d\n", errno);
++        return;
++    }
++    while (fgets(line, sizeof(line), fp)) {
++        error_printf("  map %s", line);
++    }
++    fclose(fp);
++}
++
+ static void pgb_dynamic(const char *image_name, uintptr_t guest_loaddr,
+                         uintptr_t guest_hiaddr, uintptr_t align)
+ {
+@@ -3076,6 +3118,7 @@
+                          w, (uint64_t)ga.bounds[i][0],
+                          w, (uint64_t)ga.bounds[i][1]);
+         }
++        pgb_diagnose(&ga, brk);
+         exit(EXIT_FAILURE);
+     }
+     guest_base = ret;

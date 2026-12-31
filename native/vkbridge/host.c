@@ -159,8 +159,8 @@ static uint64_t vkh_lookup_d(Rd *r, int kind, uint64_t id) {
     if (!id) { vkh_log("a guest sent a null %s", vkb_kind_name[kind]); r->err = 1; return 0; }
     return vkh_lookup(r, kind, id);
 }
-#define VKB_DEC_D(r, K, T, id) ((T)(uintptr_t)vkh_lookup_d((r), (K), (id)))
-#define VKB_DEC_N(r, K, T, id) ((T)(uintptr_t)vkh_lookup((r), (K), (id)))
+#define VKB_DEC_D(r, K, T, id) VKB_H_FROM(T, vkh_lookup_d((r), (K), (id)))
+#define VKB_DEC_N(r, K, T, id) VKB_H_FROM(T, vkh_lookup((r), (K), (id)))
 #define VKB_ENC_D(v) ((uint64_t)0 * (uintptr_t)(v))           /* (the host never sends a handle inside a structure) */
 #define VKB_ENC_N(v) ((uint64_t)0 * (uintptr_t)(v))
 #define VKB_ADD(c, K, real, parent) vkh_add((c), (K), (real), (parent))
@@ -226,7 +226,7 @@ static PFN_vkInvalidateMappedMemoryRanges p_vkInvalidateMappedMemoryRanges;
 static void vkh_post_vkAllocateMemory(Conn *c, VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo, VkDeviceMemory *pMemory, VkResult res) {
     (void)device;
     if (res != VK_SUCCESS || !pMemory) return;
-    ent *e = tbl_find_real(c, K_DeviceMemory, (uint64_t)(uintptr_t)*pMemory);
+    ent *e = tbl_find_real(c, K_DeviceMemory, VKB_H_U64(*pMemory));
     if (!e) return;
     MemInfo *m = (MemInfo *)calloc(1, sizeof(*m));
     if (!m) return;
@@ -243,8 +243,8 @@ static MemInfo *mem_info(Conn *c, uint64_t id) {
         ent *d = tbl_find_id(c, e->parent);
         if (!d || d->kind != K_Device) return 0;
         void *p = 0;
-        if (p_vkMapMemory((VkDevice)(uintptr_t)d->real, (VkDeviceMemory)(uintptr_t)e->real, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS || !p) return 0;
-        m->ptr = p; m->dev = (VkDevice)(uintptr_t)d->real; m->mem = (VkDeviceMemory)(uintptr_t)e->real;
+        if (p_vkMapMemory((VkDevice)(uintptr_t)d->real, VKB_H_FROM(VkDeviceMemory, e->real), 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS || !p) return 0;
+        m->ptr = p; m->dev = (VkDevice)(uintptr_t)d->real; m->mem = VKB_H_FROM(VkDeviceMemory, e->real);
         m->atom = 256;
         ent *pd = tbl_find_id(c, d->parent);
         if (pd && pd->kind == K_PhysicalDevice) {
@@ -309,7 +309,7 @@ static uint32_t fmt_bpp(VkFormat f) {
 static void vkh_post_vkCreateImage(Conn *c, VkDevice device, const VkImageCreateInfo *pCreateInfo, VkImage *pImage, VkResult res) {
     (void)device;
     if (res != VK_SUCCESS || !pImage || !pCreateInfo) return;
-    ent *e = tbl_find_real(c, K_Image, (uint64_t)(uintptr_t)*pImage);
+    ent *e = tbl_find_real(c, K_Image, VKB_H_U64(*pImage));
     if (!e) return;
     ImgInfo *ii = (ImgInfo *)calloc(1, sizeof(*ii));
     if (!ii) return;
@@ -321,13 +321,13 @@ static void vkh_post_vkCreateImage(Conn *c, VkDevice device, const VkImageCreate
 static void vkh_post_vkBindImageMemory(Conn *c, VkDevice device, VkImage image, VkDeviceMemory memory, VkDeviceSize memoryOffset, VkResult res) {
     (void)device; (void)memory; (void)memoryOffset;
     if (res != VK_SUCCESS) return;
-    ent *e = tbl_find_real(c, K_Image, (uint64_t)(uintptr_t)image);
+    ent *e = tbl_find_real(c, K_Image, VKB_H_U64(image));
     if (e && e->user) ((ImgInfo *)e->user)->bound = 1;
 }
 static void vkh_post_vkGetDeviceQueue(Conn *c, VkDevice device, uint32_t queueFamilyIndex, uint32_t queueIndex, VkQueue *pQueue) {
     (void)device; (void)queueIndex;
     if (!pQueue || !*pQueue) return;
-    ent *e = tbl_find_real(c, K_Queue, (uint64_t)(uintptr_t)*pQueue);
+    ent *e = tbl_find_real(c, K_Queue, VKB_H_U64(*pQueue));
     if (e) e->user = (void *)(uintptr_t)(queueFamilyIndex + 1);          /* the family the present's command pool needs */
 }
 static void pres_free_buf(VkDevice d, Presenter *p) {
@@ -346,7 +346,7 @@ static void pres_destroy(ent *dev) {
     dev->user = 0;
 }
 static void vkh_pre_vkDestroyDevice(Conn *c, VkDevice device) {
-    ent *e = tbl_find_real(c, K_Device, (uint64_t)(uintptr_t)device);
+    ent *e = tbl_find_real(c, K_Device, VKB_H_U64(device));
     if (!e || !e->user) return;
     p_vkDeviceWaitIdle(device);
     pres_destroy(e);
@@ -416,13 +416,13 @@ static int present(Conn *c, Rd *r, Wr *w) {
     for (uint32_t i = 0; i < nw; i++) {
         ent *se = tbl_find_id(c, sid[i]);
         if (!se || se->kind != K_Semaphore || se->parent != q->parent) goto no;
-        sems[i] = (VkSemaphore)(uintptr_t)se->real; stages[i] = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        sems[i] = VKB_H_FROM(VkSemaphore, se->real); stages[i] = VK_PIPELINE_STAGE_TRANSFER_BIT;
     }
     Presenter *p = pres_get(c, dev, (uint32_t)(uintptr_t)q->user - 1, need);
     if (!p) { fail = VK_ERROR_OUT_OF_HOST_MEMORY; goto no; }
     VkDevice d = (VkDevice)(uintptr_t)dev->real;
     VkQueue queue = (VkQueue)(uintptr_t)q->real;
-    VkImage image = (VkImage)(uintptr_t)im->real;
+    VkImage image = VKB_H_FROM(VkImage, im->real);
     VkCommandBufferBeginInfo bi; memset(&bi, 0, sizeof bi);
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (p_vkResetCommandBuffer(p->cb, 0) != VK_SUCCESS || p_vkBeginCommandBuffer(p->cb, &bi) != VK_SUCCESS) { fail = VK_ERROR_OUT_OF_HOST_MEMORY; goto no; }
@@ -488,7 +488,7 @@ static int image_io(Conn *c, Rd *r, Wr *w, int write) {
     if (!p) { fail = VK_ERROR_OUT_OF_HOST_MEMORY; goto no; }
     VkDevice d = (VkDevice)(uintptr_t)dev->real;
     VkQueue queue = (VkQueue)(uintptr_t)q->real;
-    VkImage image = (VkImage)(uintptr_t)im->real;
+    VkImage image = VKB_H_FROM(VkImage, im->real);
     if (write) { rd_bytes(r, p->ptr, (size_t)need); if (r->err) goto no; }
     VkCommandBufferBeginInfo bi; memset(&bi, 0, sizeof bi);
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -891,7 +891,8 @@ static int alloc_shared_core(Conn *c, uint64_t devid, uint32_t type, uint64_t si
     PFN_hostPtrProps props = p_vkGetDeviceProcAddr ? (PFN_hostPtrProps)p_vkGetDeviceProcAddr(dev, "vkGetMemoryHostPointerPropertiesEXT") : 0;   /* (NULL: the extension is not on this device) */
     PFN_getProps2 gp2 = (PFN_getProps2)get_proc("vkGetPhysicalDeviceProperties2");
     void *span = MAP_FAILED; size_t span_len = 0;
-    if (g_noshare) { why = SH_NOSHARE_ENV; }
+    if (sizeof(size_t) < 8 && size > (1u << 30)) { why = SH_ALLOC; detail = size; }   /* (32-bit phone: it could not be mapped) */
+    else if (g_noshare) { why = SH_NOSHARE_ENV; }
     else if (!pde || pde->kind != K_PhysicalDevice) { why = SH_NO_PHYS; }
     else if (!props) { why = SH_NO_EXT_PROBED; detail = dmabuf_probe(dev, type); }       /* the phone's driver does not list the extension: what about dma-bufs? */
     else if (!gp2) { why = SH_NO_PROPS2; }
@@ -946,7 +947,7 @@ static int alloc_shared_core(Conn *c, uint64_t devid, uint32_t type, uint64_t si
                                         VkPhysicalDeviceProperties pr; p_vkGetPhysicalDeviceProperties(pdr, &pr);
                                         if (pr.limits.nonCoherentAtomSize) mi->atom = pr.limits.nonCoherentAtomSize;
                                         mi->span = span; mi->span_len = span_len;
-                                        memid = VKB_ADD(c, K_DeviceMemory, (uint64_t)(uintptr_t)mem, d->id);
+                                        memid = VKB_ADD(c, K_DeviceMemory, VKB_H_U64(mem), d->id);
                                         ent *me = tbl_find_id(c, memid);
                                         if (me) {
                                             me->user = mi; shared = 1; span = MAP_FAILED;
@@ -1005,6 +1006,7 @@ static uint64_t fd_size(int fd) { off_t e = lseek(fd, 0, SEEK_END); return e < 0
 static int make_memfd_host(size_t len);
 static uint32_t alloc_shared_ahb(Conn *c, uint64_t devid, uint32_t type, uint64_t size, int *fd_out, uint64_t *memid_out, uint64_t *detail_out) {
     *fd_out = -1; *detail_out = 0;
+    if (sizeof(size_t) < 8 && size > (1u << 30)) { *detail_out = size; return SH_AHB_ALLOC; }
     if (ahb_fake()) {                                    /* desktop stand-in: a memfd the host imports the way the guest's pages are imported */
         size_t len = ((size_t)size + 4095) & ~(size_t)4095;
         int mf = make_memfd_host(len);
@@ -1074,7 +1076,7 @@ static uint32_t alloc_shared_ahb(Conn *c, uint64_t devid, uint32_t type, uint64_
                         VkPhysicalDeviceProperties pp; p_vkGetPhysicalDeviceProperties(pdr, &pp);
                         if (pp.limits.nonCoherentAtomSize) mi->atom = pp.limits.nonCoherentAtomSize;
                         mi->span = map; mi->span_len = len; mi->ahb = ahb;
-                        uint64_t id = VKB_ADD(c, K_DeviceMemory, (uint64_t)(uintptr_t)mem, d->id);
+                        uint64_t id = VKB_ADD(c, K_DeviceMemory, VKB_H_U64(mem), d->id);
                         ent *me = tbl_find_id(c, id);
                         if (!me) { code = SH_BOOKKEEPING; close(outfd); outfd = -1; }
                         else {

@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Įdiegti…</string>
     <string name="vs_recovery_failed">Tai nėra atkūrimo vaizdas</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Įdiegti delta OTA vaizdą ant šio sistemos vaizdo</string>
-    <string name="vs_ota_sub">Inkrementinis atnaujinimo ZIP. Prieš ką nors keičiant, jo metaduomenys patikrinami pagal šios sistemos build.prop.</string>
     <string name="vs_ota_button">Įdiegti…</string>
     <string name="vs_ota_checking">Tikrinamas OTA…</string>
     <string name="vs_ota_confirm_title">Įdiegti šį OTA?</string>

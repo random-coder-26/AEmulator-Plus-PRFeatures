@@ -179,7 +179,7 @@ class BluetoothBridge(
 
 @SuppressLint("MissingPermission")   // BluetoothBridge.serve() checks the permissions before any of this runs
 internal class AndroidBtBackend(private val ctx: Context, private val log: (String) -> Unit) : BtBackend {
-    private val adapter: BluetoothAdapter? = ctx.getSystemService(BluetoothManager::class.java)?.adapter
+    private val adapter: BluetoothAdapter? = ctx.service(BluetoothManager::class.java)?.adapter
     private val pool: ExecutorService = Executors.newCachedThreadPool { r -> Thread(r, "bt-io").apply { isDaemon = true } }
     private val main = Handler(Looper.getMainLooper())
     private var discoveryReceiver: BroadcastReceiver? = null

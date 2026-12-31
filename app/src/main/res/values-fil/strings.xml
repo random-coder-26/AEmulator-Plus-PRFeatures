@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">I-install…</string>
     <string name="vs_recovery_failed">Hindi ito recovery image</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Mag-install ng delta OTA image sa ibabaw ng system image na ito</string>
-    <string name="vs_ota_sub">Isang incremental update zip. Sinusuri ang metadata nito laban sa build.prop ng system na ito bago baguhin ang anumang bagay.</string>
     <string name="vs_ota_button">I-install…</string>
     <string name="vs_ota_checking">Sinusuri ang OTA…</string>
     <string name="vs_ota_confirm_title">I-install ang OTA na ito?</string>

@@ -25,9 +25,9 @@ source/build scripts in this checkout (only `libaemuhost.so` has the
 `native/hostjni` implementation):
 
 - (`libqemu_gb.so`, `libqemu_kk.so` and their variants are gone: the ARM translator is now `libqemu_aemuplus_arm.so`, built from the `qemu-x86/` sources in this checkout);
-- `libbinderd_gb.so`, `libbinderd_kk.so`;
+- `libbinderd_gb.so` (`libbinderd_kk.so` is gone: the KK binder daemon is now `libbinderd_aemuplus.so`, built from `native/binderd_open_aemuplus`);
 - `libglserverd_gb.so`, `libglserverd_kk.so`, `libglserverd_kk_mali.so` (one-instruction binary patch of `libglserverd_kk.so`);
-- `libdhdrun_gb.so`, `libdhdrun_kk.so`;
+- `libdhdrun_gb.so` (`libdhdrun_kk.so` is gone: the KK launcher is now `libdhdrun_aemuplus.so`, built from `native/dhdrun_open_aemuplus`);
 - `libdhdslot.so`, `libglbridge.so`.
 
 There are also inherited guest assets without an established exact source
@@ -84,3 +84,10 @@ the covered work, subject to the license's definitions/exceptions:
 
 **Status: notices and app build documentation improved; complete bundled-engine
 source availability and third-party notice coverage remain unverified.**
+
+## Added 2026-12-28: git import dependencies
+
+"Import from clipboard" clones firmware repositories with Eclipse JGit (`org.eclipse.jgit:5.13.3.202401111512-r`, Eclipse
+Distribution License 1.0 / BSD-3-Clause) and its dependencies JavaEWAH (Apache-2.0) and `slf4j-api` / `slf4j-nop` (MIT). They
+are ordinary Maven Central libraries linked into the APK; nothing of them is modified. JGit's own source is at
+<https://github.com/eclipse-jgit/jgit>.

@@ -30,8 +30,29 @@ internal object SimApns {
         "dbdata/databases/$PROVIDER/telephony.db",
     )
 
-    fun automaticOperator(root: File): Pair<String, String> =
-        runCatching { externalOperators(guestFile(root, SYSTEM_CONFIG)).firstOrNull() }.getOrNull() ?: ("310" to "260")
+    /**
+     * Modified for AEmulator Plus (2026-12-26): the SIM of a VM with no operator chosen used to be the FIRST operator of the firmware's
+     * apns-conf.xml. Samsung sorts that file by country code, so every such VM got 202 (Greece) and the framework (MccTable) set
+     * the default language to el_GR. Now the operator follows the firmware's own region: CSC country, ro.csc.countryiso_code,
+     * ro.product.locale.region. With none of them, the neutral emulator network (310/260, en_US) is used.
+     */
+    fun automaticOperator(root: File): Pair<String, String> = runCatching {
+        val operators = externalOperators(guestFile(root, SYSTEM_CONFIG))
+        val iso = firmwareRegion(root)
+        if (iso.isEmpty()) return@runCatching null
+        operators.firstOrNull { SimCards.isoOfMcc(it.first) == iso } ?: SimCards.operatorOfIso(iso)
+    }.getOrNull() ?: ("310" to "260")
+
+    /** ISO 3166 alpha-2 region the firmware was made for, upper case; "" when it does not say. */
+    fun firmwareRegion(root: File): String = runCatching {
+        val fromCsc = Regex("<CountryISO>\\s*([A-Za-z]{2})\\s*</CountryISO>").find(
+            guestFile(root, "system/csc/customer.xml").takeIf { it.isFile }?.readText().orEmpty())?.groupValues?.get(1)
+        val props = guestFile(root, "system/build.prop").takeIf { it.isFile }?.readLines().orEmpty()
+            .mapNotNull { l -> l.trim().takeIf { it.isNotEmpty() && !it.startsWith("#") && '=' in it }?.let { it.substringBefore('=').trim() to it.substringAfter('=').trim() } }
+            .toMap()
+        listOfNotNull(fromCsc, props["ro.csc.countryiso_code"], props["ro.product.locale.region"])
+            .map { it.trim().uppercase() }.firstOrNull { it.length == 2 && it.all(Char::isLetter) }.orEmpty()
+    }.getOrDefault("")
 
     fun firmwareOperators(root: File, api: Int): Set<Pair<String, String>> {
         val config = runCatching { externalOperators(configFile(root, api)) }.getOrDefault(emptySet())

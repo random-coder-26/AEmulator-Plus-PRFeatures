@@ -128,7 +128,7 @@ object UbuntuTouch {
     fun abi(root: File): String? {
         val dir = rootfsDir(root) ?: return null
         for (name in listOf("bin/bash", "usr/bin/bash", "bin/dash", "bin/busybox")) {
-            val head = runCatching { File(dir, name).takeIf { it.isFile }?.inputStream()?.use { it.readNBytes(20) } }.getOrNull() ?: continue
+            val head = runCatching { File(dir, name).takeIf { it.isFile }?.inputStream()?.use { Streams.readUpTo(it, 20) } }.getOrNull() ?: continue
             elfAbi(head)?.let { return it }
         }
         return null
@@ -210,12 +210,12 @@ object UbuntuTouch {
         java.nio.file.Files.walkFileTree(rootPath, object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
             override fun visitFile(file: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
                 if (attrs.isSymbolicLink) {
-                    val target = java.nio.file.Files.readSymbolicLink(file)
+                    val target = FsLinks.read(file)
                     if (target.isAbsolute) {
                         val inside = rootPath.resolve(target.toString().removePrefix("/"))
                         val rel = (file.parent ?: rootPath).relativize(inside)
                         java.nio.file.Files.delete(file)
-                        java.nio.file.Files.createSymbolicLink(file, rel)
+                        FsLinks.symlink(file, rel)
                         n++
                     }
                 }
@@ -244,7 +244,7 @@ object UbuntuTouch {
         for (n in BRIDGE_NAMES) {
             val l = File(dir, n)
             l.delete()
-            java.nio.file.Files.createSymbolicLink(l.toPath(), java.nio.file.Paths.get("libEGL.so"))
+            FsLinks.symlink(l.toPath(), java.nio.file.Paths.get("libEGL.so"))
         }
         for (d in listOf("tmp", "run", "home", "var/tmp")) File(root, d).mkdirs()
     }
@@ -333,9 +333,6 @@ object UbuntuTouch {
     const val SYSTEM_BUS = "/tmp/ut-sysbus"
     const val UNITY8_SERVICE = "ut_unity8"
     const val MIR_SOCKET = "/tmp/mir_socket"
-    const val SETTINGS_SERVICE = "ut_settings"
-    private const val SETTINGS = "/usr/bin/system-settings"
-    private const val SETTINGS_DESKTOP = "/usr/share/applications/ubuntu-system-settings.desktop"
     private const val UNITY8_SRC = "/opt/aemu-ut/u8src"
     private const val MIR_PLATFORM_DIR = "usr/lib/arm-linux-gnueabihf/mir/server-platform"
 
@@ -448,7 +445,7 @@ object UbuntuTouch {
         val src = File(root, UNITY8_SRC.removePrefix("/")).apply { mkdirs() }
         val link = File(src, "qml")
         link.delete()
-        java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("../../../usr/share/unity8"))
+        FsLinks.symlink(link.toPath(), java.nio.file.Paths.get("../../../usr/share/unity8"))
         for (d in listOf("var/run/dbus", "var/lib/AccountsService/users", "run/user/0", "tmp", "home")) File(root, d).mkdirs()
     }
 
@@ -478,21 +475,115 @@ object UbuntuTouch {
         return e
     }
 
-    /** An app is a Mir client: the shell's environment, with the client platform and a window of its own in the GL bridge. */
-    fun appEnv(root: File, width: Int, height: Int, density: Int): Map<String, String> {
-        val e = LinkedHashMap(unity8Env(root, width, height, density))
-        e.remove("LD_PRELOAD")
-        for (k in listOf("MIR_SERVER_ENABLE_MIRCLIENT", "MIR_SERVER_FILE", "UNITY_SOURCE_DIR", "UNITY_BINARY_DIR")) e.remove("DHD_ENV_$k")
-        fun put(k: String, v: String) { e["DHD_ENV_$k"] = v }
-        put("QT_QPA_PLATFORM", "ubuntumirclient")
-        put("MIR_SOCKET", MIR_SOCKET)
-        put("APP_ID", "ubuntu-system-settings")
-        put("AEMU_GL_APP_WINDOW", "1")
-        return e
-    }
+    const val APPS_SERVICE = "ut_apps"
+    const val CGSTUB_ASSET = "engines/ubuntutouch/cgstub.py"
+    private const val APPS_DIR = "/opt/aemu-ut"
+    private const val APP_JOBS = "$APPS_DIR/jobs"
 
-    fun settingsService(): GuestService =
-        GuestService(SETTINGS_SERVICE, listOf(SETTINGS, "--desktop_file_hint=$SETTINGS_DESKTOP"), uid = 0, gid = 0)
+    /**
+     * Starting apps from the shell. Unity8 asks Upstart (ubuntu-app-launch), so a session Upstart runs with the app jobs, and cgstub.py
+     * stands in for cgmanager (see it). The jobs are the rootfs's with what needs cgroups and AppArmor taken out; the job that runs the
+     * program is our own: it records its pid for cgstub and sets the whole environment itself (Upstart gives a job a clean one).
+     */
+    fun writeAppLauncher(root: File, cgstub: java.io.InputStream, width: Int, density: Int) {
+        val m = "/usr/lib/arm-linux-gnueabihf"
+        fun write(path: String, text: String) {
+            val f = File(root, path.removePrefix("/")).apply { parentFile?.mkdirs() }
+            f.writeText(text)
+        }
+        cgstub.use { i -> write("$APPS_DIR/cgstub.py", i.readBytes().toString(Charsets.UTF_8)) }
+        val dispatcher = File(root, "usr/share/upstart/sessions/application.conf")
+        if (dispatcher.isFile) write(
+            "$APP_JOBS/application.conf",
+            dispatcher.readLines().filterNot { it.startsWith("cgroup ") || it.startsWith("apparmor ") }.joinToString("\n", postfix = "\n") +
+                "env XDG_DATA_DIRS=/usr/share\nconsole none\n"
+        )
+        val grid = maxOf(8, width / 50)       // 540 px wide: 10, the value the PC runs used
+        write(
+            "$APP_JOBS/application-legacy.conf",
+            """instance ${'$'}{APP_ID}-${'$'}{INSTANCE_ID}
+start on application-legacy-start
+stop on application-end or desktop-end
+env APP_ID
+env APP_EXEC
+env APP_EXEC_POLICY=""
+env APP_URIS
+env APP_DESKTOP_FILE_PATH
+env APP_XMIR_ENABLE
+env INSTANCE_ID=""
+console none
+script
+    mkdir -p /tmp/aemu-cg
+    echo ${'$'}${'$'} > "/tmp/aemu-cg/application-legacy-${'$'}APP_ID-${'$'}INSTANCE_ID"
+    [ -f /tmp/aemu-app.env ] && . /tmp/aemu-app.env
+    export QT_QPA_PLATFORM=ubuntumirclient MIR_SOCKET=$MIR_SOCKET AEMU_GL_APP_WINDOW=1 HYBRIS_ANDROID_SDK_VERSION=22 GRID_UNIT_PX=$grid
+    export QT_PLUGIN_PATH=$m/qt5/plugins QML2_IMPORT_PATH=$m/qt5/qml
+    exec $m/ubuntu-app-launch/exec-line-exec >"/tmp/app-${'$'}APP_ID.log" 2>&1
+end script
+post-stop exec /bin/rm -f "/tmp/aemu-cg/application-legacy-${'$'}APP_ID-${'$'}INSTANCE_ID"
+"""
+        )
+        write(
+            "$APPS_DIR/apps.sh",
+            """#!/bin/sh
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$SESSION_BUS DBUS_SYSTEM_BUS_ADDRESS=unix:path=$SYSTEM_BUS
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin${'$'}{PATH:+:${'$'}PATH}
+export XDG_RUNTIME_DIR=/tmp XDG_DATA_DIRS=/usr/share LD_LIBRARY_PATH=$BRIDGE_DIR:$m:/lib/arm-linux-gnueabihf
+export -p > /tmp/aemu-app.env
+rm -rf /tmp/aemu-cg /tmp/upstart/sessions
+# Upstart does not connect to the session bus on "initctl notify-dbus-address" here (2026-12-26 17:19: the call succeeds, no Hello from Upstart on
+# the bus, com.ubuntu.Upstart never owned): UPSTART_USE_SESSION_BUS (in its binary) makes it connect to DBUS_SESSION_BUS_ADDRESS at start; --verbose
+# puts its own messages in this log
+mkdir -p /tmp/aemu-cg /tmp/upstart/sessions /tmp/upstart/log
+/usr/bin/python3 $APPS_DIR/cgstub.py &
+UPSTART_USE_SESSION_BUS=1 /sbin/upstart --user --verbose --no-startup-event --confdir $APP_JOBS --logdir /tmp/upstart/log &
+upstart=${'$'}!
+n=0
+session=
+while [ ${'$'}n -lt 120 ]; do
+    session=${'$'}(cat /tmp/upstart/sessions/*.session 2>/dev/null | grep -o 'unix:abstract=[^ ]*')
+    [ -n "${'$'}session" ] && break
+    n=${'$'}((n + 1))
+    sleep 1
+done
+if [ -z "${'$'}session" ]; then echo "apps: Upstart gave no session address"; exit 1; fi
+# what the bus sees of Upstart's connection (Hello, RequestName, errors): 60 lines at most, in this log
+( /usr/bin/dbus-monitor --session "type='method_call',interface='org.freedesktop.DBus'" "type='error'" 2>&1 | grep -E -A1 --line-buffered 'member=RequestName|Upstart' | head -n 40 | sed 's/^/apps: bus: /' ) &
+sleep 1
+# the reply can take longer than D-Bus waits on a slow phone: asked again until it comes
+for try in 1 2 3 4 5 6; do
+    UPSTART_SESSION="${'$'}session" /sbin/initctl --user notify-dbus-address "${'$'}DBUS_SESSION_BUS_ADDRESS" && { echo "apps: Upstart is on the session bus"; break; }
+    echo "apps: no answer from Upstart yet (try ${'$'}try)"
+    sleep 5
+done
+# Unity8 asks the session bus for com.ubuntu.Upstart ("Unable to find job 'application-legacy': The name com.ubuntu.Upstart was not provided by
+# any .service files", 2026-12-26 17:06) while Upstart runs and its notify call succeeded: the name is looked at every 5 s, and what is on the bus
+# is logged when it is missing. Upstart is told the address again (it connects once per notification).
+(
+    seen=
+    k=0
+    while [ ${'$'}k -lt 120 ]; do
+        owned=${'$'}(/usr/bin/dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:com.ubuntu.Upstart 2>&1 | tail -n 1)
+        case "${'$'}owned" in
+            *true*) [ "${'$'}seen" != yes ] && echo "apps: com.ubuntu.Upstart is owned on the session bus (check ${'$'}k)"; seen=yes ;;
+            *)
+                if [ "${'$'}seen" != no ]; then
+                    echo "apps: com.ubuntu.Upstart is NOT on the session bus (${'$'}owned)"
+                    /usr/bin/dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>&1 | grep -o 'string "[^"]*"' | tr '\n' ' '
+                    echo
+                    seen=no
+                fi
+                UPSTART_SESSION="${'$'}session" /sbin/initctl --user notify-dbus-address "${'$'}DBUS_SESSION_BUS_ADDRESS" 2>&1 | sed 's/^/apps: notify again: /'
+                ;;
+        esac
+        k=${'$'}((k + 1))
+        sleep 5
+    done
+) &
+wait ${'$'}upstart
+"""
+        )
+    }
 
     /**
      * The home folders. On the phone the guest's programs were seen with HOME=/data (ScreenshotDirectory, dconf), where nothing below
@@ -504,15 +595,39 @@ object UbuntuTouch {
         // wizard could not record that it had finished, and Unity8 kept counting it as running (wallpaper and panel, no launcher)
         val data = File(root, "data").toPath()
         if (java.nio.file.Files.isSymbolicLink(data)) {
-            val to = java.nio.file.Files.readSymbolicLink(data)
+            val to = FsLinks.read(data)
             if (!to.isAbsolute) File(root, to.toString()).mkdirs()
         }
         for (home in listOf("data", "tmp")) {
             for (d in listOf(".config/dconf", ".config/ubuntu-system-settings", ".cache", ".local/share", "Pictures"))
                 File(root, "$home/$d").mkdirs()
-            val marker = File(root, "$home/.config/ubuntu-system-settings/wizard-has-run")
-            if (marker.isFile && marker.length() == 0L) marker.delete()
+            // an empty marker is a finished wizard whose copy came out empty (see fillEmptyMarker): given its content, not deleted, or the
+            // setup would run again at every start
+            fillEmptyMarker(root, home)
         }
+    }
+
+    const val WIZARD_MARKER = ".config/ubuntu-system-settings/wizard-has-run"
+    private const val FRAMEWORK_CURRENT = "usr/share/click/frameworks/current"
+    private const val FRAMEWORK_FALLBACK = "Base-Name: ubuntu-sdk\nBase-Version: 16.04\n"
+
+    /**
+     * What Unity8 puts in wizard-has-run: QFile::copy of /usr/share/click/frameworks/current (42 bytes, "Base-Name: ubuntu-sdk / Base-Version:
+     * 16.04"), read off libWizard-qml.so of the Fairphone 2 16.04 image. Under the translator the copy ends with an empty file (Android
+     * refuses Qt the hard link it finishes the copy with, and none of the library-level workarounds in evdevid.c was seen to help on the
+     * phone: 2026-12-26, three runs), and an empty marker keeps the wizard "active": wallpaper and panel, no launcher.
+     */
+    fun markerContent(root: File): ByteArray {
+        val f = File(root, FRAMEWORK_CURRENT)
+        val bytes = runCatching { if (f.isFile) f.readBytes() else null }.getOrNull()
+        return if (bytes != null && bytes.isNotEmpty() && bytes.size < 4096) bytes else FRAMEWORK_FALLBACK.toByteArray()
+    }
+
+    /** Gives an empty marker of [home] ("data" or "tmp") its content. True when it was empty and now is not. */
+    fun fillEmptyMarker(root: File, home: String): Boolean {
+        val marker = File(root, "$home/$WIZARD_MARKER")
+        if (!marker.isFile || marker.length() != 0L) return false
+        return runCatching { marker.writeBytes(markerContent(root)); marker.length() > 0L }.getOrDefault(false)
     }
 
     /** The second stage's programs in the order they are started (each needs the one before it): [UNITY8_SERVICE] last. */
@@ -541,7 +656,17 @@ object UbuntuTouch {
         GuestService("ut_sysbus", listOf(DBUS_DAEMON, "--config-file=$SYSTEM_BUS_CONF", "--address=unix:path=$SYSTEM_BUS", "--nofork", "--nopidfile"), uid = 0, gid = 0),
         GuestService("ut_sessionbus", listOf(DBUS_DAEMON, "--config-file=$SESSION_BUS_CONF", "--address=unix:path=$SESSION_BUS", "--nofork", "--nopidfile"), uid = 0, gid = 0),
         GuestService("ut_accounts", listOf(ACCOUNTS_DAEMON), uid = 0, gid = 0),
-        GuestService(UNITY8_SERVICE, listOf(UNITY8, "--mode=full-shell"), uid = 0, gid = 0),
+        GuestService(APPS_SERVICE, listOf("/bin/sh", "$APPS_DIR/apps.sh"), uid = 0, gid = 0),
+        // through env: the phone's Unity8 did not get the variables given the other way (no Mir socket there), and apps need the socket
+        GuestService(
+            UNITY8_SERVICE,
+            listOf(
+                "/usr/bin/env", "MIR_SERVER_ENABLE_MIRCLIENT=1", "MIR_SERVER_FILE=$MIR_SOCKET",
+                "DBUS_SESSION_BUS_ADDRESS=unix:path=$SESSION_BUS", "DBUS_SYSTEM_BUS_ADDRESS=unix:path=$SYSTEM_BUS",
+                UNITY8, "--mode=full-shell",
+            ),
+            uid = 0, gid = 0,
+        ),
     )
 
     fun installTouchShim(root: File, so: java.io.InputStream) {
@@ -571,23 +696,38 @@ object UbuntuTouch {
      * Makes /sys/class/input/{input0,event0} and the udev database entry (/run/udev/data/c13:64) of a touch screen [width] x [height] in the
      * guest root. Idempotent.
      */
-    fun prepareTouchInput(root: File, width: Int, height: Int) {
+    /** The bitmap of /sys/.../capabilities/key: 32-bit words as the kernel prints them, the highest first. */
+    private fun keyBitmap(codes: List<Int>): String {
+        val top = codes.max() / 32
+        val words = IntArray(top + 1)
+        for (c in codes) words[c / 32] = words[c / 32] or (1 shl (c % 32))
+        return (top downTo 0).joinToString(" ") { Integer.toHexString(words[it]) }
+    }
+
+    /**
+     * [keys]: the device also has the phone's buttons (the codes InputService sends: home, back, menu, recents, power, volume) next to
+     * BTN_TOUCH, and udev calls it a key device too (libinput gives a device a keyboard only when it is tagged ID_INPUT_KEY). Mir does not
+     * want them (the default); Tizen's Enlightenment does.
+     */
+    fun prepareTouchInput(root: File, width: Int, height: Int, keys: Boolean = false) {
+        val keyCaps = if (keys) keyBitmap(listOf(102, 114, 115, 116, 139, 158, 169, 172, 330, 580)) else "400 0 0 0 0 0"
+        val keyTag = if (keys) "E:ID_INPUT_KEY=1\n" else ""
         fun w(path: String, text: String) = File(root, path).apply { parentFile?.mkdirs() }.writeText(text)
         fun link(path: String, target: String) {
             val f = File(root, path).apply { parentFile?.mkdirs() }
             java.nio.file.Files.deleteIfExists(f.toPath())
-            java.nio.file.Files.createSymbolicLink(f.toPath(), java.nio.file.Paths.get(target))
+            FsLinks.symlink(f.toPath(), java.nio.file.Paths.get(target))
         }
         val dev = "sys/devices/virtual/input/input0"
         // the input device: its name, identity and capabilities as the kernel's sysfs gives them (hex bitmaps)
         w("$dev/name", "$TOUCH_NAME\n")
         w("$dev/phys", "\n")
         w("$dev/uniq", "\n")
-        w("$dev/uevent", "PRODUCT=19/1/1/1\nNAME=\"$TOUCH_NAME\"\nPHYS=\"\"\nEV=b\nKEY=400 0 0 0 0 0\nABS=6618000 0\nPROP=2\n")
+        w("$dev/uevent", "PRODUCT=19/1/1/1\nNAME=\"$TOUCH_NAME\"\nPHYS=\"\"\nEV=b\nKEY=$keyCaps\nABS=6618000 0\nPROP=2\n")
         w("$dev/id/bustype", "0019\n"); w("$dev/id/vendor", "0001\n"); w("$dev/id/product", "0001\n"); w("$dev/id/version", "0001\n")
         w("$dev/properties", "2\n")
         w("$dev/capabilities/ev", "b\n")
-        w("$dev/capabilities/key", "400 0 0 0 0 0\n")           // BTN_TOUCH (0x14a)
+        w("$dev/capabilities/key", "$keyCaps\n")           // BTN_TOUCH (0x14a), and the buttons with [keys]
         w("$dev/capabilities/abs", "6618000 0\n")               // MT slot, tracking id, position x/y (0x2f, 0x39, 0x35, 0x36)
         for (c in listOf("rel", "msc", "led", "snd", "ff", "sw")) w("$dev/capabilities/$c", "0\n")
         link("$dev/subsystem", "../../../../class/input")
@@ -600,8 +740,8 @@ object UbuntuTouch {
         link("sys/class/input/event0", "../../devices/virtual/input/input0/event0")
         link("sys/dev/char/$TOUCH_MAJOR:$TOUCH_MINOR", "../../devices/virtual/input/input0/event0")   // by device number: what Mir's console services look up
         // libudev reads the properties of a device from the database a udev daemon would keep: ID_INPUT is what libinput insists on
-        w("run/udev/data/c$TOUCH_MAJOR:$TOUCH_MINOR", "I:1\nE:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\nE:LIBINPUT_DEVICE_GROUP=19/1/1/1:virtual\nG:seat\nQ:seat\n")
-        w("run/udev/data/+input:input0", "I:1\nE:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\nG:seat\nQ:seat\n")
+        w("run/udev/data/c$TOUCH_MAJOR:$TOUCH_MINOR", "I:1\nE:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\n${keyTag}E:LIBINPUT_DEVICE_GROUP=19/1/1/1:virtual\nG:seat\nQ:seat\n")
+        w("run/udev/data/+input:input0", "I:1\nE:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\n${keyTag}G:seat\nQ:seat\n")
         // the node itself: an empty file, as for Android guests (the translator takes over the open)
         File(root, "dev/input").mkdirs()
         File(root, "dev/input/event0").createNewFile()

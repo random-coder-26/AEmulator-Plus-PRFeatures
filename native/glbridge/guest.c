@@ -931,18 +931,74 @@ static int sdk_level(void) {
     }
     return v;
 }
-static int win_new_abi(const struct ANativeWindow *w) { return w->common.version >= (int)sizeof(struct ANativeWindow); }
+/* Added for AEmulator Plus, 2026-12-28: a window with one extra word between common and flags (Spreadtrum "Mocor" 2.3.5, HTM GT-N9300:
+ * FramebufferNativeWindow's constructor stores flags at +0x24, min/maxSwapInterval at +0x28/+0x2c, xdpi/ydpi at +0x30/+0x34, setSwapInterval
+ * at +0x48, dequeueBuffer +0x4c, lockBuffer +0x50, queueBuffer +0x54, query +0x58, perform +0x5c, and common.version is 0x6c). Every slot is
+ * 4 bytes later than in AOSP, and 0x6c is also what a 4.2+ window says (sizeof with the three fence slots), so the table was read as the
+ * 4.2 one: query(w, 0, &v) landed in queueBuffer(w, NULL) and SurfaceFlinger died at address 0x40 (buffer->handle) in eglCreateWindowSurface.
+ * The window cannot say which it is. The host can: GrallocProbe.windowSlotShift reads the constructor of the firmware's
+ * FramebufferNativeWindow (libui.so), takes the version it stores, and gives the distance to the 0x68 of an AOSP window before 4.2 as
+ * ro.aemu.win_shift (not set: 0). The slots are then read through win_slots(), a view that starts at that distance; the window itself (the first
+ * argument of every call, common) stays where it is. Only a window that reports the matching version (0x68 + shift) is read that way. 32-bit only. */
+static int shift_prop(void) {
+#ifdef __LP64__
+    return 0;
+#else
+    static int shift = -1;
+    if (shift < 0) {
+        char s[92] = "";
+        int v = 0;
+        __system_property_get("ro.aemu.win_shift", s);
+        for (const char *q = s; *q >= '0' && *q <= '9'; q++) v = v * 10 + (*q - '0');
+        shift = v >= 4 && v <= 16 && !(v & 3) ? v : 0;
+    }
+    return shift;
+#endif
+}
+static int win_shift(const struct ANativeWindow *w) {
+    int shift = shift_prop();
+    return shift && w->common.version == 0x68 + shift ? shift : 0;
+}
+/* Added for AEmulator Plus (2026-12-28): the same extra word sits in the firmware's ANativeWindowBuffer (Spreadtrum Mocor 2.3.5: the
+ * NativeBuffer constructor stores width at +0x24 and a version word of 0x64, not 0x60 - tools/patch_gles_bridge_mocordroid.py), so
+ * width/height/stride/format/usage/handle are all `shift` bytes later than the struct above says. Reading b->handle at +0x3c read
+ * reserved[1] (-1) and SurfaceFlinger died in note_handle_read_raw at address 0xffffffff, right after the window slots were fixed.
+ * A buffer from the firmware is therefore held as a VIEW that starts `shift` bytes into it, the way win_slots() does for the window; its
+ * `common` (the magic, version and the incRef/decRef that come before the extra word) is then not the buffer's. Whatever needs the real
+ * buffer - the reference counts, queue/cancel, the AHardwareBuffer - goes through buf_raw(). A view's first word is the buffer's
+ * version (0x60 + shift), never the '_bfr' magic of an unshifted one, which is how buf_raw() tells the two apart. */
+#define ANWB_MAGIC 0x5f626672
+#define ANWB_VERSION 0x60
+static struct ANativeWindowBuffer *buf_view(struct ANativeWindowBuffer *raw) {
+    int shift = shift_prop();
+    if (!shift || !raw || raw->common.magic != ANWB_MAGIC || raw->common.version != ANWB_VERSION + shift) return raw;
+    return (struct ANativeWindowBuffer *)((char *)raw + shift);
+}
+static struct ANativeWindowBuffer *buf_raw(struct ANativeWindowBuffer *v) {
+    int shift = shift_prop();
+    if (!shift || !v || v->common.magic != ANWB_VERSION + shift) return v;
+    return (struct ANativeWindowBuffer *)((char *)v - shift);
+}
+static void buf_incref(struct ANativeWindowBuffer *b) { b = buf_raw(b); b->common.incRef(&b->common); }
+static void buf_decref(struct ANativeWindowBuffer *b) { b = buf_raw(b); b->common.decRef(&b->common); }
+static struct ANativeWindow *win_slots(struct ANativeWindow *w) { return (struct ANativeWindow *)((char *)w + win_shift(w)); }
+static int win_new_abi(const struct ANativeWindow *w) { return !win_shift(w) && w->common.version >= (int)sizeof(struct ANativeWindow); }
 static int w_dequeue(struct ANativeWindow *w, struct ANativeWindowBuffer **b, int *fence) {
+    struct ANativeWindow *v = win_slots(w);
     *fence = -1;
     if (win_new_abi(w)) return w->dequeueBuffer(w, b, fence);
-    int r = w->dequeueBuffer_DEPRECATED(w, b);
-    if (r == 0 && *b && w->lockBuffer_DEPRECATED) r = w->lockBuffer_DEPRECATED(w, *b);
+    int r = v->dequeueBuffer_DEPRECATED(w, b);
+    if (r == 0 && *b && v->lockBuffer_DEPRECATED) r = v->lockBuffer_DEPRECATED(w, *b);
     return r;
 }
 static int w_queue(struct ANativeWindow *w, struct ANativeWindowBuffer *b) {
-    return win_new_abi(w) ? w->queueBuffer(w, b, -1) : w->queueBuffer_DEPRECATED(w, b);
+    b = buf_raw(b);
+    return win_new_abi(w) ? w->queueBuffer(w, b, -1) : win_slots(w)->queueBuffer_DEPRECATED(w, b);
 }
 static void w_cancel(struct ANativeWindow *w, struct ANativeWindowBuffer *b) {
+    b = buf_raw(b);
+    /* (a shifted window's slot after perform is not set by the framebuffer window - it is never cleared - so nothing is called there) */
+    if (win_shift(w)) return;
     if (win_new_abi(w)) w->cancelBuffer(w, b, -1);
     else if (sdk_level() >= 9 && w->cancelBuffer_DEPRECATED && (uintptr_t)w->cancelBuffer_DEPRECATED > 0xfff) w->cancelBuffer_DEPRECATED(w, b);
     /* (2.1 / 2.2 have no cancelBuffer: that slot is reserved_proc[0] of a window that is not cleared - a Nexus One 2.1 launcher held
@@ -981,6 +1037,9 @@ _Static_assert(sizeof(void *) != 4 || __builtin_offsetof(struct egl_native_windo
 #ifdef AEMU_GLIBC
 #include "castwin.h"
 #endif
+#ifdef AEMU_TIZEN
+#include "x11win.h"
+#endif
 static int (*ahb_lock)(void *b, uint64_t usage, int fence, const void *rect, void **va);
 static int (*ahb_unlock)(void *b, int *fence);
 static void *(*anwb_ahb)(struct ANativeWindowBuffer *b);
@@ -1015,7 +1074,7 @@ static void *foreign_base(struct ANativeWindowBuffer *b) {
     g_foreign_why = 0;
     const int *h = (const int *)b->handle;
     if (!h || h[0] != 12 || h[1] != 1 || h[2] < 4 || h[2] > 12) { g_foreign_why = 1; return 0; }
-    int bpp = b->format == 1 || b->format == 2 ? 4 : b->format == 3 ? 3 : b->format == 4 ? 2 : 0;
+    int bpp = b->format == 1 || b->format == 2 || b->format == 5 ? 4 : b->format == 3 ? 3 : b->format == 4 ? 2 : 0;
     if (!bpp || b->width <= 0 || b->height <= 0 || b->stride < b->width) { g_foreign_why = 2; return 0; }
     uint32_t size = (uint32_t)h[5], base = (uint32_t)h[6];
     uint32_t need = ((uint32_t)b->stride * (uint32_t)(b->height - 1) + (uint32_t)b->width) * (uint32_t)bpp;
@@ -1053,7 +1112,7 @@ static int buf_api(void) {
     return state > 0;
 }
 /* (an AHardwareBuffer is the ANativeWindowBuffer part of the same GraphicBuffer) */
-static void *ahb_of(struct ANativeWindowBuffer *b) { return anwb_ahb ? anwb_ahb(b) : (void *)b; }
+static void *ahb_of(struct ANativeWindowBuffer *b) { b = buf_raw(b); return anwb_ahb ? anwb_ahb(b) : (void *)b; }
 /* what the module was given, once: the header of the native_handle (version, numFds, numInts) and its first ints */
 static void gr_refused(struct ANativeWindowBuffer *b, int usage, int served) {
     static int said;
@@ -1069,15 +1128,18 @@ static void *buf_lock(struct ANativeWindowBuffer *b, int write) {
 #ifdef AEMU_GLIBC
     (void)write; if (b == &cw.buf) return cw.pixels;
 #endif
+#ifdef AEMU_TIZEN
+    if (buf_raw(b)->common.incRef == x_ref) return ((struct xwin *)((char *)b - offsetof(struct xwin, buf)))->pixels;
+#endif
     if (!buf_api()) return 0;
     int usage = write ? 0x30 : 0x3;
     t_foreign = 0;
     if (g_gr) {
-        if (g_foreign_prefer && (va = foreign_base(b))) { b->common.incRef(&b->common); t_foreign = 1; return va; }
+        if (g_foreign_prefer && (va = foreign_base(b))) { buf_incref(b); t_foreign = 1; return va; }
         if (g_gr->lock(g_gr, b->handle, usage, 0, 0, b->width, b->height, &va) == 0 && va) return va;
         va = foreign_base(b);
         gr_refused(b, usage, va != 0);
-        if (va) { g_foreign_prefer = 1; t_foreign = 1; b->common.incRef(&b->common); }
+        if (va) { g_foreign_prefer = 1; t_foreign = 1; buf_incref(b); }
         return va;
     }
     if (ahb_lock(ahb_of(b), usage, -1, 0, &va) != 0) return 0;
@@ -1087,9 +1149,12 @@ static void buf_unlock(struct ANativeWindowBuffer *b) {
 #ifdef AEMU_GLIBC
     if (b == &cw.buf) return;
 #endif
+#ifdef AEMU_TIZEN
+    if (buf_raw(b)->common.incRef == x_ref) return;
+#endif
     /* (the reference keeps the buffer, and so its mapping, alive while the pixels are written: a window that is resized or torn down
      * meanwhile - the launcher's all-apps surface going from 480x800 to 480x762 - unmaps the old buffers, which crashed the process) */
-    if (t_foreign) { t_foreign = 0; b->common.decRef(&b->common); }
+    if (t_foreign) { t_foreign = 0; buf_decref(b); }
     else if (g_gr) g_gr->unlock(g_gr, b->handle);
     else ahb_unlock(ahb_of(b), 0);
 }
@@ -1248,6 +1313,18 @@ static __thread EGLint t_err;
  * compositor's too - is made on the host (solo() turns policy() off). Window and pbuffer surfaces, images and sync objects of
  * bridged contexts were ours already. */
 static int solo(void) { if (!SS.up) ss_load(); return !SS.egl || !SS.v2; }
+/* Whether the host renderer runs on GLES 2.0 only (AEMU_CAP_ES2_HOST). Asked once the connection is there; 0 while there is none yet. */
+static int host_es2(void) {
+    static int known, es2;
+    if (!known) {
+        struct ts *T = ts_get();
+        if (!T) return 0;
+        es2 = (T->caps & AEMU_CAP_ES2_HOST) != 0;
+        known = 1;
+        if (es2) LOG("the host renderer has GLES 2.0 only: no ES 3 configs or contexts");
+    }
+    return es2;
+}
 static char g_solo_dpy[8];
 struct cfg { uint8_t r, g, b, a, depth, stencil; uint8_t visual; };
 /* (visual: the HAL pixel format of the buffers a window of this config takes: 1 RGBA_8888, 2 RGBX_8888, 4 RGB_565) */
@@ -1289,8 +1366,8 @@ static EGLBoolean solo_cfg_attrib(const struct cfg *c, uintptr_t id, EGLint a, E
     case 0x303C: *v = 1; break;                     /* EGL_MAX_SWAP_INTERVAL */
     case 0x303D: case 0x303E: *v = 0; break;        /* EGL_LUMINANCE_SIZE / EGL_ALPHA_MASK_SIZE */
     case 0x303F: *v = 0x308E; break;                /* EGL_COLOR_BUFFER_TYPE: EGL_RGB_BUFFER */
-    case 0x3040: *v = 0x1 | 0x4 | 0x40; break;      /* EGL_RENDERABLE_TYPE: ES | ES2 | ES3 */
-    case 0x3042: *v = 0x1 | 0x4 | 0x40; break;      /* EGL_CONFORMANT */
+    case 0x3040: *v = 0x1 | 0x4 | (host_es2() ? 0 : 0x40); break;      /* EGL_RENDERABLE_TYPE: ES | ES2 | ES3 (no ES3 on a GLES 2 host) */
+    case 0x3042: *v = 0x1 | 0x4 | (host_es2() ? 0 : 0x40); break;      /* EGL_CONFORMANT */
     case 0x3142: *v = 1; break;                     /* EGL_RECORDABLE_ANDROID */
     case 0x3147: *v = c->visual != 4; break;        /* EGL_FRAMEBUFFER_TARGET_ANDROID */
     default: return 0;
@@ -1340,9 +1417,20 @@ static EGLBoolean solo_eglChooseConfig(EGLDisplay d, const EGLint *attribs, EGLC
                 { if (have < want) ok[i] = 0; break; }
             case 0x3033: case 0x3040: case 0x3042:
                 { if ((have & want) != want) ok[i] = 0; break; }
-            case 0x3028: case 0x3029: case 0x302D: case 0x302E: case 0x302F: case 0x3027: case 0x3034:
+            case 0x3028: case 0x3029: case 0x302D: case 0x302E: case 0x302F: case 0x3034:
             case 0x3039: case 0x303A: case 0x303B: case 0x303C: case 0x303F: case 0x3142: case 0x3147:
                 { if (have != want) ok[i] = 0; break; }
+            /* Added for AEmulator Plus, 2026-12-28 (log 48fn65, Cci penguin, Froyo): EGL_CONFIG_CAVEAT is not a filter here.
+             * Android 2.x SurfaceFlinger (DisplayHardware::init) asks for EGL_CONFIG_CAVEAT = EGL_SLOW_CONFIG when debug.sf.hw is 0
+             * (the firmware's build.prop says so: Qualcomm 7x27 builds), because on a phone that selects libagl, the software
+             * implementation behind the second line of egl.cfg. Here the bridge is the only implementation ("0 0 aemu") and its
+             * configs are all caveat-free: nothing matched, SurfaceFlinger logged "couldn't find an EGLConfig matching the screen
+             * format" and went on with a NULL config and no current context, and the firmware's libEGL answered its next
+             * glGetString(GL_EXTENSIONS) with whatever was left in r0 (the length of the line it had just logged, 0x4f): strstr()
+             * of that killed system_server and, with it, the zygote (exit 137). A request for a slow or non-conformant config now
+             * gets the same configs as any other: it is a preference for software drawing, and what stands behind this library is
+             * the host's GPU. */
+            case 0x3027: break;
             default: break;      /* (max pbuffer sizes and the transparent values: not a selection criterion here) */
             }
         }
@@ -1459,7 +1547,7 @@ static void g1_surface_size(int *w, int *h) {
     if (!s) return;
     *w = s->w; *h = s->h;
     if (s->ewin) { *w = s->ewin->width; *h = s->ewin->height; }
-    else if (s->kind == S_WINDOW && !s->buf && s->win && s->win->query) { int v = 0; s->win->query(s->win, 0, &v); *w = v; v = 0; s->win->query(s->win, 1, &v); *h = v; }
+    else if (s->kind == S_WINDOW && !s->buf && s->win && win_slots(s->win)->query) { int v = 0; win_slots(s->win)->query(s->win, 0, &v); *w = v; v = 0; win_slots(s->win)->query(s->win, 1, &v); *h = v; }
 }
 
 /* A function of libc that an old release may not have: 0 when it is missing (looked up once per name by the callers) */
@@ -1477,7 +1565,7 @@ static void thread_name(char *name) {
 }
 
 /* (bionic has getprogname from 5.0; before it: the translator shows the guest's own argv in /proc/self/cmdline) */
-static const char *prog_name(void) {
+__attribute__((visibility("hidden"))) const char *prog_name(void) {
     static char name[128];
     static const char *(*gp)(void);
     static int looked;
@@ -1506,6 +1594,7 @@ static int policy(int version) {
         LOG("program %s: %s", c, process == 2 ? "SwiftShader only" : "GPU contexts allowed");
     }
     if (!mode || version < 2 || process == 2) return 0;
+    if (version >= 3 && host_es2()) return 0;       /* (SwiftShader makes it: the host has no ES 3) */
     if (mode >= 2) return 1;
     /* the window toolkit and Chromium hand textures to each other, and their drawing is light: left where it was */
     static const char *const soft[] = { "RenderThread", "hwuiTask", "GrallocUpload", "Chrome_", "CrGpu", "Compositor", "GpuThread", "Viz" };
@@ -1566,7 +1655,9 @@ static void copy_attribs(struct esurf *s, const EGLint *a) {
     s->attribs[n] = EGL_NONE;
 }
 EXPORT EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, void *win, const EGLint *attribs) {
-#ifdef AEMU_GLIBC
+#ifdef AEMU_TIZEN
+    if (win && !(win = x11_window(win))) { t_err = EGL_BAD_ALLOC; return 0; }
+#elif defined(AEMU_GLIBC)
     /* (the firmware's own window is the Vivante driver's: see castwin.h). AEmulator Plus 2026-12-22: an Ubuntu Touch app is a Mir
      * client, its window is an ANativeWindow whose buffers Mir takes to the shell: it is used as it is. The shell itself does not set
      * the variable (its frames reach the screen through the stand-in). */
@@ -1711,6 +1802,9 @@ static void surf_free(struct esurf *s) {
     if (s->win) {
         if (s->buf) w_cancel(s->win, s->buf);
         s->win->common.decRef(&s->win->common);
+#ifdef AEMU_TIZEN
+        x11_window_free(s->win);
+#endif
     }
     if (s->ewin) s->ewin->decRef(s->ewin);
     free(s->tmp); free(s);
@@ -1732,7 +1826,7 @@ static void win_dequeue(struct esurf *s) {
     if (!s->ready) {
         /* (before 4.2: SW_READ_OFTEN | SW_WRITE_OFTEN, what AOSP's libagl asks for; the compositor adds its own texture usage. HW_RENDER / HW_COMPOSER would send a vendor
          * gralloc to pmem or the GPU's own memory, which the bridge can neither lock nor fill) */
-        s->win->perform(s->win, 0 /* NATIVE_WINDOW_SET_USAGE */, win_new_abi(s->win) ? 0x933 : 0x33);
+        win_slots(s->win)->perform(s->win, 0 /* NATIVE_WINDOW_SET_USAGE */, win_new_abi(s->win) ? 0x933 : 0x33);
         s->ready = 1;
     }
     s->buf = 0;
@@ -1751,6 +1845,7 @@ static void win_dequeue(struct esurf *s) {
         if (pl) pl(&p, 1, 1000);
         close(fence);
     }
+    s->buf = buf_view(s->buf);
     s->w = s->buf->width; s->h = s->buf->height;
 }
 EXPORT EGLBoolean eglQuerySurface(EGLDisplay d, EGLSurface surface, EGLint attr, EGLint *value) {
@@ -1760,7 +1855,7 @@ EXPORT EGLBoolean eglQuerySurface(EGLDisplay d, EGLSurface surface, EGLint attr,
     switch (attr) {
     case EGL_WIDTH: case EGL_HEIGHT:
         if (s->ewin) *value = attr == EGL_WIDTH ? s->ewin->width : s->ewin->height;
-        else if (s->kind == S_WINDOW && !s->buf) { int v = 0; s->win->query(s->win, attr == EGL_WIDTH ? 0 : 1, &v); *value = v; }
+        else if (s->kind == S_WINDOW && !s->buf) { int v = 0; win_slots(s->win)->query(s->win, attr == EGL_WIDTH ? 0 : 1, &v); *value = v; }
         else *value = attr == EGL_WIDTH ? s->w : s->h;
         return 1;
     case 0x3086: *value = 0x3084; return 1;     /* EGL_RENDER_BUFFER: EGL_BACK_BUFFER */
@@ -1834,6 +1929,13 @@ EXPORT EGLContext eglCreateContext(EGLDisplay d, EGLConfig cfg, EGLContext share
     struct ectx *sh = share, *c = calloc(1, sizeof(*c));
     if (!c) { t_err = EGL_BAD_ALLOC; return 0; }
     c->version = attr_of(attribs, 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, 1);
+    if (c->version >= 3 && solo() && host_es2()) {
+        /* no SwiftShader behind the bridge and a host with no GLES 3: the program asks again for 2 (as on any ES 2 phone) */
+        LOG("a GLES %d context is refused: the host renderer has GLES 2.0 only", c->version);
+        t_err = 0x3004 /* EGL_BAD_ATTRIBUTE */;
+        free(c);
+        return 0;
+    }
     c->dpy = d; c->cfg = cfg;
     c->g.p_align = c->g.u_align = 4;
     if (sh ? sh->bridged : (solo() || policy(c->version))) {
@@ -1937,6 +2039,9 @@ static void bridge_release(void) {
 EXPORT EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext context) {
     struct ectx *c = context;
     struct esurf *sd = draw, *sr = read;
+#ifdef AEMU_TIZEN
+    t_err = 0;      /* DALi asks eglGetError after a call that succeeded: an older call's error must not be its answer */
+#endif
     if (!c) {
         bridge_release(); ss_release(d);
         t_tbl = 0;
@@ -1955,6 +2060,9 @@ EXPORT EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read,
         struct esurf *od = T->draw, *orr = T->read;
         EGLint samples = 0;
         if (sd && !eglGetConfigAttrib(d, sd->cfg, 0x3031 /* EGL_SAMPLES */, &samples)) samples = 0;
+#ifdef AEMU_TIZEN
+        t_err = 0;      /* (DALi makes its window surface with no config, which Mali lets pass: that query is not its error) */
+#endif
         begin(T, OP_MAKE_CURRENT, 20, 20);
         put32(T, c->host); put32(T, sd ? sd->key : 0); put32(T, sd ? (uint32_t)sd->w : 0); put32(T, sd ? (uint32_t)sd->h : 0);
         put32(T, (uint32_t)(samples > 0 ? samples : 0));
@@ -2276,7 +2384,7 @@ EXPORT EGLBoolean eglSwapInterval(EGLDisplay d, EGLint interval) {
     struct ts *T = t_ts;
     if (T && T->ctx) {
         struct esurf *s = T->draw;
-        if (s && s->kind == S_WINDOW && s->win && s->win->setSwapInterval) s->win->setSwapInterval(s->win, interval < 0 ? 0 : interval);
+        if (s && s->kind == S_WINDOW && s->win && win_slots(s->win)->setSwapInterval) win_slots(s->win)->setSwapInterval(s->win, interval < 0 ? 0 : interval);
         return 1;
     }
     SSF(EGLBoolean, SwapInterval, (EGLDisplay, EGLint));
@@ -2372,7 +2480,7 @@ static EGLImageKHR own_image(struct ANativeWindowBuffer *b) {
     for (int i = 0; i < 256; i++) if (!g_img[i].img) { g_img[i].img = h; g_img[i].buf = b; g_img[i].host = 0; g_img[i].own = 1; ok = 1; break; }
     pthread_mutex_unlock(&g_lock);
     if (!ok) { free(h); t_err = EGL_BAD_ALLOC; return 0; }
-    b->common.incRef(&b->common);
+    buf_incref(b);
     return h;
 }
 /* 2026-12-11: SwiftShader keeps its images of a display in a red-black tree it does not lock; SurfaceFlinger (RenderEngine and the
@@ -2387,14 +2495,14 @@ EXPORT EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext context, EGLenum t
     }
     /* (no software renderer: a native buffer is only carried to the upload, whatever context - or none - the call names;
      * RenderEngine makes its images with EGL_NO_CONTEXT) */
-    if (solo() && target == 0x3140 /* EGL_NATIVE_BUFFER_ANDROID */ && buffer && !(c && !c->bridged)) return own_image(buffer);
+    if (solo() && target == 0x3140 /* EGL_NATIVE_BUFFER_ANDROID */ && buffer && !(c && !c->bridged)) return own_image(buf_view(buffer));
     if (c && c->bridged) {
         /* a bridged context's texture: the image is the host's, and only bridged contexts can use it */
         struct ts *T = t_ts;
         void *h = 0;
         uint32_t id = 0;
         /* (a native buffer is only carried: its pixels go to the host when a texture is bound to the image) */
-        if (target == 0x3140 /* EGL_NATIVE_BUFFER_ANDROID */ && buffer) return own_image(buffer);
+        if (target == 0x3140 /* EGL_NATIVE_BUFFER_ANDROID */ && buffer) return own_image(buf_view(buffer));
         if (target != 0x30B1 /* EGL_GL_TEXTURE_2D_KHR */ || !T || !T->ctx) { t_err = EGL_BAD_MATCH; return 0; }
         begin(T, OP_IMAGE_CREATE, 8, 8); put32(T, (uint32_t)(uintptr_t)buffer); put32(T, (uint32_t)attr_of(attribs, 0x30BC, 0));
         rsync(T);
@@ -2415,12 +2523,12 @@ EXPORT EGLImageKHR eglCreateImageKHR(EGLDisplay d, EGLContext context, EGLenum t
     }
     /* SwiftShader may decline a YUV buffer: the image is then ours, and only carries the buffer to the upload */
     if (!img && target == 0x3140 /* EGL_NATIVE_BUFFER_ANDROID */ && buffer &&
-        yuv_kind_of(buffer, buf_note((struct ANativeWindowBuffer *)buffer)))
-        return own_image(buffer);
+        yuv_kind_of(buf_view(buffer), buf_note(buf_view(buffer))))
+        return own_image(buf_view(buffer));
     if (img && target == 0x3140 /* EGL_NATIVE_BUFFER_ANDROID */) {
-        struct ANativeWindowBuffer *b = buffer;
+        struct ANativeWindowBuffer *b = buf_view(buffer);
         pthread_mutex_lock(&g_lock);
-        for (int i = 0; i < 256; i++) if (!g_img[i].img) { g_img[i].img = img; g_img[i].buf = b; g_img[i].host = 0; g_img[i].own = 0; b->common.incRef(&b->common); break; }
+        for (int i = 0; i < 256; i++) if (!g_img[i].img) { g_img[i].img = img; g_img[i].buf = b; g_img[i].host = 0; g_img[i].own = 0; buf_incref(b); break; }
         pthread_mutex_unlock(&g_lock);
     }
     return img;
@@ -2432,7 +2540,7 @@ EXPORT EGLBoolean eglDestroyImageKHR(EGLDisplay d, EGLImageKHR img) {
     int own = 0;
     for (int i = 0; i < 256; i++) if (g_img[i].img == img) { b = g_img[i].buf; host = g_img[i].host; own = g_img[i].own; g_img[i].img = 0; g_img[i].buf = 0; g_img[i].host = 0; g_img[i].own = 0; break; }
     pthread_mutex_unlock(&g_lock);
-    if (b) b->common.decRef(&b->common);
+    if (b) buf_decref(b);
     if (own) { free(img); return 1; }     /* (ours: nothing of SwiftShader's behind it) */
     if (host) {
         struct ts *T = ts_get();
@@ -2446,6 +2554,16 @@ EXPORT EGLBoolean eglDestroyImageKHR(EGLDisplay d, EGLImageKHR img) {
     EGLBoolean r = DestroyImageKHR(d, img);
     pthread_mutex_unlock(&g_ssimg);
     return r;
+}
+/* BGRA_8888 (HAL format 5: Android 17's mouse-cursor sprite) as tight RGBA rows, the order the host takes. Alpha is kept. */
+static uint8_t *bgra_to_rgba(const uint8_t *src, uint32_t w, uint32_t h, uint32_t stride) {
+    uint8_t *out = malloc((size_t)w * h * 4), *d = out;
+    if (!out) return 0;
+    for (uint32_t y = 0; y < h; y++) {
+        const uint8_t *s = src + (size_t)y * stride * 4;
+        for (uint32_t x = 0; x < w; x++, s += 4, d += 4) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = s[3]; }
+    }
+    return out;
 }
 static void image_upload(GLenum target, GLeglImageOES image) {
     struct ts *T = TS();
@@ -2461,7 +2579,7 @@ static void image_upload(GLenum target, GLeglImageOES image) {
      * buffer of its own under that number, shared by every context that binds it, and the pixels go there only
      * when the guest's memory changed - what a GPU context drew into it stays. */
     struct meta_note *note = buf_note(b);
-    int bpp = b->format == 1 || b->format == 2 ? 4 : b->format == 3 ? 3 : b->format == 4 ? 2 : 0;
+    int bpp = b->format == 1 || b->format == 2 || b->format == 5 ? 4 : b->format == 3 ? 3 : b->format == 4 ? 2 : 0;
     if (note && note->magic == META_NOTE && note->id) {
         uint64_t count = note->pad[0];
         begin(T, OP_IMAGE_BIND, 28, 28);
@@ -2483,6 +2601,16 @@ static void image_upload(GLenum target, GLeglImageOES image) {
         if (!bpp) return;
         uint8_t *px = buf_lock(b, 0);
         if (!px) return;
+        if (b->format == 5) {
+            uint8_t *rgba = bgra_to_rgba(px, w, h, (uint32_t)b->stride);
+            buf_unlock(b);
+            if (!rgba) return;
+            begin(T, OP_IMAGE_DATA, 36, 36 + BLOB(w * h * 4));
+            put64(T, note->id); put64(T, count); put32(T, w); put32(T, h); put32(T, w); put32(T, 1 /* RGBA_8888 */);
+            putblob(T, rgba, w * h * 4);
+            free(rgba);
+            return;
+        }
         uint32_t n = (uint32_t)b->stride * h * (uint32_t)bpp;
         begin(T, OP_IMAGE_DATA, 36, 36 + BLOB(n));
         put64(T, note->id); put64(T, count); put32(T, w); put32(T, h); put32(T, (uint32_t)b->stride); put32(T, (uint32_t)b->format);
@@ -2515,7 +2643,9 @@ static void image_upload(GLenum target, GLeglImageOES image) {
         buf_unlock(b);
         return;
     }
-    if (bpp != 4) {     /* RGB_565 / RGB_888 (a camera preview's window, say): widened to RGBA */
+    if (b->format == 5) {
+        if (!(tight = bgra_to_rgba(va, w, h, (uint32_t)b->stride))) { buf_unlock(b); return; }
+    } else if (bpp != 4) {     /* RGB_565 / RGB_888 (a camera preview's window, say): widened to RGBA */
         if (!(tight = malloc((size_t)w * h * 4))) { buf_unlock(b); return; }
         for (uint32_t y = 0; y < h; y++) {
             const uint8_t *s = va + (size_t)y * (uint32_t)b->stride * bpp;
@@ -2573,7 +2703,7 @@ static uint64_t image_sum(GLeglImageOES image, struct ANativeWindowBuffer **bo) 
     pthread_mutex_unlock(&g_lock);
     if (bo) *bo = b;
     if (!b) return 0;
-    int bpp = b->format == 1 || b->format == 2 ? 4 : b->format == 3 ? 3 : b->format == 4 ? 2 : 0;
+    int bpp = b->format == 1 || b->format == 2 || b->format == 5 ? 4 : b->format == 3 ? 3 : b->format == 4 ? 2 : 0;
     if (!bpp || b->height <= 0 || b->stride <= 0) return 0;
     uint8_t *px = buf_lock(b, 0);
     if (!px) return 0;

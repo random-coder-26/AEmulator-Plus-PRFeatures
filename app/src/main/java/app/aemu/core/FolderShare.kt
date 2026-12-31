@@ -275,7 +275,7 @@ internal class FolderShare(sdcard: File, private val stateFile: File, private va
 
         internal fun access(ctx: Context): Boolean = when {
             Build.VERSION.SDK_INT >= 30 -> Environment.isExternalStorageManager()
-            else -> ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            else -> androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         }
     }
 }

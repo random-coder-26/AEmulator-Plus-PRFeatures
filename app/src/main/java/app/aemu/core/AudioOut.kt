@@ -41,7 +41,7 @@ class AudioOut(
 
     @Synchronized
     fun start() {
-        if (thread?.isAlive == true) return
+        if (thread?.isAliveCompat == true) return
         if (!fifo.exists()) { log("audio: no channel"); return }
         stop = false
         thread = Thread({ pump() }, "aemu-audio").apply { isDaemon = true; start() }
@@ -86,7 +86,11 @@ class AudioOut(
             runCatching { Os.fcntlInt(ins.fd, 1031, PIPE_BYTES) }
             if (track == null) {
                 track = runCatching {
-                    AudioTrack.Builder()
+                    if (Compat.preOreo) legacyTrack(rate, maxOf(min, maxFrames * frameBytes)).also {
+                        curFrames = maxOf(startFrames, min / frameBytes)
+                        underruns = 0
+                        it.play()
+                    } else AudioTrack.Builder()
                         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                         .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
                         .setBufferSizeInBytes(maxOf(min, maxFrames * frameBytes))
@@ -113,7 +117,9 @@ class AudioOut(
                         var off = 0
                         val until = SystemClock.uptimeMillis() + 1000
                         while (off < n && !stop) {
-                            val w = t.write(buf, off, n - off, AudioTrack.WRITE_NON_BLOCKING)
+                            // write(byte[], .., mode) is API 23; the ByteBuffer form is API 21
+                            val w = if (Compat.sdk in 1 until 23) t.write(java.nio.ByteBuffer.wrap(buf, off, n - off), n - off, AudioTrack.WRITE_NON_BLOCKING)
+                                    else t.write(buf, off, n - off, AudioTrack.WRITE_NON_BLOCKING)
                             if (w > 0) off += w
                             else if (w < 0) { runCatching { t.release() }; track = null; break }
                             else if (SystemClock.uptimeMillis() > until) break
@@ -142,4 +148,11 @@ class AudioOut(
         const val START_BUFFER_MS = 60
         const val MAX_BUFFER_MS = 250
     }
+
+    /** AudioTrack.Builder's performance mode is API 26, the Builder itself 23. */
+    @Suppress("DEPRECATION")
+    private fun legacyTrack(rate: Int, bytes: Int): AudioTrack = AudioTrack(
+        android.media.AudioManager.STREAM_MUSIC, rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT,
+        bytes, AudioTrack.MODE_STREAM,
+    )
 }

@@ -25,8 +25,14 @@ internal object VendorBoot {
 
     private fun align(n: Long, page: Long) = (n + page - 1) / page * page
 
-    /** Reads only the header and the ramdisk out of [src] (a partition is padded to 64 MiB; none of that is loaded). */
-    fun read(src: RandomSource): Result? = runCatching {
+    /**
+     * Reads only the header and the ramdisk out of [src] (a partition is padded to 64 MiB; none of that is loaded).
+     * With [recovery] false (the default) the recovery fragment is left out, as it is only loaded when booting recovery. With
+     * [recovery] true ONLY the recovery fragment(s) are returned: that is what TWRP / OrangeFox of a vendor_boot device
+     * (Galaxy A55 and the like) keep their whole root file system in (system/bin/recovery, twres/, init.recovery.*.rc).
+     * A v3 image has no fragments; its one ramdisk is the recovery then.
+     */
+    fun read(src: RandomSource, recovery: Boolean = false): Result? = runCatching {
         val h = ByteBuffer.allocate(4096).also { src.read(0, it) }.array()
         if (!probe(h)) return null
         val bb = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN)
@@ -42,7 +48,8 @@ internal object VendorBoot {
 
         val entries = ArrayList<BootImage.CpioEntry>()
         var bootconfig: String? = null
-        val section = if (ramdiskSize > 0) bytes(ramStart, ramdiskSize) else ByteArray(0)
+        // only the fragments that are wanted are read: a recovery vendor_boot holds ~47 MiB of the one and ~17 MiB of the other
+        val section = if (ramdiskSize > 0 && (version < 4 || !recovery)) bytes(ramStart, ramdiskSize) else ByteArray(0)
         var tableEntries = 0
         if (version >= 4) {
             val tableSize = bb.getInt(2112).toLong() and 0xffffffffL
@@ -58,8 +65,9 @@ internal object VendorBoot {
                     val off = table.getInt(o + 4).toLong() and 0xffffffffL
                     val type = table.getInt(o + 8)
                     // the recovery fragment is only loaded when booting recovery
-                    if (type == TYPE_RECOVERY || size == 0L || off + size > section.size) continue
-                    unpack(section.copyOfRange(off.toInt(), (off + size).toInt()), entries)
+                    if ((type == TYPE_RECOVERY) != recovery || size == 0L || off + size > ramdiskSize) continue
+                    if (recovery) unpack(bytes(ramStart + off, size), entries)
+                    else unpack(section.copyOfRange(off.toInt(), (off + size).toInt()), entries)
                 }
             } else tableEntries = 0
             if (bcSize in 1..65536) {
@@ -68,7 +76,7 @@ internal object VendorBoot {
             }
         }
         // v3, or a v4 whose table is unusable: the whole section is one ramdisk
-        if (tableEntries == 0 && section.isNotEmpty()) unpack(section, entries)
+        if (tableEntries == 0 && ramdiskSize > 0) unpack(if (section.isNotEmpty()) section else bytes(ramStart, ramdiskSize), entries)
         Result(entries, bootconfig)
     }.getOrNull()
 
@@ -88,5 +96,19 @@ internal object VendorBoot {
             if (at != null) out[at] = e else { index[norm(e.name)] = out.size; out.add(e) }
         }
         return out
+    }
+}
+
+/** A [RandomSource] over a byte array already in memory (a picked image read for a partition import). */
+internal class BytesSource(private val data: ByteArray) : RandomSource {
+    override val size: Long get() = data.size.toLong()
+    override fun read(pos: Long, dst: java.nio.ByteBuffer) {
+        var p = pos
+        while (dst.hasRemaining()) {
+            if (p >= data.size) { while (dst.hasRemaining()) dst.put(0); return }
+            val n = minOf(dst.remaining().toLong(), data.size - p).toInt()
+            dst.put(data, p.toInt(), n)
+            p += n
+        }
     }
 }

@@ -202,8 +202,6 @@
     <string name="vs_recovery_install">Орнотуу…</string>
     <string name="vs_recovery_failed">Бул калыбына келтирүү образы эмес</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Ушул система образынын үстүнө дельта OTA образын орнотуу</string>
-    <string name="vs_ota_sub">Кадам-кадам жаңыртуу zip файлы. Бир нерсе өзгөртүлгөнгө чейин анын метамаалыматтары ушул системанын build.prop файлына салыштырылып текшерилет.</string>
     <string name="vs_ota_button">Орнотуу…</string>
     <string name="vs_ota_checking">OTA текшерилүүдө…</string>
     <string name="vs_ota_confirm_title">Бул OTA орнотулсунбу?</string>

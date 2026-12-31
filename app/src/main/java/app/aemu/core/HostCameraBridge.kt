@@ -60,10 +60,10 @@ class HostCameraBridge(private val ctx: Context, paths: VmPaths, private val ena
     private data class Controls(val fpsLo: Int, val fpsHi: Int, val zoom: Int, val flash: Int, val focus: Int, val ev: Int)
     private class StillResult(val bytes: ByteArray, val width: Int, val height: Int, val timestamp: Long)
 
-    private val manager: CameraManager? = ctx.getSystemService(CameraManager::class.java)
+    private val manager: CameraManager? = ctx.service(CameraManager::class.java)
     @Volatile private var active = false
     @Volatile private var foreground = false
-    private val clients = ConcurrentHashMap.newKeySet<LocalSocket>()
+    private val clients = Compat.keySet<LocalSocket>()
     private val sources = ConcurrentHashMap<Int, Source>()
     private val lenses by lazy { discover() }
     @Volatile private var resolved: List<ResolvedLens> = emptyList()
@@ -74,7 +74,7 @@ class HostCameraBridge(private val ctx: Context, paths: VmPaths, private val ena
         CameraProtocol.Info(l.caps.facing, resolvedFor(i)?.orientation?.takeIf { it in listOf(0, 90, 180, 270) } ?: l.caps.orientation)
     }
     // Metadata does not open a camera: keep it stable during a background VM boot.
-    private fun hostPermission() = ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    private fun hostPermission() = androidx.core.content.ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     /** The phone's camera permission is only needed while some guest camera takes its picture from a phone camera. */
     private fun needsHostCamera() = routes?.state()?.usesHostCamera(lenses.size) ?: true
     private fun exposed() = active && enabled() && (hostPermission() || !needsHostCamera())

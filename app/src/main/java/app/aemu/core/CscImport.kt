@@ -27,22 +27,30 @@ internal object CscImport {
     /** A real CSC is in place: sales_code.dat exists (the empty stub the app writes has none). */
     fun present(root: File) = File(root, "system/csc/sales_code.dat").isFile
 
-    /** Writes [files] (target path -> bytes, already under "system/csc/") into [root]; returns how many were written. */
-    fun apply(root: File, files: Map<String, ByteArray>): Int {
-        val base = File(root, "system/csc")
+    /**
+     * Writes [files] (target path -> file) into [root]; returns how many were written. A path must lie under "system/csc/", or be
+     * one of the other CSC data folders of a CSC update zip (see [CscPackage.systemExtra]); anything else is ignored.
+     */
+    fun apply(root: File, files: Map<String, File>): Int {
+        val rootDir = root.canonicalFile
+        val csc = File(root, "system/csc").canonicalFile
+        val system = File(root, "system").canonicalFile
         var written = 0
-        for ((path, bytes) in files) {
-            val f = File(root, path)
-            if (!f.canonicalPath.startsWith(base.canonicalPath + File.separator)) continue
+        val dirs = HashSet<File>()
+        for ((path, src) in files) {
+            val f = File(root, path).canonicalFile
+            val ok = f.path.startsWith(csc.path + File.separator) ||
+                (f.path.startsWith(system.path + File.separator) && CscPackage.systemExtra(path) != null)
+            if (!ok || !src.isFile) continue
             f.parentFile?.mkdirs()
             val tmp = File(f.parentFile, f.name + ".aemu-tmp")
-            tmp.writeBytes(bytes)
+            Files.copy(src.toPath(), tmp.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             f.setReadable(true, false)
+            var d = f.parentFile
+            while (d != null && d != rootDir && dirs.add(d)) { d.setReadable(true, false); d.setExecutable(true, false); d = d.parentFile }
             written++
         }
-        var d: File? = base
-        while (d != null && d != root) { d.setReadable(true, false); d.setExecutable(true, false); d = d.parentFile }
         return written
     }
 

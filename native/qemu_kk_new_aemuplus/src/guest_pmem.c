@@ -1,5 +1,5 @@
 /*
- * The PMEM driver's ioctls for the files that stand in for /dev/pmem*.
+ * The PMEM driver's and the GPU register window's (/dev/hw3d) ioctls for the files that stand in for those devices.
  *
  * Android 1.x-2.x SurfaceFlinger serves GPU surfaces from /dev/pmem_gpu0|1: a master heap, and sub-heaps made by opening
  * the device again and PMEM_CONNECT-ing the new descriptor to the master. Here the node is a regular file, so every open
@@ -9,6 +9,12 @@
  * No state is kept: the file behind the descriptor says everything, so dup, fork and descriptors received over binder
  * work without tracking. Not emulated: PMEM_MAP / PMEM_UNMAP do not hide anything, and the "physical" address is made
  * up, good only for code that hands it back to software.
+ *
+ * /dev/hw3d (the Qualcomm 3D core's register window, which SurfaceFlinger's GPUHardware keeps as one more heap) shares the
+ * 'p' magic: HW3D_GRANT_GPU / HW3D_REVOKE_GPU power the core on for a client's mapping of the registers and off again. There
+ * is no core, only the file, so both succeed and change nothing; GPUHardware then hands the GPU to a client as it does on a
+ * phone (SURFACE_TYPE_GPU surfaces come out of the PMEM heaps, with the layout the firmware's GL driver expects).
+ * HW3D_WAIT_IRQ, which the vendor driver (libhgl) uses to sleep until the core finishes, returns at once as no core runs.
  */
 #include "qemu/osdep.h"
 #include "qemu.h"
@@ -22,6 +28,9 @@
 #define PMEM_ALLOCATE       0x40047005u
 #define PMEM_CONNECT        0x40047006u
 #define PMEM_GET_TOTAL_SIZE 0x40047007u
+#define HW3D_REVOKE_GPU     0x40047008u
+#define HW3D_GRANT_GPU      0x40047009u
+#define HW3D_WAIT_IRQ       0x4004700au
 
 /*
  * A stand-in is any regular file. Its path is not checked: a name read back from /proc/self/fd can differ from the one
@@ -46,7 +55,7 @@ bool guest_pmem_ioctl(int fd, uint32_t cmd, abi_long arg, abi_long *ret)
     struct stat st, master;
     uint32_t size;
 
-    if (cmd < PMEM_GET_PHYS || cmd > PMEM_GET_TOTAL_SIZE) {
+    if (cmd < PMEM_GET_PHYS || cmd > HW3D_WAIT_IRQ) {
         return false;
     }
     if (!pmem_node(fd, &st)) {
@@ -78,6 +87,9 @@ bool guest_pmem_ioctl(int fd, uint32_t cmd, abi_long arg, abi_long *ret)
         *ret = put_region(arg, 0, size);
         break;
     case PMEM_ALLOCATE:  /* the file already has its size */
+    case HW3D_GRANT_GPU:  /* the argument is the client's mapping of the registers: nothing to power on */
+    case HW3D_REVOKE_GPU:
+    case HW3D_WAIT_IRQ:
         *ret = 0;
         break;
     default:  /* unreachable: the range was checked above */

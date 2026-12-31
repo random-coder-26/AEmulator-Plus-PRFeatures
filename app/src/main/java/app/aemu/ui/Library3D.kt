@@ -239,13 +239,27 @@ private fun eraOf(api: Int) = when {
 
 private fun skinColors(img: GuestImage): List<Color> {
     val s = (img.skin + " " + img.brand).lowercase()
+    val tag = img.skin.lowercase()
+    platformTagColors(img.skin)?.let { return it }
+    // tags the list view already colours: by the tag alone, ahead of the brand rules below
+    when {
+        tag == "desktop" -> return listOf(Color(0xFF00ACC1), Color(0xFF1A237E))
+        tag.startsWith("hyperos") -> return listOf(Color(0xFFFF8F00), Color(0xFF6D2A00))
+        tag.startsWith("one ui") -> return listOf(Color(0xFF1E88E5), Color(0xFF0D2B66))
+        tag.startsWith("coloros") || tag.startsWith("realme") -> return listOf(Color(0xFF2FD6A7), Color(0xFF0E7C68))
+        tag == "xos" || tag == "xui" || tag == "hios" -> return listOf(Color(0xFF39C8F0), Color(0xFF1765B5))
+        tag.startsWith("emui") -> return listOf(Color(0xFFFF5252), Color(0xFF9B0F1B))
+        tag.startsWith("funtouch") || tag.startsWith("originos") -> return listOf(Color(0xFF536DFE), Color(0xFF1A237E))
+        tag.startsWith("flyme") -> return listOf(Color(0xFF4FC3F7), Color(0xFF01579B))
+        tag.startsWith("cyanogen") || tag.startsWith("lineage") -> return listOf(Color(0xFF9CCC65), Color(0xFF33691E))
+    }
     return when {
         "touchwiz" in s || "samsung" in s -> listOf(Color(0xFF1E88E5), Color(0xFF0D2B66))
         "sense" in s || "htc" in s -> listOf(Color(0xFF43A047), Color(0xFF0B3D16))
         "miui" in s || "xiaomi" in s -> listOf(Color(0xFFFF8F00), Color(0xFF6D2A00))
         "sony" in s || "xperia" in s -> listOf(Color(0xFF8E24AA), Color(0xFF2A0B3D))
         "motorola" in s || "moto" in s -> listOf(Color(0xFFE53935), Color(0xFF4A0A0A))
-        "lg" in s -> listOf(Color(0xFFD81B60), Color(0xFF4A0A24))
+        "optimus ui" in s || "lg" in s -> listOf(Color(0xFFD81B60), Color(0xFF4A0A24))
         "glass" in s || "tv" in s || "wear" in s -> listOf(Color(0xFF78909C), Color(0xFF1C262B))
         img.api < 14 -> listOf(Color(0xFF7CB342), Color(0xFF111A08))           // Gingerbread green on black
         img.api < 21 -> listOf(Color(0xFF33B5E5), Color(0xFF02141B))           // Holo blue

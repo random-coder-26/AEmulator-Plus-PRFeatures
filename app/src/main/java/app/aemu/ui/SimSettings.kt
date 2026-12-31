@@ -44,7 +44,11 @@ private data class OperatorMenuEntry(val preset: OperatorPreset, val country: St
 @Composable
 internal fun SimSection(img: GuestImage, s: VmSettings, set: (VmSettings) -> Unit) {
     val ctx = LocalContext.current
-    val locale = LocalConfiguration.current.locales[0]
+    // Configuration.getLocales() is API 24+ (minSdk is 21): older phones crashed opening VM settings with NoSuchMethodError.
+    val locale = LocalConfiguration.current.let { c ->
+        @Suppress("DEPRECATION")
+        if (android.os.Build.VERSION.SDK_INT >= 24) c.locales[0] else c.locale
+    }
     val apns = remember(img.id, img.api) { SimApns.firmwareOperators(VmPaths(ctx, img.id).root, img.api) }
     val presets = remember(ctx, locale, apns) {
         val collator = Collator.getInstance(locale).apply { strength = Collator.SECONDARY }

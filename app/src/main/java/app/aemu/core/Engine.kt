@@ -43,7 +43,7 @@ fun isGuestElf32(root: java.io.File, program: String?): Boolean {
                     h[3] == 'F'.code.toByte() && h[4] == 1.toByte()
             }
         }.getOrDefault(false)
-        val t = java.nio.file.Files.readSymbolicLink(p).toString()
+        val t = FsLinks.read(p).toString()
         f = if (t.startsWith("/")) java.io.File(root, t.removePrefix("/")) else java.io.File(f.parentFile, t)
     }
     return false
@@ -64,9 +64,9 @@ enum class Engine(
     val qemu: String,
     /** formerly a variant with the guest mmap base moved off 0x40000000 (see [QemuFallback]); now the same file as [qemu] */
     val qemuXperiaPlay: String,
-    val binderd: String,
+    private val binderdName: String,
     val glserverd: String,
-    val runner: String,
+    private val runnerName: String,
     /** гостевая реализация EGL/GLES: имя в assets → имя в /system/lib/egl */
     val guestGles: String,
 ) {
@@ -75,9 +75,9 @@ enum class Engine(
         title = "Fallback for 2.x",
         qemu = ARM_TRANSLATOR,
         qemuXperiaPlay = ARM_TRANSLATOR,
-        binderd = "libbinderd_gb.so",
+        binderdName = "libbinderd_gb.so",
         glserverd = "libglserverd_gb.so",
-        runner = "libdhdrun_gb.so",
+        runnerName = "libdhdrun_gb.so",
         guestGles = "libGLES_dhd.so",
     ),
     KK(
@@ -85,9 +85,9 @@ enum class Engine(
         title = "Universal (2.2–7.x)",
         qemu = ARM_TRANSLATOR,
         qemuXperiaPlay = ARM_TRANSLATOR,
-        binderd = "libbinderd_kk.so",
+        binderdName = "libbinderd_aemuplus.so",
         glserverd = "libglserverd_kk.so",
-        runner = "libdhdrun_kk.so",
+        runnerName = "libdhdrun_aemuplus.so",
         guestGles = "libGLES.so",
     ),
     /** arm64 firmware on an arm64 phone: the guest's own code runs natively (native/guest64), no translator. */
@@ -96,11 +96,14 @@ enum class Engine(
         title = "Native arm64",
         qemu = "",      // per Android generation: see Kernel64
         qemuXperiaPlay = "",
-        binderd = "",
+        binderdName = "",
         glserverd = "",
-        runner = "",
+        runnerName = "",
         guestGles = "",
     );
+
+    val binderd: String get() = Compat.hostBinary(binderdName)
+    val runner: String get() = Compat.hostBinary(runnerName)
 
     /**
      * Standalone GL server for this host GPU. On Mali the server must not put an app's ES2+ context into the share

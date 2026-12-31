@@ -51,4 +51,14 @@ class SplashNamesTest {
         assertEquals(SplashScreens.FIRMWARE_SPLASH, SplashScreens.firmwareChoice(mapOf("splash" to 3, "logo" to 2)))
         assertEquals(SplashScreens.FIRMWARE_SPLASH, SplashScreens.firmwareChoice(mapOf("logo" to 3, "splash" to 3)))
     }
+
+    // Added for AEmulator Plus (2026-12-28): boot_logo.img (GT-N9300 HTM_N9300, a 320x480 BMP) is the firmware's logo
+    @Test fun bootLogoIsTheLogoFamily() {
+        for (n in listOf("boot_logo.img", "bootlogo.bin", "BOOT_LOGO.IMG", "boot_logo.bmp")) {
+            assertTrue(n, SplashScreens.isSplashName(n))
+            assertEquals(n, "logo", SplashScreens.family(n))
+        }
+        assertEquals(2, SplashScreens.rank("boot_logo.img"))
+        for (n in listOf("boot_logos.img", "boot_splashy.img", "boot_logo.xml", "myboot_logo.img")) assertFalse(n, SplashScreens.isSplashName(n))
+    }
 }

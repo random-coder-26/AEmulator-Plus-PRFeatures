@@ -88,7 +88,7 @@ internal object BootAnimationSource {
             Files.delete(destPath)
         }
         dest.parentFile?.mkdirs()
-        Files.createSymbolicLink(destPath, Paths.get(dest.parentFile!!.toPath().relativize(src.toPath()).toString()))
+        FsLinks.symlink(destPath, Paths.get(dest.parentFile!!.toPath().relativize(src.toPath()).toString()))
         val rel = src.relativeTo(root).path
         log("boot animation: the firmware's $rel is linked as ${dest.relativeTo(root).path} (BootAnimation reads only /oem, /product and /system media; without it the AOSP animation is drawn)")
         return rel
@@ -99,7 +99,7 @@ internal object BootAnimationSource {
         val out = ArrayList<String>()
         for (f in standardPlaces(root)) {
             val rel = f.relativeTo(root).path
-            val link = if (isLink(f)) " -> " + runCatching { Files.readSymbolicLink(f.toPath()) }.getOrNull() else ""
+            val link = if (isLink(f)) " -> " + runCatching { FsLinks.read(f.toPath()) }.getOrNull() else ""
             out += "$rel: " + (if (usable(f)) "${f.length()} bytes$link" else if (isLink(f)) "broken link$link" else "missing")
         }
         val found = find(root)

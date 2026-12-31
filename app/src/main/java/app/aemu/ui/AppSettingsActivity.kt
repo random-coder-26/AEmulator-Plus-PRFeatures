@@ -129,6 +129,7 @@ private fun AppSettings(onBack: () -> Unit, onRestyle: () -> Unit) {
     var accent by remember { mutableStateOf(AppPrefs.accentColor(ctx)) }
     var accentDialog by remember { mutableStateOf(false) }
     var hostUi by remember { mutableStateOf(AppPrefs.hostUiOptions(ctx)) }
+    var perf by remember { mutableStateOf(AppPrefs.perfOverlay(ctx)) }
     val scope = rememberCoroutineScope()
     var autoUpdates by remember { mutableStateOf(AppPrefs.autoCheckUpdates(ctx)) }
     var library3d by remember { mutableStateOf(AppPrefs.library3d(ctx)) }
@@ -297,6 +298,15 @@ private fun AppSettings(onBack: () -> Unit, onRestyle: () -> Unit) {
                         Toggle(stringResource(R.string.as_dynamic), stringResource(R.string.as_dynamic_sub), dynamic) {
                             dynamic = it; AppPrefs.setDynamicColor(ctx, it)
                         }
+                    }
+                }
+            }
+
+            item {
+                Section(stringResource(R.string.perf_title), stringResource(R.string.perf_global_sub)) {
+                    PerfOverlaySetting(perf.mode, perf.items, followsDefault = false) { mode, items ->
+                        perf = app.aemu.core.PerfConfig(mode ?: app.aemu.core.PerfMode.OFF, items)
+                        AppPrefs.setPerfOverlay(ctx, perf)
                     }
                 }
             }

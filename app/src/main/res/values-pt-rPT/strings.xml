@@ -185,8 +185,6 @@
     <string name="m_save_logs_ok">Registos guardados: %1$s</string>
     <string name="m_save_logs_fail">Não foi possível guardar os registos: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Instalar uma imagem OTA delta sobre esta imagem de sistema</string>
-    <string name="vs_ota_sub">Um zip de atualização incremental. Os seus metadados são comparados com o build.prop deste sistema antes de qualquer alteração.</string>
     <string name="vs_ota_button">Instalar…</string>
     <string name="vs_ota_checking">A verificar a OTA…</string>
     <string name="vs_ota_confirm_title">Instalar esta OTA?</string>

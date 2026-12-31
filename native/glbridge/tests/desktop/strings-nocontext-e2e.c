@@ -24,7 +24,11 @@ int main(int argc, char **argv) {
     char *v = host_string(T, 0x1F00, NIL), *r = host_string(T, 0x1F01, NIL), *ver = host_string(T, 0x1F02, NIL);
     char *glsl = host_string(T, 0x8B8C, NIL), *ext = host_string(T, 0x1F03, NIL);
     printf("vendor=[%s] renderer=[%s]\nversion=[%s]\nglsl=[%s]\n", v ? v : "(null)", r ? r : "(null)", ver ? ver : "(null)", glsl ? glsl : "(null)");
-    CHECK(v && v[0]); CHECK(r && r[0]); CHECK(ver && !strncmp(ver, "OpenGL ES 3.", 12)); CHECK(glsl && !strncmp(glsl, "OpenGL ES GLSL ES 3.", 20)); CHECK(ext != 0);
+    int es2 = (T->caps & AEMU_CAP_ES2_HOST) != 0;        /* (a GPU with no GLES 3: the guest is told 2.0 / GLSL 1.00) */
+    CHECK(v && v[0]); CHECK(r && r[0]);
+    CHECK(ver && !strncmp(ver, es2 ? "OpenGL ES 2.0" : "OpenGL ES 3.", es2 ? 13 : 12));
+    CHECK(glsl && !strncmp(glsl, es2 ? "OpenGL ES GLSL ES 1." : "OpenGL ES GLSL ES 3.", 20));
+    CHECK(ext != 0);
     if (want_v) CHECK(v && !strcmp(v, want_v));
     if (want_r) CHECK(r && !strcmp(r, want_r));
     if (!want_r) CHECK(r && !strstr(r, "Mali-T760"));      /* (the invented default the first patch had) */

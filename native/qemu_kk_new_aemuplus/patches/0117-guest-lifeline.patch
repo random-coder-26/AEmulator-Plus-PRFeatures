@@ -1,0 +1,32 @@
+Exit with the owning app process (see src/guest_lifeline.c).
+
+--- a/linux-user/main.c	2026-12-27 08:57:50.890647728 +0000
++++ b/linux-user/main.c	2026-12-27 08:57:50.904899233 +0000
+@@ -56,6 +56,7 @@
+ #include "loader.h"
+ #include "user-mmap.h"
+ #include "accel/tcg/perf.h"
++#include "guest_lifeline.h"
+ #include "guest_script.h"
+ #include "guest_fwinit.h"
+ #include "guest_selinux.h"
+@@ -1204,6 +1205,9 @@
+     qemu_semihosting_guestfd_init();
+ #endif
+ 
++    /* once per exec; forks are covered by pthread_atfork */
++    guest_lifeline_start();
++
+     cpu_loop(env);
+     /* never exits */
+     return 0;
+--- a/linux-user/meson.build	2026-12-27 08:57:50.892774298 +0000
++++ b/linux-user/meson.build	2026-12-27 08:57:50.905009366 +0000
+@@ -28,6 +28,7 @@
+   'guest_input.c',
+   'guest_pmem.c',
+   'guest_kill.c',
++  'guest_lifeline.c',
+   'guest_net.c',
+   'guest_oom.c',
+   'guest_pagelog.c',

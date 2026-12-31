@@ -2,20 +2,19 @@ package app.aemu.core
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.os.VibrationEffect
 import android.os.Vibrator
 import java.io.DataInputStream
 import java.io.File
 
 /** Guest patterns stay in VibratorService; each on/off reaches the host motor. */
 class VibrationBridge(ctx: Context, paths: VmPaths, enabled: () -> Boolean, private val log: (String) -> Unit) {
-    private val vibrator = ctx.getSystemService(Vibrator::class.java)
+    private val vibrator = ctx.service(Vibrator::class.java)
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
     private val controller = VibrationController(enabled,
         { vibrator?.hasVibrator() == true },
-        { duration -> vibrator?.vibrate(VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE), attributes) },
+        { duration -> vibrator?.oneShot(duration, attributes) },
         { vibrator?.cancel() })
     private val server = UnixServer(File(paths.root, "dev/aemu_vibrator"), "vibration") { client ->
         client.soTimeout = 500

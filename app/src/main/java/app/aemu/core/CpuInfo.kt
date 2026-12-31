@@ -1,15 +1,12 @@
 package app.aemu.core
 
-import android.os.Build
 import java.io.File
 
 object CpuInfo {
     /**
      * True if host is running on a 64-bit CPU.
      */
-    val is64Bit: Boolean by lazy {
-        Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
-    }
+    val is64Bit: Boolean get() = HostAbi.is64
 
     /**
      * Added for AEmulator Plus (2026-12-04). The ARMv8 extensions the phone's CPU has, from the "Features" line of the host's
@@ -26,12 +23,12 @@ object CpuInfo {
     }
 
     /** "lse=no lrcpc=no lrcpc2=no" for the log, or null when the host's features are unknown. */
-    fun isaSummary(): String? = hostFeatures?.let { f ->
+    fun isaSummary(): String? = if (!HostAbi.is64) null else hostFeatures?.let { f ->
         fun yn(b: Boolean) = if (b) "yes" else "no"
         "lse=${yn("atomics" in f)} lrcpc=${yn("lrcpc" in f)} lrcpc2=${yn("ilrcpc" in f)}"
     }
 
     /** True when the host CPU lacks FEAT_LSE or FEAT_LRCPC (so an ARMv8.2-built guest needs the runner's instruction emulation). */
-    fun lacksArmv82Atomics(): Boolean = hostFeatures?.let { "atomics" !in it || "lrcpc" !in it } ?: false
+    fun lacksArmv82Atomics(): Boolean = HostAbi.is64 && hostFeatures?.let { "atomics" !in it || "lrcpc" !in it } ?: false
 }
 

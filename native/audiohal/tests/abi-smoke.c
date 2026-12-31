@@ -20,8 +20,14 @@ static int same(const char *a, const char *b) { while (*a && *a == *b) { a++; b+
 static const char *slot_name = "/aemu.audio.slot";   /* файл подсказки читается всегда (см. slot_shift()) */
 static const char *slot_text;                        /* содержимое: пусто = сдвига нет */
 static int slot_opens;
+/* Added for AEmulator Plus (2026-12-29): /dev/aemu_voice_ctl, where the HAL reports set_mode / set_voice_volume to the app */
+#define VOICE_FD 10
+static int voice_opens, voice_flags, voice_closes, voice_refused;
+static char voice_buf[64];
+static unsigned voice_len;
 int open(const char *p, int flags, ...) {
     if (slot_name && same(p, slot_name)) { slot_opens++; return SLOT_FD; }
+    if (same(p, "/dev/aemu_voice_ctl")) { voice_opens++; voice_flags = flags; return voice_refused ? -1 : VOICE_FD; }
     opens++; open_flags = flags; return 7;
 }
 /* Микрофонный канал: сокет 9, приложение-хост отвечает тишиной или данными из mic_payload. */
@@ -34,6 +40,11 @@ static unsigned char mic_payload[64];
 static long mic_pending;
 long write(int fd, const void *buf, unsigned long n) {
     if (fd == 7) return (long)n;
+    if (fd == VOICE_FD) {
+        for (unsigned long i = 0; i < n && voice_len < sizeof(voice_buf) - 1; i++) voice_buf[voice_len++] = ((const char *)buf)[i];
+        voice_buf[voice_len] = 0;
+        return (long)n;
+    }
     if (fd == MIC_FD && n <= sizeof(mic_header)) {
         for (unsigned long i = 0; i < n; i++) mic_header[i] = ((const unsigned char *)buf)[i];
         mic_header_len = (long)n;
@@ -63,7 +74,7 @@ int connect(int fd, const void *addr, unsigned len) {
     if (mic_refused) { test_errno = ECONNREFUSED; return -1; }
     return 0;
 }
-int close(int fd) { if (fd == 7) closes++; if (fd == MIC_FD) mic_closes++; return 0; }
+int close(int fd) { if (fd == VOICE_FD) voice_closes++; if (fd == 7) closes++; if (fd == MIC_FD) mic_closes++; return 0; }
 int usleep(unsigned long us) { (void)us; return 0; }
 __attribute__((naked)) static long raw(long n, long a, long b, long c) {
     __asm__ volatile("push {r7}; mov r7,r0; mov r0,r1; mov r1,r2; mov r2,r3; svc #0; pop {r7}; bx lr");
@@ -249,6 +260,22 @@ static int test_main(void) {
     CHECK(shifted_device(12) == 0);
     aemu_slot_shift = AEMU_SLOT_SHIFT;
 #endif
+    /* Added for AEmulator Plus (2026-12-29): the voice-call state goes to the app, one line per event, never blocking the guest */
+    voice_len = 0; voice_buf[0] = 0;
+    CHECK(dev->set_mode(dev, 2) == 0);
+    CHECK(same(voice_buf, "mode 2\n") && voice_opens == 1 && voice_closes == 1);
+    CHECK((voice_flags & 1) && !(voice_flags & O_RDWR) && (voice_flags & O_NONBLOCK));   /* O_WRONLY | O_NONBLOCK */
+    voice_len = 0; voice_buf[0] = 0;
+    CHECK(dev->set_mode(dev, 0) == 0 && same(voice_buf, "mode 0\n"));
+    voice_len = 0; voice_buf[0] = 0;
+    CHECK(dev->set_voice_volume(dev, 0.5f) == 0 && same(voice_buf, "voice 3f000000\n"));
+    voice_len = 0; voice_buf[0] = 0;
+    CHECK(dev->set_voice_volume(dev, 1.0f) == 0 && same(voice_buf, "voice 3f800000\n"));
+    /* the app is not listening (old app, FIFO gone): open fails, nothing is written, the guest is not told anything went wrong */
+    voice_refused = 1; voice_len = 0; voice_buf[0] = 0;
+    CHECK(dev->set_mode(dev, 2) == 0 && voice_len == 0);
+    CHECK(dev->set_voice_volume(dev, 0.25f) == 0 && voice_len == 0);
+    voice_refused = 0;
 #ifdef AEMU_SLOTFILE
     /* Сдвиг из файла подсказки: прошивка зовёт open_output_stream по смещению 116 */
     slot_text = "116";

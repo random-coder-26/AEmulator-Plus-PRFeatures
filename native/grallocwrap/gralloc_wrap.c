@@ -293,9 +293,10 @@ static int d_alloc(struct alloc_device *d, int w, int h, int format, int usage, 
         m->usage |= (uint32_t)fb;
 #endif
         (void)fb;
-        /* the buffer's number, by which the GLES bridge's host side knows it (one allocator process hands them out) */
+        /* the buffer's number, by which the GLES bridge's host side knows it. The process id is part of it: on 6.0 a program may
+         * allocate in its own process, and two processes counting from 1 would name each other's host buffers */
         static uint64_t next_id;
-        m->id = __atomic_add_fetch(&next_id, 1, __ATOMIC_RELAXED);
+        m->id = ((uint64_t)(uint32_t)getpid() << 32) | (uint32_t)__atomic_add_fetch(&next_id, 1, __ATOMIC_RELAXED);
     }
     return e;
 #else

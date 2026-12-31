@@ -16,7 +16,7 @@ AEmulator Plus boots a real Android 1.0–17 system image straight from a firmwa
 
 ## Features
 
-- Import almost any firmware format: Android-x86 `.iso`, QEMU `.qcow2` disk images, CWM/TWRP ZIP, Samsung Odin `.tar.md5`, Google factory `.tgz`, `system.img`, OTA `system.new.dat.br`, Motorola `.sbf`, sparse images, EDL images, Spreadtrum `.pac`, HTC `.nbh`, HTC `RUU.exe`, and many other formats
+- Import almost any firmware format: Android-x86 `.iso`, QEMU `.qcow2` disk images, CWM/TWRP ZIP, Samsung Odin `.tar.md5`, Google factory `.tgz`, `system.img`, OTA `system.new.dat.br`, Motorola `.sbf`, sparse images, EDL images, Spreadtrum `.pac`, HTC `.nbh`, HTC `RUU.exe`, K4 `.skw`, and many other formats
 - **Firefox OS (B2G)** images from a vendor `update.zip` (tested against the ZTE Open): booted through the framework-less path with Gecko as the only program, with an emulated radio (SIM status, incoming calls and messages, signal), see [docs/firefox-os.md](docs/firefox-os.md) (not yet run on a device)
 - **KaiOS 3 (Nokia 2780 Flip and similar)** images are recognised and imported, with a boot of their own (Treble HALs, then Gecko and api-daemon), a 240x320 screen and a keypad strip, see [docs/kaios.md](docs/kaios.md) (not built or run on a device)
 - **Ubuntu Touch (UBports / Halium)** images are recognised and imported; armhf (16.04) ones get a boot that runs Unity8 on Mir (shown on a PC; not interactive, not built or run in the app), see [docs/ubuntu-touch.md](docs/ubuntu-touch.md) (the chain was run on a PC; the app was not built or run on a device)
@@ -25,6 +25,7 @@ AEmulator Plus boots a real Android 1.0–17 system image straight from a firmwa
 - **Emulated GPS**: the guest gets a real GPS receiver (a HAL its own location service loads: satellites, NMEA, no mock flag) that you control while it runs — type coordinates, paste a map link, pick a point on a built-in map (offline outlines, optional street tiles) or let the position walk, ride or drive along a heading. See [docs/emulated-gps.md](docs/emulated-gps.md).
 - **Host hardware codecs** (optional, experimental): the guest's video decoders and encoders (H.264, H.265, VP8, VP9, AV1, MPEG-4, H.263) and audio codecs (AAC, MP3, FLAC, Opus) run on the phone's hardware codecs instead of slow software ones, through an OpenMAX plugin the guest's own codec service loads (Android 8–16 guests that run an OMX codec service). See [docs/emulated-codec.md](docs/emulated-codec.md).
 - **Editable on-screen gamepad**: the Gamepad input method draws controls you design yourself — add, move, resize and remove buttons, a D-pad and analog sticks, set their opacity, bind each to a gamepad button, a keyboard key or a point of the screen, keep several profiles, pick one per machine, and import / export them as files.
+- **Import from clipboard**: copy a firmware download link or a git repository (a device dump such as `https://dumps.tadiphone.dev/dumps/<brand>/<device>/tree/?h=<branch>`), then “+” › Import from clipboard. Links are downloaded the way the catalog does; a repository’s branch is cloned and its boot, recovery, system, vendor, product … partitions are imported as one machine (no Git LFS)
 - Shared memory-card folder for APKs, music and photos
 - **VM screen themes and theme editor**: the navigation bar and the frame around the guest screen follow a theme — Original, Sunset, Gingerbread 2.x, Honeycomb 3.x, Holo 4.x or Lollipop 5.x — or your own, made in an editor with a live preview (key shapes and size, bar/key/pressed/frame colours, glow and halo, floating or flat bar, frame picture, rounded screen corners). Themes can be shared as `.aetheme` files. App settings › Appearance › VM screen theme.
 - **Simulate foldable screen posture**: fold and unfold VM displays across Unfolded (Flat), Half-opened (Flex), and Folded (Closed) postures with synchronized device skins and Android `device_state` posture updates
@@ -41,9 +42,19 @@ AEmulator Plus boots a real Android 1.0–17 system image straight from a firmwa
 
 ## Requirements
 
-- Android 8.0+ on a 64-bit ARM phone (arm64-v8a)
+- Android 5.0+ (before 8.0: OpenGL ES through the open GPU bridge, no Vulkan; needs an OpenGL ES 3.0 phone; not yet tested on a device) on a 64-bit ARM phone (arm64-v8a), or on a 32-bit ARM phone (armeabi-v7a; see [32-bit phones](#32-bit-arm-phones-armeabi-v7a) below)
 - About 1–3 GB of free space per firmware
 - A Snapdragon SoC is recommended, due to several issues with Mali GPUs
+
+## 32-bit ARM phones (armeabi-v7a)
+
+The APK also carries the ARMv7-A engines. On a phone with no 64-bit ABI (`Build.SUPPORTED_64_BIT_ABIS` is empty, which includes a 64-bit SoC running a 32-bit-only Android):
+
+- Android 1.0 - 4.4 firmware, and x86-32 firmware up to Android 7.x, runs on the universal engine (QEMU 8.2.4 TCG translators built for ARMv7-A).
+- Firmware of Android 5.0 - 17 that has **only a 32-bit side** (no `lib64`, no `app_process64`) runs on the native32 engine (`native/guest32`): its own ARM programs run on the phone's CPU, no translator. It needs `CONFIG_SECCOMP_FILTER` in the phone's kernel; the log says so when it is missing.
+- arm64, x86-64 and Android 8.0+ x86 firmware, and any firmware with a 64-bit side, cannot run; the start fails with the reason.
+- The GPU bridge (OpenGL ES and Vulkan), SELinux daemon, emulated VPN and native archive library are built for ARMv7-A (`sh native/arm32/build.sh`). Not yet run on a 32-bit phone.
+- Still arm64 only: Windows Phone 8, the legacy 2.x engine and the closed GL servers (no source).
 
 ## Build from source
 
@@ -63,14 +74,15 @@ This is a modified fork of [uxazu/AEmulator](https://github.com/uxazu/AEmulator)
 ### Contributors 
 #### Significant contributors - co-developers - huge thanks!
 - @random-coder-26
-- @opuadm
 #### Other contributors 
-- @RYuhMine - ZTE MMI images support, Wear SDK build fixes, ro.hardware value changer
-- @afonsocarolas - configurable emulated SIM cards, Wi-Fi, Portuguese (Portugal) translation, .sin and .ftf files importer, camera improvements, 3D UI and device skins
-- @felipevidal640-hue - Microphone support
-- @power690 - host battery reporter improvements, host resolution setting fix, boot card never minimizing on native engine fix
-- @TwrpGuy - massive help with maintaining the ROM catalog and uploads to it
-- RVM on Telegram - improvements to Mali GPU support, fixes for Samsung Behold II
+- @RYuhMine 
+- @afonsocarolas
+- @felipevidal640-hue 
+- @power690
+- @opuadm
+- windowsaa
+- TwrpGuy
+- RVM
 
 ## Links
 
@@ -79,6 +91,8 @@ This is a modified fork of [uxazu/AEmulator](https://github.com/uxazu/AEmulator)
 - AEmulator-Sunset (huge credits for many features): [drel4/AEmulator-Sunset](https://github.com/drel4/AEmulator-Sunset)
 - Author: [somerandomusername2](https://github.com/somerandomusernam2)
 - Original author: [t.me/istratiit_ech](https://t.me/istratiit_ech)
+
+- Official Telegram group: [t.me/aemulatorplus](https://t.me/aemulatorplus)
 
 ## License
 

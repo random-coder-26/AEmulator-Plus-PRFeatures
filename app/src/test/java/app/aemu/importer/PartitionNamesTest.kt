@@ -95,4 +95,16 @@ class PartitionNamesTest {
         for (n in listOf("system.img", "x/recovery_stable-channel.bin", "disk.raw", "dump", "DISK.IMG")) assertTrue(n, PartitionNames.isDiskImageName(n))
         for (n in listOf("fw.zip", "system.new.dat", "system.new.dat.br", "live.iso", "system.sin", "a.tar", "a.7z")) assertFalse(n, PartitionNames.isDiskImageName(n))
     }
+
+    // Added for AEmulator Plus (2026-12-28): Spreadtrum "prod" builds (GT-N9300 HTM_N9300) name the images boot_prod / recovery_prod
+    @Test fun prodBuildBootAndRecovery() {
+        assertTrue(PartitionNames.isBoot("boot_prod.img"))
+        assertTrue(PartitionNames.isBoot("BOOT_PROD.IMG"))
+        assertTrue(PartitionNames.isRecovery("recovery_prod.img"))
+        assertFalse(PartitionNames.isBoot("recovery_prod.img"))
+        assertFalse(PartitionNames.isRecovery("boot_prod.img"))
+        for (n in listOf("boot_prod", "boot_prod.bin", "recovery_prodx.img", "system_prod.img")) {
+            assertFalse(n, PartitionNames.isBoot(n)); assertFalse(n, PartitionNames.isRecovery(n))
+        }
+    }
 }

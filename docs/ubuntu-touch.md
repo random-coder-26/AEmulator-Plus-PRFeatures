@@ -255,3 +255,65 @@ Reproduced on a PC. The rootfs's `/data` is a link to `android/data`, which noth
 creates the link's target. With it, on the PC: "Get started", the tutorial, the top swipe (panel), the long left swipe (application drawer).
 `GuestScreen.edgeAssist` moves a touch that starts near an edge onto it (not tried on a phone). Starting apps from the drawer is not done:
 there is no Upstart.
+
+## Eighth run on the phone, 2026-12-24: `wizard-has-run` written empty
+
+`/android/data` existed, and "Get started" created `wizard-has-run` with 0 bytes. Unity8 writes it with `QFile::copy` of the framework file, and
+Qt puts the copy in place with `link()`, which Android refuses an app: the copy failed, the wizard stayed "active", no launcher and no
+tutorial. Reproduced on a PC by refusing `link`; `evdevid.c` now copies when a link is refused. Checked there (tutorial and launcher appear,
+file has its contents) and `ln` under the real translator. Not yet run on the phone.
+
+## Starting apps (2026-12-26)
+
+Unity8 starts apps through Upstart. `writeAppLauncher` writes the job files and `apps.sh` (service `ut_apps`: cgstub.py, then
+`upstart --user`). Needed for it to work under the translator, all in `evdevid.c`: `SO_PEERCRED` of a same-app peer reported as the guest's
+user (Upstart rejected every client), `waitid(WNOHANG)` zeroed when there is nothing to report (the translator returns stack contents;
+Upstart aborted), and `connect` to cgmanager sent to cgstub.py (without cgmanager Unity8 segfaults on a launch). Unity8 and apps need
+Mir's client socket; Unity8 gets the variables through `/usr/bin/env`.
+
+Checked on a PC: tapping System Settings in the drawer opens it (qemu-arm); Upstart, a launch request, the job and cgstub.py under the real
+`libqemu_aemuplus_arm.so`. Not run: Unity8 with apps under that translator, anything on a phone. Only deb apps (those with a
+`/usr/share/applications` desktop file); click apps are not registered. Only System Settings was tried.
+
+## Ninth run on the phone, 2026-12-26: `wizard-has-run` still empty, no "hard link refused"
+
+Same picture (wallpaper and panel, no launcher); the marker was 0 bytes and the shim's `link()` wrapper never spoke. glibc 2.23 has no
+`renameat2()`, so Qt 5.12 calls it (and perhaps `link`/`linkat`) through `syscall()`. `evdevid.c` now wraps `syscall()` for those three numbers
+(ARM 9, 330, 382): refused or not implemented, a link becomes an exclusive copy and `renameat2(RENAME_NOREPLACE)` an exclusive copy plus the
+removal of the old name. Each failing call is logged once ("syscall N failed: ..."). Built; not run on a phone. If the marker is still empty,
+the log lines `syscall ... failed` / `... refused, copying instead` in `ut_unity8.log` say which call Qt really uses.
+
+Tenth run on the phone, 2026-12-26 16:49: the fallback ran ("hard link refused, copying instead") and `wizard-has-run` was still 0 bytes. Qt
+flushes its temporary file after `link()`; a hard link shares the inode so it gets the data, a copy made at link time did not. A refused link
+of a `qt_temp.*` file is now a move (exclusive placeholder, then `rename`), so Qt's open descriptor writes into the file in its final place.
+Not run on a phone.
+
+Eleventh run, 2026-12-26 16:54: still empty after the move. The marker may not come from a refused link at all. `evdevid.c` now traces (300 lines
+per process, `aemu-preload[pid unity8]: trace ...` in ut_unity8.log) every open, write, close (with the size), rename, link, unlink of
+`wizard-has-run` and `qt_temp.*`, and the first use of each `syscall()` number.
+
+## Twelfth run, 2026-12-26: the marker is filled in from the app
+
+Read off the Fairphone 2 16.04 image: `libWizard-qml.so` copies `/usr/share/click/frameworks/current` (42 bytes: `Base-Name: ubuntu-sdk`,
+`Base-Version: 16.04`) to `wizard-has-run` with `QFile::copy`, and that copy came out empty on the phone three runs in a row, whatever the shim did
+with `link`/`linkat`/`syscall`. Not fought any more at that level: `GuestVm` watches the two homes while Unity8 runs, and a marker seen empty twice,
+a second apart, is given the framework file's content (`UbuntuTouch.fillEmptyMarker`) and Unity8 is restarted once to read it. `prepareHomes`
+fills an empty marker at start instead of deleting it (the setup used to run again at every start). Not built or run on a phone.
+
+## Thirteenth run, 2026-12-26 17:05: marker filled, home screen reached, apps get no window
+
+`wizard-has-run` was 42 bytes (the filling worked), Unity8 showed the tutorial and the launcher. Tapping an app made qtmir create the
+Application and a placeholder, never a surface: "Unable to find job 'application-legacy': ... The name com.ubuntu.Upstart was not provided by any
+.service files". Upstart (`/sbin/upstart --user`) was alive and `initctl notify-dbus-address` had succeeded; libubuntu-app-launch reads no
+UPSTART_SESSION (only the session bus), and Upstart's binary imports `dbus_bus_register` and `dbus_bus_request_name`, so the name should be
+owned. `apps.sh` now looks at the name every 5 s (`dbus-send ... NameHasOwner`), logs what is on the bus (`ListNames`) when it is missing, and tells
+Upstart the address again. The result is in `ut_apps.log` ("apps: com.ubuntu.Upstart is owned..." / "is NOT on the session bus"). Not run.
+
+Fourteenth run, 2026-12-26 17:13: the name check ran but `dbus-send` was not found (no PATH in the service); `apps.sh` now sets PATH and uses /usr/bin/dbus-send. `initctl notify-dbus-address` returned without an error every time it was repeated.
+
+Fourteenth run, 17:13: the check itself failed ("dbus-send: not found", `apps.sh` has no /usr/bin in its PATH); every "notify again" succeeded silently.
+Absolute paths now, and a `dbus-monitor` started before the notify logs Upstart's Hello/RequestName (and any error) as `apps: bus: ...` in `ut_apps.log`.
+
+Fifteenth run, 17:19: the check worked. com.ubuntu.Upstart is not owned; ListNames shows only the bus and the caller: Upstart never connected, although `initctl
+notify-dbus-address` returns success and no error. Upstart now starts with `UPSTART_USE_SESSION_BUS=1` (a name in its binary: it connects to
+DBUS_SESSION_BUS_ADDRESS at start) and `--verbose`, whose messages go to `ut_apps.log`. Not run.

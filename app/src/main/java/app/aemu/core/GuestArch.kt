@@ -51,6 +51,15 @@ enum class GuestArch(
     /** the firmware is not built for the phone's instruction set: its programs are translated, the engine's own arm64 guest files cannot be mixed in */
     val foreign: Boolean get() = this != ARM
 
+    /**
+     * Added 2026-12-31: the x86 JIT builds present a Nehalem CPU, which has no MOVBE. Firmware built for Atom (ASUS ZenFone:
+     * Silvermont) uses MOVBE in bionic, so zygote and mediaserver died with SIGILL. The JIT hands MOVBE to TCG, which runs it
+     * once the CPU model has the feature. Only the JIT reads AEMU_JIT_CPU; a value already set (user option) stays.
+     */
+    fun addJitCpu(env: MutableMap<String, String>) {
+        if (this != ARM) env.putIfAbsent(JIT_CPU_ENV, JIT_CPU)
+    }
+
     /** True when the native arm64 engine can run a firmware of this architecture at [api] (ARM: always, the engine picks itself) */
     fun runsOnNative(api: Int): Boolean = this == ARM || (n64MinApi in 0..api)
 
@@ -65,6 +74,18 @@ enum class GuestArch(
         else -> n64Lib32
     }
 
+    /**
+     * Added 2026-12-28: the x86 JIT builds of the same two translators (native/qemu_x86jit). [lib] is the stock translator chosen
+     * for this program class; it is swapped for its JIT build when the user's [x86Jit] setting is on and the binary is [present].
+     * An ARM firmware has no x86 translator, so it is never changed here.
+     */
+    fun withX86Jit(lib: String, x86Jit: Boolean, present: (String) -> Boolean): String = when {
+        !x86Jit || this == ARM -> lib
+        lib == X86_I386 && present(X86_JIT32) -> X86_JIT32
+        lib == X86_X64 && present(X86_JIT64) -> X86_JIT64
+        else -> lib
+    }
+
     val n64Translators: List<String> get() = listOfNotNull(n64Lib32.ifEmpty { null }, n64Lib64)
 
     /** the translator for an engine: the engine's own on ARM, this architecture's single one otherwise */
@@ -76,6 +97,15 @@ enum class GuestArch(
     companion object {
         /** QEMU 8.2.7 arm-linux-user with the A32 JIT as its CPU core (native/qemu_a32jit). */
         const val ARM_A32_JIT = "libqemu_a32jit.so"
+
+        /** the stock x86 translators of the native engine and their JIT builds (QEMU 8.2.7 i386 / x86_64 linux-user with x86jit as CPU core) */
+        const val X86_I386 = "libqemu_i386.so"
+        const val X86_X64 = "libqemu_x86_64.so"
+        const val X86_JIT32 = "libqemu_i386_jit.so"
+        const val X86_JIT64 = "libqemu_x86_64_jit.so"
+
+        const val JIT_CPU_ENV = "AEMU_JIT_CPU"
+        const val JIT_CPU = "Nehalem,+movbe"
 
         const val EM_386 = 3
         const val EM_ARM = 40
@@ -157,4 +187,19 @@ enum class GuestArch(
             (it.first == 1 && it.second == arch.elfMachine) || (arch == X86_64 && it.first == 1 && it.second == EM_386)
         } == true
     }
+}
+
+/**
+ * The JIT builds of the universal engine's two translators (native/qemu_kk_new_aemuplus/jit, AArch64 hosts only). [lib] is swapped
+ * for its JIT build when the image's "universal engine JIT" setting is on and the binary is there; every other name is returned as is.
+ */
+fun GuestImage.engineTranslator(paths: VmPaths, lib: String): String {
+    if (!settings.engineJit || HostAbi.is32BitOnly) return lib
+    if (lib != ARM_TRANSLATOR) return lib
+    // Gingerbread GT-I9000 aborts in Dalvik HeapWorker during package scan with a32jit.
+    // Keep the stock translator for this firmware, including its forked system_server.
+    if (lib == ARM_TRANSLATOR && api == 10 && model.equals("GT-I9000", true) &&
+        paths.nativeBin(lib).canExecute()) return lib
+    val jit = lib.removeSuffix(".so") + "_jit.so"
+    return if (paths.nativeBin(jit).canExecute()) jit else lib
 }

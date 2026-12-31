@@ -72,17 +72,17 @@ class CameraFeed(private val ctx: Context, private val paths: VmPaths, private v
 
         @SuppressLint("MissingPermission")
         private fun open(front: Boolean) {
-            if (ctx.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                 log("camera: the guest wants the camera, asking for permission")
                 onPermissionNeeded?.invoke()
                 // the guest's open already succeeded: wait for the answer, the preview starts when it is granted
                 repeat(120) {
-                    if (ctx.checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) return@repeat
+                    if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) return@repeat
                     Thread.sleep(500)
                 }
-                if (ctx.checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+                if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
             }
-            val cm = ctx.getSystemService(CameraManager::class.java)
+            val cm = ctx.service(CameraManager::class.java)
             val want = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
             val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == want }
                 ?: cm.cameraIdList.firstOrNull() ?: run { log("camera: the phone has no camera"); return }

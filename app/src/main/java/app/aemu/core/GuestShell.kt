@@ -11,7 +11,7 @@ class GuestShell(private val vm: GuestVm, private val onOutput: (String) -> Unit
     @Volatile private var proc: Process? = null
     private var stdin: OutputStream? = null
 
-    val alive: Boolean get() = proc?.isAlive == true
+    val alive: Boolean get() = proc?.isAliveCompat == true
 
     /**
      * Fixed for AEmulator Plus (2026-12-19): this shell was always started with the identity of uid 2000 (shell), while `adb shell` over the
@@ -33,7 +33,8 @@ class GuestShell(private val vm: GuestVm, private val onOutput: (String) -> Unit
         startedRoot = vm.adb.rootShell
         pb.environment().putAll(r.shellEnv(root = startedRoot))
         pb.environment()["PATH"] = GuestRunner.shellPath(pb.environment()["PATH"])
-        p = runCatching { pb.start() }.getOrElse { onOutput("[${it.message}]\n"); return false }
+        OrphanGuard.tag(pb)
+        p = runCatching { pb.start().reapable() }.getOrElse { onOutput("[${it.message}]\n"); return false }
         proc = p; stdin = p.outputStream
         thread(name = "guest-shell-out", isDaemon = true) {
             runCatching {
@@ -61,13 +62,13 @@ class GuestShell(private val vm: GuestVm, private val onOutput: (String) -> Unit
     /** no pty to deliver ^C to, so the session is killed and a fresh one started */
     @Synchronized fun interrupt() {
         val p = proc; proc = null
-        runCatching { p?.destroyForcibly() }
+        runCatching { p?.destroyForciblyCompat() }
         onOutput("^C\n")
         start()
     }
 
     @Synchronized fun close() {
         val p = proc; proc = null
-        runCatching { p?.destroyForcibly() }
+        runCatching { p?.destroyForciblyCompat() }
     }
 }

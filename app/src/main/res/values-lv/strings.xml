@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Instalēt…</string>
     <string name="vs_recovery_failed">Tas nav atkopšanas attēls</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Instalēt delta OTA attēlu virs šī sistēmas attēla</string>
-    <string name="vs_ota_sub">Pakāpeniskas atjauninājuma ZIP. Tā metadati tiek pārbaudīti pret šīs sistēmas build.prop, pirms kaut kas tiek mainīts.</string>
     <string name="vs_ota_button">Instalēt…</string>
     <string name="vs_ota_checking">OTA pārbaude…</string>
     <string name="vs_ota_confirm_title">Instalēt šo OTA?</string>

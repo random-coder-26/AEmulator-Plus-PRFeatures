@@ -815,7 +815,7 @@ def host_cmd(cmd):
     if (name.startswith('vkDestroy') or name == 'vkFreeMemory') and dobj and dobj['role'] == 'in' and classify(dobj['type'])[0] == 'handle':
         destroy_id = dobj['name']
         if name in OWNERS:
-            L.append('    uint64_t did_ = vkh_id_of(c, %s, (uint64_t)(uintptr_t)%s);' % (kind_of(dobj['type']), destroy_id))
+            L.append('    uint64_t did_ = vkh_id_of(c, %s, VKB_H_U64(%s));' % (kind_of(dobj['type']), destroy_id))
     call = 'p_%s(%s)' % (name, call_args)
     first = cmd['params'][0]
     if name in HOST_PRE:
@@ -828,29 +828,29 @@ def host_cmd(cmd):
         L.append('    vkh_fix_%s(c, %s);' % (name, ', '.join(p['name'] for p in ps)))
     if name in ('vkFreeCommandBuffers', 'vkFreeDescriptorSets'):
         arr = [p for p in cmd['params'] if p['lens'] and p['role'] == 'in'][0]
-        L.append('    for (uint32_t i_ = 0; i_ < %s; i_++) vkh_remove(c, %s, (uint64_t)(uintptr_t)%s[i_]);'
+        L.append('    for (uint32_t i_ = 0; i_ < %s; i_++) vkh_remove(c, %s, VKB_H_U64(%s[i_]));'
                  % (cexpr(arr['lens'][0], sc), kind_of(arr['type']), arr['name']))
     if destroy_id:
-        L.append('    vkh_remove(c, %s, (uint64_t)(uintptr_t)%s);' % (kind_of(dobj['type']), destroy_id))
+        L.append('    vkh_remove(c, %s, VKB_H_U64(%s));' % (kind_of(dobj['type']), destroy_id))
     if name in OWNERS and destroy_id:
         L.append('    vkh_remove_children(c, did_);')
     if name in OWNERS and not destroy_id:
         # (a reset: the pool stays, what it handed out is gone)
-        L.append('    vkh_remove_children(c, vkh_id_of(c, %s, (uint64_t)(uintptr_t)%s));' % (kind_of(cmd['params'][1]['type']), cmd['params'][1]['name']))
+        L.append('    vkh_remove_children(c, vkh_id_of(c, %s, VKB_H_U64(%s)));' % (kind_of(cmd['params'][1]['type']), cmd['params'][1]['name']))
     if sync:
         if has_res:
             L.append('    wr_u32(w, (uint32_t)res_);')
         for p in ps:
             n, c_, t = p['name'], classify(p['type']), p['type']
             if name in PARENT:
-                pexpr = 'vkh_id_of(c, %s, (uint64_t)(uintptr_t)(%s))' % (kind_of(PARENT[name][1]), PARENT[name][0])
+                pexpr = 'vkh_id_of(c, %s, VKB_H_U64(%s))' % (kind_of(PARENT[name][1]), PARENT[name][0])
             elif classify(first['type'])[0] == 'handle':
-                pexpr = 'vkh_id_of(c, %s, (uint64_t)(uintptr_t)(%s))' % (kind_of(first['type']), first['name'])
+                pexpr = 'vkh_id_of(c, %s, VKB_H_U64(%s))' % (kind_of(first['type']), first['name'])
             else:
                 pexpr = '0'
             if p['role'] == 'out':
                 if c_[0] == 'handle':
-                    L.append('    if (has_%s) wr_u64(w, VKB_ADD(c, %s, (uint64_t)(uintptr_t)st_%s, %s));' % (n, kind_of(t), n, pexpr))
+                    L.append('    if (has_%s) wr_u64(w, VKB_ADD(c, %s, VKB_H_U64(st_%s), %s));' % (n, kind_of(t), n, pexpr))
                 else:
                     L.append('    if (has_%s) { %s }' % (n, enc_elem(t, 'st_' + n)))
             elif p['role'] == 'inout':
@@ -859,7 +859,7 @@ def host_cmd(cmd):
                 L.append('    { uint32_t n_ = %s ? (uint32_t)(%s) : 0; if (n_ > cap_%s) n_ = cap_%s; wr_u32(w, n_);'
                          % (n, cexpr(p['lens'][0], sc), n, n))
                 if c_[0] == 'handle':
-                    L.append('      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, %s, (uint64_t)(uintptr_t)%s[i_], %s));'
+                    L.append('      for (uint32_t i_ = 0; i_ < n_; i_++) wr_u64(w, VKB_ADD(c, %s, VKB_H_U64(%s[i_]), %s));'
                              % (kind_of(t), n, pexpr))
                 elif c_[0] == 'void':
                     L.append('      wr_bytes(w, %s, n_);' % n)

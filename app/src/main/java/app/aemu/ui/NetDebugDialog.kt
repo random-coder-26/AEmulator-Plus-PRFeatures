@@ -1,6 +1,8 @@
 /* Added for AEmulator Plus, 2026-11-15: the HTTP debugger's screen, opened from the running machine's menu. GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.ui
 
+import app.aemu.core.service
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
@@ -123,7 +125,7 @@ private fun LogTab(dbg: NetDebugger, version: Long, vmId: String, toast: (String
                         open = null
                     }) { Text("Mock this") }
                     if (e.kind == Kind.HTTP) TextButton(onClick = {
-                        ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("curl", e.curl())); toast("curl command copied")
+                        ctx.service(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("curl", e.curl())); toast("curl command copied")
                     }) { Text("Copy curl") }
                     TextButton(onClick = { open = null }) { Text("Close") }
                 }

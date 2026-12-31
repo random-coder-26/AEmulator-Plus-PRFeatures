@@ -43,21 +43,21 @@ class MicBridge(private val ctx: Context, paths: VmPaths, private val enabled: (
     @Volatile private var active = false
     @Volatile private var foreground = false
     private val lock = Any()
-    private val clients = ConcurrentHashMap.newKeySet<Client>()
+    private val clients = Compat.keySet<Client>()
     private var pump: Thread? = null
     private val server = UnixServer(File(paths.root, "dev/aemu_mic"), "microphone") { client ->
         serveClient(client)
     }
 
     private fun permitted() = foreground && active && enabled() &&
-        ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        androidx.core.content.ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     fun serve(): Boolean {
         active = true
         val ok = server.start(log)
         if (!ok) active = false
         log("microphone: bridge ${if (ok) "ready" else "unavailable"}; " +
-            "permission ${ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED}; " +
+            "permission ${androidx.core.content.ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED}; " +
             "enabled ${enabled()}; capture $captureRate Hz")
         return ok
     }

@@ -172,6 +172,80 @@ object GrallocProbe {
     /** The FIFO length the host asks libaemushim to put in fb0's numFramebuffers (a double-buffered window; see libaemushim's hw_get_module). */
     const val FB_BUFFERS = 2
 
+    /** sizeof(ANativeWindow) of every AOSP release before 4.2 on a 32-bit build (the 4.2+ table, with the fence slots, is 0x6c). */
+    const val AOSP_OLD_WINDOW_SIZE = 0x68
+
+    private const val FB_WINDOW_CTOR = "_ZN7android23FramebufferNativeWindowC2Ev"
+    private const val FB_WINDOW_CTOR_ALIAS = "_ZN7android23FramebufferNativeWindowC1Ev"
+
+    /**
+     * Added for AEmulator Plus (2026-12-28): how many bytes later than in AOSP this firmware's ANativeWindow keeps its call slots
+     * (setSwapInterval, dequeueBuffer, lockBuffer, queueBuffer, query, perform), read from its libui, or 0.
+     *
+     * Spreadtrum "Mocor" 2.3.5 (HTM GT-N9300) builds its windows from a window.h with one extra word between `common` and `flags`: the
+     * constructor of FramebufferNativeWindow stores `common.version = 0x6c` (AOSP before 4.2: 0x68) and its slots sit at +0x48...+0x5c
+     * instead of +0x44...+0x58. 0x6c is also what a 4.2+ window says, so the GPU bridge cannot tell the two apart from the window
+     * alone (it called query() and got queueBuffer(w, NULL): SurfaceFlinger SIGSEGV at 0x40). The release does tell (api < 17), and the
+     * constructor gives the size: the first `mov rD,#imm; str rD,[rN,#4]` of it, a version between 0x60 and 0x80, is sizeof(ANativeWindow) of the
+     * header this libui was built with. The difference to 0x68 is the shift (a multiple of 4, at most 16); anything else reads 0, the standard layout.
+     * The VM hands the value to the guest as ro.aemu.win_shift; the bridge applies it to windows that report the matching version.
+     */
+    fun windowSlotShift(libui: ByteArray?, api: Int): Int {
+        if (libui == null || api >= 17) return 0
+        val syms = ElfPatch.symbolsIn(libui, setOf(FB_WINDOW_CTOR, FB_WINDOW_CTOR_ALIAS)) ?: return 0
+        val sym = syms[FB_WINDOW_CTOR] ?: syms[FB_WINDOW_CTOR_ALIAS] ?: return 0
+        val start = (sym and 0xffffffffffL).toInt()
+        val thumb = (sym ushr 40) and 1L != 0L
+        val version = (if (thumb) thumbCtorVersion(libui, start) else armCtorVersion(libui, start)) ?: return 0
+        val shift = version - AOSP_OLD_WINDOW_SIZE
+        return if (shift in 4..16 && shift % 4 == 0) shift else 0
+    }
+
+    /** A plausible sizeof(ANativeWindow): the stray `mov / str [rN,#4]` pairs a constructor has (a zero, a flag) are not it. */
+    private fun plausibleWindowSize(v: Int) = v in 0x60..0x80
+
+    /** Thumb: `movs rD,#imm8` followed, a few instructions on, by `str rD,[rN,#4]` (STR imm5, offset 1 word). */
+    private fun thumbCtorVersion(d: ByteArray, start: Int): Int? {
+        fun h(o: Int) = (d[o].toInt() and 0xff) or ((d[o + 1].toInt() and 0xff) shl 8)
+        val end = minOf(start + 0x80, d.size - 2)
+        var p = start
+        while (p + 2 <= end) {
+            val a = h(p)
+            if ((a and 0xf800) == 0x2000 && plausibleWindowSize(a and 0xff)) {
+                val rd = (a shr 8) and 7
+                var q = p + 2
+                while (q + 2 <= minOf(p + 0x1a, end)) {
+                    val b = h(q)
+                    if ((b and 0xffc0) == 0x6040 && (b and 7) == rd) return a and 0xff
+                    q += 2
+                }
+            }
+            p += 2
+        }
+        return null
+    }
+
+    /** ARM: `mov rD,#imm` (no rotation) followed by `str rD,[rN,#4]`. */
+    private fun armCtorVersion(d: ByteArray, start: Int): Int? {
+        fun w(o: Int) = (d[o].toInt() and 0xff) or ((d[o + 1].toInt() and 0xff) shl 8) or ((d[o + 2].toInt() and 0xff) shl 16) or ((d[o + 3].toInt() and 0xff) shl 24)
+        val end = minOf(start + 0x100, d.size - 4)
+        var p = start and 3.inv()
+        while (p + 4 <= end) {
+            val a = w(p)
+            if ((a and 0xfffff000.toInt()) == 0xe3a00000.toInt() && (a and 0xf00) == 0 && plausibleWindowSize(a and 0xff)) {
+                val rd = (a ushr 12) and 0xf
+                var q = p + 4
+                while (q + 4 <= minOf(p + 0x30, end)) {
+                    val b = w(q)
+                    if ((b and 0xfff00fff.toInt()) == 0xe5800004.toInt() && ((b ushr 12) and 0xf) == rd) return a and 0xff
+                    q += 4
+                }
+            }
+            p += 4
+        }
+        return null
+    }
+
     /** File offset of the Thumb `gralloc_device_open` (HMI.methods->open), or null. */
     private fun openFunctionOffset(d: ByteArray): Int? {
         return try {

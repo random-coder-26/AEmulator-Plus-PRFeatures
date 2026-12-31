@@ -279,10 +279,33 @@ def keymaster():
     ex = ['-I' + d, '-DLOG_TAG="keymaster"']
     for x in glob.glob(A + '/system_keymaster/**/AndroidKeymaster3Device.h', recursive=True):
         ex.append('-I' + os.path.dirname(x))
+    if api >= 35:
+        keymaster_devices(ex)
+        libs.remove('libsoftkeymasterdevice.so')        # nothing calls into it, and Android 15's /system has none
     shared('keymaster', 'vendor/%s/hw/%s@3.0-impl.so' % (LIB, p), [compile_one(d + '/KeymasterDevice.cpp', ex)], libs)
     service('keymaster', p + '@3.0-service', [(p, '3.0', 'IKeymasterDevice')], [p + '@3.0.so'], klass='early_hal',
             group='system drmrpc')
     manifest('keymaster', [(p, '3.0', 'IKeymasterDevice')])
+
+
+def keymaster_devices(ex):
+    """libkeymaster3device, which Android 15 has only on a vendor partition (source list of system/keymaster/Android.bp)"""
+    k = A + '/system_keymaster/'
+    ex = ex + ['-I' + k + 'include', '-I' + k, '-I' + A + '/libcppbor/include', '-I' + A + '/libcppbor/include/cppbor',
+               '-I' + k + 'cppcose/include']
+    legacy = ['legacy_support/' + n for n in ('ec_keymaster1_key', 'ecdsa_keymaster1_operation', 'keymaster1_engine',
+              'keymaster1_legacy_support', 'rsa_keymaster1_key', 'rsa_keymaster1_operation')]
+    system = ['libkeymaster_messages.so', 'libkeymaster_portable.so', 'libpuresoftkeymasterdevice.so', 'libsoft_attestation_cert.so',
+              'libcrypto.so', 'libbase.so']
+
+    def lib(name, sources, needed):
+        objs = [compile_one(k + x + '.cpp', ex) for x in sources]
+        shared('keymaster', 'vendor/%s/%s' % (LIB, name), objs, needed)
+
+    lib('libkeymaster3device.so', ['legacy_support/keymaster_passthrough_key', 'legacy_support/keymaster_passthrough_engine',
+        'legacy_support/keymaster_passthrough_operation', 'contexts/keymaster1_passthrough_context',
+        'contexts/keymaster2_passthrough_context', 'ng/AndroidKeymaster3Device', 'android_keymaster/keymaster_configuration']
+        + legacy, ['android.hardware.keymaster@3.0.so', 'libhardware.so'] + system)
 
 
 # ------------------------------------------------------------------------------------------------------------------------- audio

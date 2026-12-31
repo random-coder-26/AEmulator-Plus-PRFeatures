@@ -2,6 +2,7 @@ package app.aemu.core
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 
 class AudioHalAbiTest {
     private fun fixture(): ByteArray = ByteArray(256).apply {
@@ -35,5 +36,34 @@ class AudioHalAbiTest {
     @Test fun directTrackApiCoversKitKatThroughLollipop() {
         for (api in 19..22) assertTrue(api.toString(), AudioHalAbi.directTrackApi(api))
         for (api in listOf(0, 16, 18, 23, 29)) assertFalse(api.toString(), AudioHalAbi.directTrackApi(api))
+    }
+
+    // Added for AEmulator Plus (2026-12-27): the FM-volume HAL builds the 'HWDT' tag in r7 before "mov.w ip,#0x200", the AOSP HAL in r2 after it.
+    private fun shippedHal(name: String): ByteArray? =
+        listOf("src/main/assets/engines/kk/$name", "app/src/main/assets/engines/kk/$name").map(::File).firstOrNull { it.isFile }?.readBytes()
+
+    private fun versionImm8(elf: ByteArray): Int {
+        val at = (0..elf.size - 4).first { elf[it] == 0x4f.toByte() && elf[it + 1] == 0xf4.toByte() && elf[it + 3] == 0x7c.toByte() }
+        return elf[at + 2].toInt() and 0xff
+    }
+
+    @Test fun fmVolumeHalGetsDeviceVersion1() {
+        val hal = shippedHal("audio.primary.fmvol.so") ?: return
+        assertEquals(0x00, versionImm8(hal))                                   // shipped as 0x200
+        val patched = AudioHalAbi.withDeviceVersion(hal, 0x0100)
+        assertNotNull(patched)
+        assertEquals(0x80, versionImm8(patched!!))                             // mov.w ip,#0x100
+        assertEquals(hal.size, patched.size)
+        assertEquals(1, hal.indices.count { hal[it] != patched[it] })          // one byte changed
+    }
+
+    @Test fun aospHalStillPatches() {
+        val hal = shippedHal("audio.primary.aosp.so") ?: return
+        assertEquals(0x80, versionImm8(AudioHalAbi.withDeviceVersion(hal, 0x0100)!!))
+    }
+
+    @Test fun versionPatchRefusesUnknownHal() {
+        assertNull(AudioHalAbi.withDeviceVersion(ByteArray(256), 0x0100))
+        assertNull(AudioHalAbi.withDeviceVersion(shippedHal("audio.primary.ics.so") ?: return, 0x0100))
     }
 }

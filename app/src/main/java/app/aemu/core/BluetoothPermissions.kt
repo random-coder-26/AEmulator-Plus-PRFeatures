@@ -11,5 +11,5 @@ object BluetoothPermissions {
         else listOf("android.permission.ACCESS_FINE_LOCATION")   // BLUETOOTH/BLUETOOTH_ADMIN are install-time
 
     fun missing(ctx: Context, sdk: Int = Build.VERSION.SDK_INT): List<String> =
-        required(sdk).filter { ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        required(sdk).filter { androidx.core.content.ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }
 }

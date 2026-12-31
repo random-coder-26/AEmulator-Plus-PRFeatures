@@ -168,4 +168,27 @@ class FirefoxOsTest {
         assertTrue(FirefoxOs.pinPrefs(r, keepOop = true))
         assertEquals("pref(\"a\", 1);\n", File(r, "system/b2g/defaults/pref/user.js").readText())
     }
+
+    @Test fun geckoSandboxIsSwitchedOffForTheTranslator() {
+        // 32-bit engines take guest-only variables, the native engine plain ones
+        val guestOnly = FirefoxOs.sandboxEnv(plain = false)
+        assertEquals("1", guestOnly["DHD_ENV_MOZ_DISABLE_CONTENT_SANDBOX"])
+        assertTrue(guestOnly.keys.all { it.startsWith("DHD_ENV_MOZ_DISABLE_") })
+        val plain = FirefoxOs.sandboxEnv(plain = true)
+        assertEquals("1", plain["MOZ_DISABLE_CONTENT_SANDBOX"])
+        assertTrue(plain.values.all { it == "1" })
+        assertEquals(guestOnly.size, plain.size)
+    }
+
+    @Test fun fb0ReportsTheScreensTheGeckoBuildNeeds() {
+        // Gecko 18 to 28 draw on fb0 themselves, on two screens; 32 and later allocate several from gralloc
+        for ((milestone, pages) in listOf("18.0a1" to 2, "18.1" to 2, "28.1" to 2, "32.0" to 4, "37.0" to 4, "44.0" to 4, "44.0a1" to 4, "100" to 4)) {
+            assertEquals(milestone, pages, FirefoxOs.fbPages(ffos(milestone = milestone)))
+        }
+        assertEquals(2, FirefoxOs.fbPages(ffos(milestone = null)))      // cannot be read: what was run before
+        assertEquals(2, FirefoxOs.fbPages(ffos(milestone = "garbage")))
+        assertEquals("4", TranslatorModes.forFirefoxOs(4)["GUEST_FB_PAGES"])
+        assertEquals("2", TranslatorModes.forFirefoxOs()["GUEST_FB_PAGES"])
+        assertEquals("4", TranslatorModes.forFirefoxOs(9)["GUEST_FB_PAGES"]) // the translator can say four at most
+    }
 }

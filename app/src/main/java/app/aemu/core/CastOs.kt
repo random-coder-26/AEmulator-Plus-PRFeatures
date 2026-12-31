@@ -109,7 +109,7 @@ object CastOs {
         EngineAssets.open(ctx, GL_ASSET).use { src -> File(lib, "libEGL.so").outputStream().use { src.copyTo(it) } }
         File(lib, "libEGL.so").setExecutable(true, false)
         File(lib, "libGLESv2.so").delete()
-        java.nio.file.Files.createSymbolicLink(File(lib, "libGLESv2.so").toPath(), java.nio.file.Paths.get("libEGL.so"))
+        FsLinks.symlink(File(lib, "libGLESv2.so").toPath(), java.nio.file.Paths.get("libEGL.so"))
         File(root, ANIMATION.removePrefix("/")).let { f ->
             EngineAssets.open(ctx, ANIMATION_ASSET).use { src -> f.outputStream().use { src.copyTo(it) } }
             f.setExecutable(true, false)

@@ -1,0 +1,388 @@
+diff --git a/linux-user/i386/signal.c b/linux-user/i386/signal.c
+index bc5d453..ac25ebd 100644
+--- a/linux-user/i386/signal.c
++++ b/linux-user/i386/signal.c
+@@ -354,6 +354,21 @@ static void setup_sigcontext(struct target_sigcontext *sc,
+     __put_user(env->cr[2], &sc->cr2);
+ }
+ 
++/*
++ * AEmulator Plus: a handler must be entered with rsp % 16 == 8 (x86-64) / esp % 16 == 12 (i386): the return address has just
++ * been pushed on a 16-byte aligned stack. QEMU built the frame at a 16-byte aligned address, so the handler started with
++ * rsp % 16 == 0, and Android's aligned SSE stores (movaps against rbp/rsp-relative slots, e.g. in bionic's crash-signal
++ * handler) took a #GP, which QEMU reports as a SIGSEGV inside the handler. The frame therefore starts SHIFT bytes lower; the
++ * FP/XSAVE area, which needs 64-byte alignment itself, stays at the very same absolute address (so the struct field of the
++ * frame is not where it is written: AEMU_FP() gives the real place) and the locked range grows by SHIFT.
++ */
++#ifdef TARGET_X86_64
++# define AEMU_SIGFRAME_SHIFT 8
++#else
++# define AEMU_SIGFRAME_SHIFT 4
++#endif
++#define AEMU_FP(frame) ((struct target_fpstate *)((char *)&(frame)->fpstate + AEMU_SIGFRAME_SHIFT))
++
+ /*
+  * Determine which stack to use..
+  */
+@@ -419,16 +434,17 @@ void setup_frame(int sig, struct target_sigaction *ka,
+     struct sigframe *frame;
+     int i;
+ 
+-    frame_addr = get_sigframe(ka, env, TARGET_SIGFRAME_FXSAVE_OFFSET);
++    frame_addr = get_sigframe(ka, env, TARGET_SIGFRAME_FXSAVE_OFFSET) - AEMU_SIGFRAME_SHIFT;
+     trace_user_setup_frame(env, frame_addr);
+ 
+-    if (!lock_user_struct(VERIFY_WRITE, frame, frame_addr, 0))
++    frame = lock_user(VERIFY_WRITE, frame_addr, sizeof(*frame) + AEMU_SIGFRAME_SHIFT, 0);
++    if (!frame)
+         goto give_sigsegv;
+ 
+     __put_user(sig, &frame->sig);
+ 
+-    setup_sigcontext(&frame->sc, &frame->fpstate, env, set->sig[0],
+-            frame_addr + offsetof(struct sigframe, fpstate));
++    setup_sigcontext(&frame->sc, AEMU_FP(frame), env, set->sig[0],
++            frame_addr + offsetof(struct sigframe, fpstate) + AEMU_SIGFRAME_SHIFT);
+ 
+     for(i = 1; i < TARGET_NSIG_WORDS; i++) {
+         __put_user(set->sig[i], &frame->extramask[i - 1]);
+@@ -454,7 +470,7 @@ void setup_frame(int sig, struct target_sigaction *ka,
+     cpu_x86_load_seg(env, R_CS, __USER_CS);
+     env->eflags &= ~TF_MASK;
+ 
+-    unlock_user_struct(frame, frame_addr, 1);
++    unlock_user(frame, frame_addr, sizeof(*frame) + AEMU_SIGFRAME_SHIFT);
+ 
+     return;
+ 
+@@ -475,10 +491,11 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
+     struct rt_sigframe *frame;
+     int i;
+ 
+-    frame_addr = get_sigframe(ka, env, TARGET_RT_SIGFRAME_FXSAVE_OFFSET);
++    frame_addr = get_sigframe(ka, env, TARGET_RT_SIGFRAME_FXSAVE_OFFSET) - AEMU_SIGFRAME_SHIFT;
+     trace_user_setup_rt_frame(env, frame_addr);
+ 
+-    if (!lock_user_struct(VERIFY_WRITE, frame, frame_addr, 0))
++    frame = lock_user(VERIFY_WRITE, frame_addr, sizeof(*frame) + AEMU_SIGFRAME_SHIFT, 0);
++    if (!frame)
+         goto give_sigsegv;
+ 
+     /* These fields are only in rt_sigframe on 32 bit */
+@@ -501,8 +518,8 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
+     }
+     __put_user(0, &frame->uc.tuc_link);
+     target_save_altstack(&frame->uc.tuc_stack, env);
+-    setup_sigcontext(&frame->uc.tuc_mcontext, &frame->fpstate, env,
+-            set->sig[0], frame_addr + offsetof(struct rt_sigframe, fpstate));
++    setup_sigcontext(&frame->uc.tuc_mcontext, AEMU_FP(frame), env,
++            set->sig[0], frame_addr + offsetof(struct rt_sigframe, fpstate) + AEMU_SIGFRAME_SHIFT);
+ 
+     for(i = 0; i < TARGET_NSIG_WORDS; i++) {
+         __put_user(set->sig[i], &frame->uc.tuc_sigmask.sig[i]);
+@@ -544,7 +561,7 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
+     cpu_x86_load_seg(env, R_SS, __USER_DS);
+     env->eflags &= ~TF_MASK;
+ 
+-    unlock_user_struct(frame, frame_addr, 1);
++    unlock_user(frame, frame_addr, sizeof(*frame) + AEMU_SIGFRAME_SHIFT);
+ 
+     return;
+ 
+diff --git a/linux-user/signal.c b/linux-user/signal.c
+index 8a4861a..1c8c247 100644
+--- a/linux-user/signal.c
++++ b/linux-user/signal.c
+@@ -729,6 +729,52 @@ void die_with_signal(int host_sig)
+     _exit(EXIT_FAILURE);
+ }
+ 
++#ifdef TARGET_I386
++/*
++ * AEmulator Plus: a guest that ends with "qemu: uncaught target signal 11" leaves no account of where. One line goes to stderr
++ * (the runner redirects it into run/<service>.log), built by hand: the process is on its way out and may be in a bad state.
++ *   x86-64: aemu-guest: <sig> rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15 rip rflags   (16 hex digits each)
++ *   i386:   aemu-guest: <sig> eax ecx edx ebx esp ebp esi edi eip eflags                                   (8 hex digits each)
++ */
++static void aemu_crash_line(CPUArchState *env, int sig)
++{
++#ifdef TARGET_X86_64
++    enum { NV = 19, DIGITS = 16 };
++#else
++    enum { NV = 11, DIGITS = 8 };
++#endif
++    char buf[16 + NV * (DIGITS + 1) + 2];
++    char *p = buf;
++    const char *tag = "aemu-guest:";
++    int i, d;
++
++    while (*tag) {
++        *p++ = *tag++;
++    }
++    for (i = 0; i < NV; i++) {
++        uint64_t v;
++
++        if (i == 0) {
++            v = (uint32_t)sig;
++        } else if (i <= CPU_NB_REGS) {
++            v = env->regs[i - 1];
++        } else if (i == CPU_NB_REGS + 1) {
++            v = env->eip;
++        } else {
++            v = env->eflags;
++        }
++        *p++ = ' ';
++        for (d = DIGITS - 1; d >= 0; d--) {
++            *p++ = "0123456789abcdef"[(v >> (4 * d)) & 0xf];
++        }
++    }
++    *p++ = '\n';
++    if (write(2, buf, p - buf) < 0) {
++        /* nothing to do */
++    }
++}
++#endif
++
+ static G_NORETURN
+ void dump_core_and_abort(CPUArchState *env, int target_sig)
+ {
+@@ -743,6 +789,9 @@ void dump_core_and_abort(CPUArchState *env, int target_sig)
+         host_sig = target_to_host_signal(target_sig);
+     }
+     trace_user_dump_core_and_abort(env, target_sig, host_sig);
++#ifdef TARGET_I386
++    aemu_crash_line(env, target_sig);
++#endif
+     gdb_signalled(env, target_sig);
+ 
+     /* dump core if supported by target binary format */
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index 1ec2acd..7103618 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -144,6 +144,18 @@
+ #include "fd-trans.h"
+ #include "cpu_loop-common.h"
+ 
++/* AEmulator Plus: numbers the x86 syscall tables of QEMU 8.2.7 do not have (the native engine forwards these to the host) */
++#if defined(TARGET_I386) && !defined(TARGET_NR_process_vm_readv)
++# ifdef TARGET_X86_64
++#  define TARGET_NR_process_vm_readv  310
++#  define TARGET_NR_process_vm_writev 311
++#  define TARGET_NR_bpf               321
++# else
++#  define TARGET_NR_process_vm_readv  347
++#  define TARGET_NR_process_vm_writev 348
++# endif
++#endif
++
+ #ifndef CLONE_IO
+ #define CLONE_IO                0x80000000      /* Clone io context */
+ #endif
+@@ -3150,7 +3162,14 @@ static abi_long do_socket(int domain, int type, int protocol)
+ #endif
+          protocol == NETLINK_KOBJECT_UEVENT ||
+          protocol == NETLINK_AUDIT)) {
++#ifndef TARGET_I386
+         return -TARGET_EPROTONOSUPPORT;
++#endif
++        /*
++         * AEmulator Plus (x86): Android 10's netd needs NETLINK_XFRM / NETLINK_NFLOG / NETLINK_NETFILTER sockets. They go to
++         * the host (the phone's SELinux may refuse them; the runner then answers with a socketpair it serves itself).
++         * The messages pass unchanged: nlmsghdr and the payload have the same layout on both sides.
++         */
+     }
+ 
+     if (domain == AF_PACKET ||
+@@ -3180,7 +3199,11 @@ static abi_long do_socket(int domain, int type, int protocol)
+                 fd_trans_register(ret, &target_netlink_audit_trans);
+                 break;
+             default:
++#ifdef TARGET_I386
++                break;      /* AEmulator Plus: no translator, see above */
++#else
+                 g_assert_not_reached();
++#endif
+             }
+         }
+     }
+@@ -5592,9 +5615,18 @@ static abi_long do_ioctl(int fd, int cmd, abi_long arg)
+     ie = ioctl_entries;
+     for(;;) {
+         if (ie->target_cmd == 0) {
++#if defined(TARGET_ARM) || defined(TARGET_I386)
++            /*
++             * AEmulator Plus, as the shipped libqemu_arm.so and the patched x86 translators: a command QEMU does not
++             * know goes to the host as it is. The guest runner serves binder, ashmem, ion... from that host call.
++             * Guest addresses are host addresses (-B 0), so the argument needs no translation.
++             */
++            return get_errno(safe_ioctl(fd, (unsigned int)cmd, (unsigned long)(abi_ulong)arg));
++#else
+             qemu_log_mask(
+                 LOG_UNIMP, "Unsupported ioctl: cmd=0x%04lx\n", (long)cmd);
+             return -TARGET_ENOTTY;
++#endif
+         }
+         if (ie->target_cmd == cmd)
+             break;
+@@ -5893,6 +5925,53 @@ static const bitmask_transtbl mmap_flags_tbl[] = {
+ #define TARGET_MAP_HUGE_1GB 0
+ #endif
+ 
++#ifdef TARGET_X86_64
++/*
++ * AEmulator Plus: Linux/x86-64 MAP_32BIT (0x40) puts a mapping in the low 2 GiB. Android 10's ART depends on it (large-object
++ * space and the other low_4gb maps keep 32-bit references). QEMU ignored the flag: the mapping landed at a host address such as
++ * 0x72dde95000 and ART's truncated reference pointed at unmapped memory. Look for room in [0x40000000, 0xffff0000) with
++ * MAP_FIXED_NOREPLACE hints (64 KiB steps are a multiple of every host page size); the cursor only avoids rescanning.
++ */
++#define AEMU_MAP_32BIT 0x40
++static abi_ulong aemu_map32_cursor;
++
++static abi_long aemu_mmap_32bit(abi_ulong len, int prot, int host_flags, int fd, off_t offset)
++{
++    const abi_ulong lo = 0x40000000, hi = 0xffff0000;
++    abi_ulong step = (len + 0xffff) & ~(abi_ulong)0xffff;
++    abi_ulong start = aemu_map32_cursor >= lo && aemu_map32_cursor < hi ? aemu_map32_cursor : lo;
++    abi_ulong hint = start;
++    bool wrapped = false;
++
++    if (step == 0 || step > hi - lo) {
++        errno = ENOMEM;
++        return -1;
++    }
++    for (;;) {
++        abi_long r;
++
++        if (hint > hi - step || (wrapped && hint >= start)) {
++            if (wrapped || start == lo) {
++                errno = ENOMEM;
++                return -1;
++            }
++            wrapped = true;
++            hint = lo;
++            continue;
++        }
++        r = target_mmap(hint, len, prot, host_flags | MAP_FIXED_NOREPLACE, fd, offset);
++        if (r != -1) {
++            aemu_map32_cursor = hint + step;
++            return r;
++        }
++        if (errno != EEXIST) {
++            return -1;
++        }
++        hint += step;
++    }
++}
++#endif
++
+ static abi_long do_mmap(abi_ulong addr, abi_ulong len, int prot,
+                         int target_flags, int fd, off_t offset)
+ {
+@@ -5945,6 +6024,12 @@ static abi_long do_mmap(abi_ulong addr, abi_ulong len, int prot,
+     }
+     host_flags |= target_to_host_bitmask(target_flags, mmap_flags_tbl);
+ 
++#ifdef TARGET_X86_64
++    if ((target_flags & AEMU_MAP_32BIT) && addr == 0 && len != 0 &&
++        !(target_flags & (TARGET_MAP_FIXED | TARGET_MAP_FIXED_NOREPLACE))) {
++        return get_errno(aemu_mmap_32bit(len, prot, host_flags, fd, offset));
++    }
++#endif
+     return get_errno(target_mmap(addr, len, prot, host_flags, fd, offset));
+ }
+ 
+@@ -6481,7 +6566,6 @@ static abi_long do_prctl(CPUArchState *env, abi_long option, abi_long arg2,
+     case PR_SET_FPEMU:
+     case PR_SET_MM:
+     case PR_GET_SECCOMP:
+-    case PR_SET_SECCOMP:
+     case PR_SET_SYSCALL_USER_DISPATCH:
+     case PR_GET_THP_DISABLE:
+     case PR_SET_THP_DISABLE:
+@@ -6490,6 +6574,17 @@ static abi_long do_prctl(CPUArchState *env, abi_long option, abi_long arg2,
+         /* Disable to prevent the target disabling stuff we need. */
+         return -TARGET_EINVAL;
+ 
++    case PR_SET_SECCOMP:
++        /*
++         * AEmulator Plus: report success and install nothing. Android 8+ zygote aborts system_server when this
++         * fails (and mediaextractor / mediacodec die the same way); the guest's x86 filter must not restrict the
++         * translator and the host could not evaluate it anyway.
++         */
++        return 0;
++
++    case 0x53564d41: /* PR_SET_VMA: only names a mapping in /proc/<pid>/maps (Scudo CHECKs the result) */
++        return 0;
++
+     default:
+         qemu_log_mask(LOG_UNIMP, "Unsupported prctl: " TARGET_ABI_FMT_ld "\n",
+                       option);
+@@ -8135,7 +8230,13 @@ static int open_self_maps_2(void *opaque, target_ulong guest_start,
+     while (1) {
+         IntervalTreeNode *n =
+             interval_tree_iter_first(d->host_maps, host_start, host_start);
+-        MapInfo *mi = container_of(n, MapInfo, itree);
++        MapInfo *mi;
++
++        if (n == NULL) {
++            /* AEmulator Plus: no host mapping covers the range (it changed under us): nothing more to list */
++            return 0;
++        }
++        mi = container_of(n, MapInfo, itree);
+         uintptr_t this_hlast = MIN(host_last, n->last);
+         target_ulong this_gend = h2g(this_hlast) + 1;
+ 
+@@ -11131,6 +11232,52 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+         /* NOTE: the flock constant seems to be the same for every
+            Linux platform */
+         return get_errno(safe_flock(arg1, arg2));
++#if defined(TARGET_ARM) || defined(TARGET_I386)
++    /* AEmulator Plus: debuggerd and libunwindstack read other processes with these (x86 Android needs it to boot) */
++    case TARGET_NR_process_vm_readv:
++    case TARGET_NR_process_vm_writev:
++        {
++            bool rd = num == TARGET_NR_process_vm_readv;
++            struct iovec *lvec = lock_iovec(rd ? VERIFY_WRITE : VERIFY_READ, arg2, arg3, rd ? 0 : 1);
++            struct target_iovec *tvec;
++            struct iovec *rvec;
++            abi_ulong i;
++
++            if (lvec == NULL && arg3 != 0) {
++                return get_errno(-1);
++            }
++            if (arg5 > IOV_MAX) {
++                ret = -TARGET_EINVAL;
++            } else if (!(tvec = lock_user(VERIFY_READ, arg4, arg5 * sizeof(*tvec), 1)) && arg5 != 0) {
++                ret = -TARGET_EFAULT;
++            } else {
++                /* the other process's addresses: converted, not dereferenced */
++                rvec = g_new0(struct iovec, arg5 ? arg5 : 1);
++                for (i = 0; i < arg5; i++) {
++                    rvec[i].iov_base = (void *)(uintptr_t)tswapal(tvec[i].iov_base);
++                    rvec[i].iov_len = tswapal(tvec[i].iov_len);
++                }
++                ret = get_errno(syscall(rd ? __NR_process_vm_readv : __NR_process_vm_writev,
++                                        (pid_t)arg1, lvec, (unsigned long)arg3, rvec, (unsigned long)arg5,
++                                        (unsigned long)arg6));
++                g_free(rvec);
++                unlock_user(tvec, arg4, 0);
++            }
++            if (lvec != NULL) {
++                unlock_iovec(lvec, arg2, arg3, rd);
++            }
++        }
++        return ret;
++#endif
++#if defined(TARGET_X86_64) && defined(__NR_bpf)
++    case TARGET_NR_bpf:
++        /*
++         * AEmulator Plus: netd of Android 12+ opens its pinned eBPF maps with bpf(BPF_OBJ_GET). struct bpf_attr has the
++         * same layout on both architectures and guest addresses are host addresses (-B 0), so the call goes as it is;
++         * the runner's eBPF stand-in catches it in its seccomp filter.
++         */
++        return get_errno(syscall(__NR_bpf, (int)arg1, (void *)(uintptr_t)arg2, (unsigned int)arg3));
++#endif
+     case TARGET_NR_readv:
+         {
+             struct iovec *vec = lock_iovec(VERIFY_WRITE, arg2, arg3, 0);

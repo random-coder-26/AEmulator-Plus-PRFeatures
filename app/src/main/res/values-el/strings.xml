@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">Εγκατάσταση…</string>
     <string name="vs_recovery_failed">Δεν είναι εικόνα recovery</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Εγκατάσταση εικόνας delta OTA πάνω από αυτήν την εικόνα συστήματος</string>
-    <string name="vs_ota_sub">Ένα αυξητικό ZIP ενημέρωσης. Τα μεταδεδομένα του ελέγχονται με το build.prop αυτού του συστήματος πριν αλλάξει οτιδήποτε.</string>
     <string name="vs_ota_button">Εγκατάσταση…</string>
     <string name="vs_ota_checking">Έλεγχος του OTA…</string>
     <string name="vs_ota_confirm_title">Εγκατάσταση αυτού του OTA;</string>

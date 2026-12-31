@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">로그 저장됨: %1$s</string>
     <string name="m_save_logs_fail">로그를 저장할 수 없습니다: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">이 시스템 이미지 위에 델타 OTA 이미지 설치</string>
-    <string name="vs_ota_sub">증분 업데이트 zip입니다. 변경하기 전에 메타데이터를 이 시스템의 build.prop과 대조합니다.</string>
     <string name="vs_ota_button">설치…</string>
     <string name="vs_ota_checking">OTA 확인 중…</string>
     <string name="vs_ota_confirm_title">이 OTA를 설치할까요?</string>

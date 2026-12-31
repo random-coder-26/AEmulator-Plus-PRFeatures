@@ -1,0 +1,154 @@
+diff --git a/hw/display/qcom-adreno-a2xx.c b/hw/display/qcom-adreno-a2xx.c
+index 0536e87..f8318df 100644
+--- a/hw/display/qcom-adreno-a2xx.c
++++ b/hw/display/qcom-adreno-a2xx.c
+@@ -494,6 +494,12 @@ static bool a2xx_alu_source(QcomA2xxDrawContext *context,
+         unsigned base = context->registers[stage ? A2XX_PS_CONSTANT_BASE :
+                                                   A2XX_VS_CONSTANT_BASE] & 511;
+         unsigned constant_slot = 0;
++        /*
++         * The RM820 compositor selects shared constants for its UV
++         * export. For example, C1.w is zero, whereas VS_BASE + 1
++         * contains the projection offset. Keep a0-relative addressing
++         * based on the stage constant block.
++         */
+         int constant_index = base + index;
+ 
+         /* The first constant operand uses CONST_0_REL_ABS; subsequent
+@@ -509,6 +515,8 @@ static bool a2xx_alu_source(QcomA2xxDrawContext *context,
+                 return a2xx_fail(context, "ALU constant address mode", index);
+             }
+             constant_index += invocation->constant_address;
++        } else if (instruction[1] & (1U << 29)) {
++            constant_index = index;
+         }
+ 
+         if (constant_index < 0 || constant_index >= 512) {
+@@ -1069,6 +1077,14 @@ static bool a2xx_primitive(QcomA2xxDrawContext *context,
+         (right - left) * (bottom - top) > A2XX_MAX_PIXELS) {
+         return a2xx_fail(context, "rectangle bounds", right);
+     }
++    /*
++     * A zero-pitch visibility prepass has no color target. This model
++     * replays all primitives with the tile scissor, so the prepass does
++     * not consume visibility results or run a fragment shader.
++     */
++    if (binning_pass) {
++        return true;
++    }
+     if (resolve && context->fast_resolve) {
+         return a2xx_resolve(context, pitch, left, top, right, bottom);
+     }
+@@ -1080,9 +1096,7 @@ static bool a2xx_primitive(QcomA2xxDrawContext *context,
+         }
+     }
+     parameter_inputs = context->fast_fragments ? parameters : UINT16_MAX;
+-    if (!binning_pass) {
+-        pending = g_new(A2xxPendingPixel, (right - left) * (bottom - top));
+-    }
++    pending = g_new(A2xxPendingPixel, (right - left) * (bottom - top));
+     for (int y = top; y < bottom; y++) {
+         for (int x = left; x < right; x++) {
+             uint16_t remaining_parameters = resolve ? 0 : parameter_inputs;
+@@ -1183,13 +1197,6 @@ static bool a2xx_primitive(QcomA2xxDrawContext *context,
+                 if (!a2xx_shader(context, 1, &pixel)) {
+                     return false;
+                 }
+-                /*
+-                 * The zero-pitch prepass has no color target. The tile
+-                 * replays will rerun these draws with valid GMEM targets.
+-                 */
+-                if (binning_pass) {
+-                    continue;
+-                }
+                 address += gmem || (color & 0x40) ? (y * pitch + x) * 4 :
+                            a2xx_tiled_offset(x, y, pitch, 4);
+             }
+@@ -1309,7 +1316,8 @@ bool qcom_a2xx_draw_auto_triangles(QcomA2xxDrawContext *context,
+     /* AUTO_INDEX supplies consecutive vertex IDs, without an index buffer.
+      * A list starts a new triangle every three vertices and keeps their
+      * submitted winding. Use the same work bound as the indexed list. */
+-    if (!vertex_count || vertex_count > A2XX_MAX_TRIANGLE_INDICES ||
++    /* An empty AUTO_INDEX pre-draw retires without fetching vertices. */
++    if (vertex_count > A2XX_MAX_TRIANGLE_INDICES ||
+         vertex_count % 3) {
+         return a2xx_fail(context, "auto triangle vertex bounds", vertex_count);
+     }
+diff --git a/hw/display/qcom-mdp4-probe.c b/hw/display/qcom-mdp4-probe.c
+index 4b41d27..5c3c09e 100644
+--- a/hw/display/qcom-mdp4-probe.c
++++ b/hw/display/qcom-mdp4-probe.c
+@@ -182,6 +182,7 @@ struct QcomMdp4ProbeState {
+ #define MDP_INTR_ENABLE 0x50
+ #define MDP_INTR_STATUS 0x54
+ #define MDP_INTR_CLEAR 0x58
++#define MDP_OVERLAY0_KICK 0x4
+ #define MDP_MIXER_CONFIG 0x10100
+ #define MDP_OVERLAY_FLUSH 0x18000
+ #define MDP_OVERLAY0_SIZE 0x10008
+@@ -594,7 +595,17 @@ static void qcom_probe_display_tick(void *opaque)
+     if (!(regs[MDP_LCDC_ENABLE / 4] & 1)) {
+         return;
+     }
+-    if (qcom_probe_display_update(s)) {
++    /*
++     * The RM820 miniport arms read-pointer interrupts before submitting
++     * the first overlay flush. A firmware-enabled panel already scans at
++     * this point. Advance its read pointer without completing any DMA or
++     * acknowledging an uncommitted overlay.
++     */
++    if (s->boot_lcdc && !s->scanout_flush &&
++        (regs[MDP_INTR_ENABLE / 4] & MDP_IRQ_PRIMARY_RDPTR)) {
++        regs[MDP_INTR_STATUS / 4] |= MDP_IRQ_PRIMARY_RDPTR;
++        qcom_probe_update_mdp_irq(s);
++    } else if (qcom_probe_display_update(s)) {
+         /* FLUSH bits remain busy until the supported plane has reached a
+          * real frame boundary. The miniport polls these before completing
+          * a present. Preserve unsupported bits and pending failed scanout. */
+@@ -864,6 +875,12 @@ static QcomProbeCommandResult qcom_probe_execute_packet(
+         bool success;
+         uint32_t initiator = count > 1 ? payload[1] : 0;
+ 
++        /* MSM8960 can request visibility culling before SET_BIN_DATA.
++         * Replay the geometry under the tile scissor in software mode. */
++        if (s->software_binning &&
++            (initiator & CP_DRAW_VIS_CULL_MASK) == (1U << 9)) {
++            initiator &= ~CP_DRAW_VIS_CULL_MASK;
++        }
+         /* The tile scissor clips the replay to the current tile. */
+         if (s->have_bin_data) {
+             initiator &= ~CP_DRAW_VIS_CULL_MASK;
+@@ -1272,10 +1289,21 @@ static void qcom_mdp4_probe_write(void *opaque, hwaddr offset, uint64_t value,
+ 
+         if (offset == MDP_INTR_ENABLE) {
+             qcom_probe_update_mdp_irq(s);
++            if (s->boot_lcdc && (value & MDP_IRQ_PRIMARY_RDPTR) &&
++                !timer_pending(s->display_timer)) {
++                timer_mod(s->display_timer,
++                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + MDP_FRAME_NS);
++            }
+         }
+-        if (offset == MDP_OVERLAY_FLUSH &&
+-            (value & (MDP_RGB1_FLUSH | MDP_VIG1_FLUSH))) {
+-            bool vig = (value & MDP_VIG1_FLUSH) &&
++        /* DSI command mode on the RM820 flushes only overlay 0, then
++         * writes the start register. Latch its selected base plane on
++         * that write, including a zero-valued kickoff. */
++        bool kickoff = offset == MDP_OVERLAY0_KICK &&
++                       (bank->registers[MDP_OVERLAY_FLUSH / 4] &
++                        MDP_OVERLAY0_FLUSH);
++        if (kickoff || (offset == MDP_OVERLAY_FLUSH &&
++                        (value & (MDP_RGB1_FLUSH | MDP_VIG1_FLUSH)))) {
++            bool vig = (kickoff || (value & MDP_VIG1_FLUSH)) &&
+                 (bank->registers[MDP_MIXER_CONFIG / 4] & 0xf) ==
+                     MDP_VIG1_MIXER0_BASE;
+             unsigned base = vig ? MDP_VIG1_BASE : MDP_RGB1_BASE;
+@@ -1295,7 +1323,7 @@ static void qcom_mdp4_probe_write(void *opaque, hwaddr offset, uint64_t value,
+             (value & (MDP_RGB1_FLUSH | MDP_VIG1_FLUSH | MDP_OVERLAY0_FLUSH))) {
+             s->overlay_pending = true;
+         }
+-        if (offset == MDP_OVERLAY_FLUSH || offset == MDP_LCDC_ENABLE) {
++        if (kickoff || offset == MDP_OVERLAY_FLUSH || offset == MDP_LCDC_ENABLE) {
+             timer_mod(s->display_timer,
+                        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + MDP_FRAME_NS);
+         }

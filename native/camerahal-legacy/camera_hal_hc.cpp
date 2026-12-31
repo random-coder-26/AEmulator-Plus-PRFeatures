@@ -26,7 +26,11 @@
 #include <time.h>
 #include <ui/egl/android_natives.h>
 #include <hardware/gralloc.h>
-#include <dlfcn.h>
+// The build links against musl 1.2, whose <dlfcn.h> turns dlsym into __dlsym_time64, which Android 3.x's linker does not have.
+// Bind to the plain bionic names instead.
+extern "C" void *aemu_dlopen(const char *, int) __asm__("dlopen");
+extern "C" void *aemu_dlsym(void *, const char *) __asm__("dlsym");
+#define AEMU_RTLD_NOW 2
 #include <errno.h>
 #include "host_client.h"
 
@@ -250,8 +254,8 @@ private:
         static const gralloc_module_t *g = 0; static int tried = 0;
         if (!tried) {
             tried = 1;
-            void *lib = dlopen("libhardware.so", RTLD_NOW);
-            int (*get)(const char *, const void **) = lib ? (int (*)(const char *, const void **))dlsym(lib, "hw_get_module") : 0;
+            void *lib = aemu_dlopen("libhardware.so", AEMU_RTLD_NOW);
+            int (*get)(const char *, const void **) = lib ? (int (*)(const char *, const void **))aemu_dlsym(lib, "hw_get_module") : 0;
             const void *m = 0;
             if (get && !get("gralloc", &m) && m) g = (const gralloc_module_t *)m;
         }

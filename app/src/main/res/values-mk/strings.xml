@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Инсталирај…</string>
     <string name="vs_recovery_failed">Ова не е слика на recovery</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Инсталирај делта OTA слика врз оваа системска слика</string>
-    <string name="vs_ota_sub">Инкрементален ZIP за ажурирање. Неговите метаподатоци се проверуваат со build.prop на овој систем пред да се промени нешто.</string>
     <string name="vs_ota_button">Инсталирај…</string>
     <string name="vs_ota_checking">Се проверува OTA…</string>
     <string name="vs_ota_confirm_title">Да се инсталира оваа OTA?</string>

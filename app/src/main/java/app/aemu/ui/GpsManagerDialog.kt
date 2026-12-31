@@ -1,6 +1,8 @@
 /* Added for AEmulator Plus (2026-12-06): emulated GPS manager. GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.ui
 
+import app.aemu.core.service
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.horizontalScroll
@@ -153,7 +155,7 @@ fun GpsManagerDialog(vm: GuestVm, onDone: () -> Unit) {
                     Button(onClick = { apply() }) { Text(stringResource(R.string.gps_apply)) }
                     OutlinedButton(onClick = { showMap = true }) { Text(stringResource(R.string.gps_map)) }
                     OutlinedButton(onClick = {
-                        val clip = ctx.getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+                        val clip = ctx.service(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
                         if (fromText(clip)) apply() else error = ctx.getString(R.string.gps_paste_bad)
                     }) { Text(stringResource(R.string.gps_paste)) }
                     Box {
@@ -199,7 +201,7 @@ fun GpsManagerDialog(vm: GuestVm, onDone: () -> Unit) {
                     Row {
                         TextButton(onClick = {
                             val all = gps.entries.joinToString("\n") { "${fmt.format(Date(it.time))} ${it.text}" }
-                            ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("GPS log", all))
+                            ctx.service(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("GPS log", all))
                         }) { Text(stringResource(R.string.gps_copy)) }
                         TextButton(onClick = { gps.clearLog() }) { Text(stringResource(R.string.gps_clear)) }
                     }

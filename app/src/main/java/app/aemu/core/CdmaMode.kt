@@ -45,7 +45,11 @@ object CdmaMode {
         if (!supported(api)) return OFF
         val fw = firmwareLteOnCdma(paths)
         if (!s.radio) return Plan(cdma = false, lteOnCdma = false, firmwareLteOnCdma = fw)
-        val on = s.cdma ?: fw
+        // Modified for AEmulator Plus (2026-12-31): a firmware whose default network mode is CDMA only (Verizon Xoom, 3.2: mode 4) has no
+        // telephony.lteOnCdmaDevice, yet the framework starts a CDMAPhone from that mode. Against the GSM modem the RIL then announced
+        // "radio technology change CDMA OFF to GSM", PhoneProxy threw the CDMAPhone away while CallManager still held it, and
+        // com.android.phone died in CDMAPhone.getState / getForegroundCall (NullPointerException) until it was killed for crashing too often.
+        val on = s.cdma ?: (fw || firmwareCdmaOnly(paths))
         return Plan(cdma = on, lteOnCdma = on && fw, firmwareLteOnCdma = fw)
     }
 
@@ -70,6 +74,11 @@ object CdmaMode {
         return found
     }
 
+    /** ro.telephony.default_network is a CDMA-only mode in the firmware: 4 (CDMA / EV-DO auto), 5 (CDMA, no EV-DO), 6 (EV-DO only) */
+    fun firmwareCdmaOnly(paths: VmPaths): Boolean = isCdmaOnlyMode(firmwareProp(paths, "ro.telephony.default_network"))
+
+    private fun isCdmaOnlyMode(v: String?): Boolean = v?.substringBefore(',')?.trim()?.toIntOrNull() in 4..6
+
     /** telephony.lteOnCdmaDevice == 1 in the firmware */
     fun firmwareLteOnCdma(paths: VmPaths): Boolean = firmwareProp(paths, LTE_ON_CDMA_PROP)?.trim() == "1"
 
@@ -86,6 +95,9 @@ object CdmaMode {
         if (!plan.cdma) {
             // unconditional: whatever sets it (build.prop, a vendor init script at runtime), CDMA off means 0
             m[LTE_ON_CDMA_PROP] = "0"
+            // Modified for AEmulator Plus (2026-12-31): CDMA emulation was switched off on purpose, so the framework must not start a CDMAPhone
+            // from the firmware's CDMA default mode either (the GSM modem would make it switch phones and crash com.android.phone)
+            if (isCdmaOnlyMode(fw("ro.telephony.default_network"))) m["ro.telephony.default_network"] = "0"
             return m
         }
         if (plan.lteOnCdma) return m

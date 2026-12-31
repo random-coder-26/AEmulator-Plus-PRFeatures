@@ -2,11 +2,15 @@ package app.aemu.importer
 
 import app.aemu.archive.ArcStreams
 import java.io.ByteArrayInputStream
+import java.io.Closeable
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 
 /* Ported from AEmulator 0.0.0.3 (GPL-3.0; see LICENSE), adapted to this fork's reader style (probe / walk / copy). */
 
@@ -25,7 +29,7 @@ import java.nio.ByteOrder
  * Compressed data is LZ4 (what Android's build uses); with the zero padding feature it is right aligned in its
  * blocks. Directories are blocks of 12-byte entries with the names behind them.
  */
-class ErofsReader(private val src: RandomSource, private val checkCancelled: () -> Unit = {}) {
+class ErofsReader(private val src: RandomSource, private val checkCancelled: () -> Unit = {}) : Closeable {
     private val blkBits: Int
     private val blk: Int
     private val metaBase: Long
@@ -34,7 +38,9 @@ class ErofsReader(private val src: RandomSource, private val checkCancelled: () 
     private val zeroPadding: Boolean
     /** Huawei's pre-5.3 on-disk format (EMUI 9): no incompat features at all; see [legacyCompressed] */
     private val legacy: Boolean
-    @Volatile private var packed: ByteArray? = null
+    /** the decoded packed inode, in a temporary file: it can be larger than the whole Java heap */
+    @Volatile private var packed: FileChannel? = null
+    private val packedLock = Any()
 
     private class Inode(val mode: Int, val size: Long, val layout: Int, val u: Int, val body: Long)
     private class Extent(val lofs: Long, val type: Int, var pa: Long, var plen: Int) {
@@ -212,7 +218,7 @@ class ErofsReader(private val src: RandomSource, private val checkCancelled: () 
         val clusterBits = h.get(7).toInt() and 0xff
         if (clusterBits and 0x80 != 0) {     // the whole file is in the packed inode
             val off = h.getLong(0) and Long.MAX_VALUE
-            return ByteArrayInputStream(packedData(), off.toInt(), ino.size.toInt())
+            return Packed(off, ino.size)
         }
         val advise = h.getShort(4).toInt() and 0xffff
         val algo = h.get(6).toInt() and 0xff
@@ -376,7 +382,7 @@ class ErofsReader(private val src: RandomSource, private val checkCancelled: () 
 
     private fun extent(e: Extent, algo: Int, interlaced: Boolean): ByteArray {
         val out = ByteArray(e.llen.toInt())
-        if (e.fragment) { System.arraycopy(packedData(), e.pa.toInt(), out, 0, out.size); return out }
+        if (e.fragment) { readPacked(e.pa, out, 0, out.size); return out }
         val raw = bytes(e.pa, e.plen)
         if (e.type == PLAIN) {
             if (out.size > raw.size) throw IOException("EROFS: an uncompressed extent longer than its blocks")
@@ -421,12 +427,64 @@ class ErofsReader(private val src: RandomSource, private val checkCancelled: () 
         if (n < out.size) throw IOException("EROFS: LZ4 data ends early")
     }
 
-    private fun packedData(): ByteArray {
+    /** the packed inode, decoded on first use; one copy however many threads ask at once */
+    private fun packedData(): FileChannel {
         packed?.let { return it }
-        if (packedNid < 0) throw IOException("EROFS: a fragment without the packed inode")
-        val ino = inode(packedNid)
-        if (ino.size > 512L shl 20) throw IOException("EROFS: packed inode of ${ino.size shr 20} MB")
-        return content(ino).use { it.readBytes() }.also { packed = it }
+        synchronized(packedLock) {
+            packed?.let { return it }
+            if (packedNid < 0) throw IOException("EROFS: a fragment without the packed inode")
+            val ino = inode(packedNid)
+            if (ino.size > MAX_PACKED) throw IOException("EROFS: packed inode of ${ino.size shr 20} MB")
+            val file = File.createTempFile("erofs-packed", ".bin")     // the app's cache directory on Android
+            var done = false
+            val raf = RandomAccessFile(file, "rw")
+            try {
+                content(ino).use { input ->
+                    val buffer = ByteArray(1 shl 16)
+                    while (true) {
+                        checkCancelled()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        raf.write(buffer, 0, n)
+                    }
+                }
+                done = true
+            } finally {
+                if (!done) { raf.close(); file.delete() }
+            }
+            // unlinked while open: nothing is left behind, whatever happens to the import
+            if (!file.delete()) file.deleteOnExit()
+            return raf.channel.also { packed = it }
+        }
+    }
+
+    private fun readPacked(pos: Long, b: ByteArray, off: Int, len: Int) {
+        val channel = packedData()
+        val dst = ByteBuffer.wrap(b, off, len)
+        var at = pos
+        while (dst.hasRemaining()) {
+            val n = channel.read(dst, at)       // positional: safe from several threads
+            if (n < 0) throw IOException("EROFS: a fragment past the end of the packed inode")
+            at += n
+        }
+    }
+
+    /** a file that lies whole in the packed inode */
+    private inner class Packed(private val from: Long, private val size: Long) : InputStream() {
+        private var done = 0L
+        private val one = ByteArray(1)
+        override fun read(): Int = if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xff
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (done >= size) return -1
+            val n = minOf(len.toLong(), size - done).toInt()
+            readPacked(from + done, b, off, n)
+            done += n
+            return n
+        }
+    }
+
+    override fun close() {
+        synchronized(packedLock) { packed?.close(); packed = null }
     }
 
     companion object {
@@ -445,5 +503,6 @@ class ErofsReader(private val src: RandomSource, private val checkCancelled: () 
         private const val HEAD2 = 3
         private const val CBLKCNT = 0x800
         private const val MAX_EXTENT = 256L shl 20
+        private const val MAX_PACKED = 4L shl 30
     }
 }

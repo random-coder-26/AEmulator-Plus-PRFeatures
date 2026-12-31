@@ -402,9 +402,9 @@ internal object VmFileOps {
             val mode = runCatching { Os.lstat(src.path).st_mode and 0xfff }.getOrDefault(0x1a4)
             when {
                 attrs.isSymbolicLink -> {
-                    val target = Files.readSymbolicLink(src.toPath())
+                    val target = FsLinks.read(src.toPath())
                     if (target.isAbsolute) { skipped++; return false }   // host-engine link, rebuilt by TreeFixer
-                    Files.createSymbolicLink(dest.toPath(), target)
+                    FsLinks.symlink(dest.toPath(), target)
                 }
                 attrs.isDirectory -> {
                     progress(src.name)

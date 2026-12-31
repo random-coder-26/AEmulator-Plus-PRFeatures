@@ -72,6 +72,13 @@ bool guest_ids_supersu_request_dir(const char *path);
 int guest_ids_chown_forgive(int host_errno, const char *what);
 
 /*
+ * Смена режима файла (chmod/fchmod/fchmodat), которую хозяин не даёт: EPERM на
+ * общей папке «карты» (FUSE/sdcardfs телефона режимы не меняет вовсе). Как и
+ * chown, превращается в успех. Возвращает 1, если отказ надо превратить в успех.
+ */
+int guest_ids_chmod_forgive(int host_errno, const char *what);
+
+/*
  * Личность для ребёнка при execve (режим «init прошивки», патч 0079): строки
  * окружения GUEST_UID, GUEST_EUID, GUEST_GID, GUEST_EGID, GUEST_GROUPS. Кладёт в
  * out по GUEST_IDS_ENV_LEN байт, возвращает число строк (GUEST_IDS_ENV_N).

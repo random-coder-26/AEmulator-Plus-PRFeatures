@@ -190,8 +190,6 @@
     <string name="vs_recovery_install">ইনস্টল করুন…</string>
     <string name="vs_recovery_failed">এটি রিকভারি ইমেজ নয়</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">এই সিস্টেম ইমেজের ওপর ডেল্টা OTA ইমেজ ইনস্টল করুন</string>
-    <string name="vs_ota_sub">একটি ইনক্রিমেন্টাল আপডেট zip। কিছু বদলানোর আগে এর মেটাডেটা এই সিস্টেমের build.prop-এর সাথে মিলিয়ে দেখা হয়।</string>
     <string name="vs_ota_button">ইনস্টল করুন…</string>
     <string name="vs_ota_checking">OTA পরীক্ষা করা হচ্ছে…</string>
     <string name="vs_ota_confirm_title">এই OTA ইনস্টল করবেন?</string>

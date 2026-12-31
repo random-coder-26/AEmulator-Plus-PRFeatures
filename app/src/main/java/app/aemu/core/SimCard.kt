@@ -83,9 +83,21 @@ object SimCards {
     fun countryLabel(ctx: android.content.Context, p: OperatorPreset): String {
         if (p.country == "Emulator") return ctx.getString(R.string.sim_country_emulator)
         val iso = COUNTRY_ISO[p.country] ?: return p.country
-        val locale = ctx.resources.configuration.locales[0]
+        val locale = @Suppress("DEPRECATION") if (android.os.Build.VERSION.SDK_INT >= 24) ctx.resources.configuration.locales[0] else ctx.resources.configuration.locale
         return java.util.Locale("", iso).getDisplayCountry(locale).ifBlank { p.country }
     }
+
+    /** Countries whose operators are not among the presets (the region of a firmware can still name them). */
+    private val EXTRA_ISO_OPERATOR = mapOf("IL" to ("425" to "01"))
+
+    /** Country (ISO 3166 alpha-2) of a mobile country code, "" when unknown. */
+    fun isoOfMcc(mcc: String): String =
+        PRESETS.firstOrNull { it.mcc == mcc }?.let { COUNTRY_ISO[it.country] }
+            ?: EXTRA_ISO_OPERATOR.entries.firstOrNull { it.value.first == mcc }?.key ?: ""
+
+    /** A real operator (mcc to mnc) of the country with this ISO code, null when there is none. */
+    fun operatorOfIso(iso: String): Pair<String, String>? =
+        PRESETS.firstOrNull { COUNTRY_ISO[it.country] == iso.uppercase() }?.let { it.mcc to it.mnc } ?: EXTRA_ISO_OPERATOR[iso.uppercase()]
 
     val PRESETS = listOf(
         OperatorPreset("Portugal", "MEO", "268", "06"), OperatorPreset("Portugal", "Vodafone P", "268", "01"),

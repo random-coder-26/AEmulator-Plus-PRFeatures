@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Suiteáil…</string>
     <string name="vs_recovery_failed">Ní híomhá aisghabhála é</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Suiteáil íomhá delta OTA ar bharr na híomhá córais seo</string>
-    <string name="vs_ota_sub">ZIP nuashonraithe incriminteach. Seiceáiltear a mheiteashonraí i gcoinne build.prop an chórais seo sula n-athraítear aon rud.</string>
     <string name="vs_ota_button">Suiteáil…</string>
     <string name="vs_ota_checking">An OTA á sheiceáil…</string>
     <string name="vs_ota_confirm_title">An suiteálfar an OTA seo?</string>

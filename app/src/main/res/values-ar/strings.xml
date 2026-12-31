@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">تم حفظ السجلات: %1$s</string>
     <string name="m_save_logs_fail">تعذّر حفظ السجلات: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">تثبيت صورة OTA تفاضلية فوق صورة النظام هذه</string>
-    <string name="vs_ota_sub">ملف zip لتحديث تزايدي. تُطابَق بياناته الوصفية مع build.prop لهذا النظام قبل تغيير أي شيء.</string>
     <string name="vs_ota_button">تثبيت…</string>
     <string name="vs_ota_checking">جارٍ فحص OTA…</string>
     <string name="vs_ota_confirm_title">تثبيت هذا التحديث OTA؟</string>

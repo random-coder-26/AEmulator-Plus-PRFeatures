@@ -30,7 +30,7 @@ object SplashScreens {
 
     private const val PICTURES = "png|bmp|jpe?g|webp|gif|heic|heif|avif"
     /** splash / logo (Qualcomm and MediaTek name the boot picture's partition or file either way), slot "_a" or "_b", optional .img / .bin or a picture suffix, optional .lz4. */
-    private val NAME = Regex("(?i)(splash|logo)(_[ab])?(\\.(img|bin|$PICTURES))?(\\.lz4)?")
+    private val NAME = Regex("(?i)(?:boot_?)?(splash|logo)(_[ab])?(\\.(img|bin|$PICTURES))?(\\.lz4)?")
     private val OWN_FILE = Regex("splash(-\\d+|-fw-(splash|logo))?\\.png")
 
     fun isSplashName(base: String) = NAME.matches(base)

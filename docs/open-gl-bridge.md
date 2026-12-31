@@ -75,3 +75,33 @@ TEXTURE, CONSTANT, PRIMARY_COLOR, PREVIOUS (`GL_TEXTUREn` is taken as the unit's
 key (bits 35..46), so a program is still built once per distinct state. `glTexEnvx` / `glTexEnvxv` pass the new enum pnames as plain integers.
 Covered by `scene_combine` in `tests/desktop/gles1-e2e.c` (compiles; not run, no Mesa headers where it was written).
 Rebuilt with zig 0.17.1: `engines/kk/libGLES_aemu.so`, `engines/n64-*/system#lib64#egl#libGLES_aemu.so`, `engines/common-x86_64/` (both).
+
+## Phones whose GPU has no GLES 3: the bridge on GLES 2.0 (2026-12-30)
+
+`GlHost.nativeStart` used to stop with "the phone's GPU has no GLES 3 config". It now falls back: no ES 3 config (or an ES 3 config whose
+context is refused) → an ES 2 config, `g_es2` in host.c, and the start answer says `ES 2.0 to the guest` (GuestVm turns that into
+`ro.opengles.version` 131072).
+
+- **Host contexts** are made as version 2 (every `EGL_CONTEXT_CLIENT_VERSION` goes through `CTX_VER`). GL_VERSION is `OpenGL ES 2.0 (...)`, GLSL
+  `OpenGL ES GLSL ES 1.00`; the extension list drops `GL_OES_EGL_image_external_essl3`.
+- **One framebuffer binding.** ES 2 has no read / draw targets: `FB_READ` / `FB_DRAW` are `GL_FRAMEBUFFER` there. The guest's ES 2 contexts only
+  bind `GL_FRAMEBUFFER`, so reading and drawing are the same framebuffer anyway.
+- **The window** (`surf_alloc`): never multisampled (no `glBlitFramebuffer` to resolve it). Colour is RGBA8 (RGBA4 without
+  `GL_OES_rgb8_rgba8`); depth/stencil is the packed renderbuffer on both attachment points (ES 2 has no `GL_DEPTH_STENCIL_ATTACHMENT`), or
+  separate depth16 + stencil8 without `GL_OES_packed_depth_stencil`, or depth only if the driver refuses that too (logged).
+- **A frame into a window buffer** (`swap_buf`): no blit, so `copy_window_es2` reads the frame back and writes it, flipped, into the host buffer
+  (locked hardware buffer, or the shared texture). Slower than the GPU blit, and it needs no fence. `present_framebuffer` (a scaled blit to the
+  screen) is not announced: `AEMU_CAP_PRESENT_FRAMEBUFFER` is replaced by the new `AEMU_CAP_ES2_HOST` in the host's capability answer, and the
+  guest takes the read-back route.
+- **ES 3 state is not queried** on an ES 2 context (pixel-store row length / skips, pack and unpack buffers): `read_window` and the image uploads
+  repack rows by hand where `GL_UNPACK_ROW_LENGTH` would have done it.
+- **Guest driver** (`host_es2()`): configs and `EGL_CONFORMANT` lose `EGL_OPENGL_ES3_BIT`; with no SwiftShader behind the bridge an ES 3 context is
+  refused with `EGL_BAD_ATTRIBUTE` (programs then ask for ES 2, as on any ES 2 phone); with SwiftShader, `policy()` leaves ES 3 contexts to it.
+
+Not carried on an ES 2 host: GLES 3 / 3.1 contexts (nothing to run them), multisampled windows, `glMapBufferRange` reads (`OP_MAP_READ` answers
+zeros without GL_EXT_map_buffer_range's entry points).
+
+Tests (desktop, Mesa llvmpipe; `MESA_GLES_VERSION_OVERRIDE=2.0` makes the host an ES 2.0 one): every `tests/desktop/run-*.sh` passes on both kinds
+of host (`run-unity.sh` says it is skipped on ES 2: Unity is GLES 3); new: `run-swapbuf.sh` (a window's frame into a shared buffer, orientation
+checked) and `run-es2-guest.sh` (what the guest offers a program on either host). Cross-builds checked with zig: host arm64, guests arm32 /
+arm64 / x86_64. **Not run on a real ES 2 phone** - there is none here; the binaries in the app were not rebuilt.

@@ -190,8 +190,6 @@
     <string name="vs_recovery_install">התקן…</string>
     <string name="vs_recovery_failed">זו אינה תמונת recovery</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">התקן תמונת delta OTA מעל תמונת המערכת הזו</string>
-    <string name="vs_ota_sub">קובץ ZIP של עדכון מצטבר. המטא-נתונים שלו נבדקים מול build.prop של המערכת הזו לפני שמשהו משתנה.</string>
     <string name="vs_ota_button">התקן…</string>
     <string name="vs_ota_checking">בודק את ה-OTA…</string>
     <string name="vs_ota_confirm_title">להתקין את ה-OTA הזה?</string>

@@ -14,8 +14,8 @@ import android.view.WindowManager
  *  - tick: what the composer's vsync actually ticks at, which is the rate frames are produced at. It is the reported rate,
  *    but never above what the phone's display can show: a guest set to 144 Hz on a 120 Hz phone reports 144 and renders
  *    at 120.
- * Only the in-app GPU bridge can keep up with more than 60 Hz; SwiftShader draws on the CPU, so without the bridge the
- * guest stays at 60 Hz whatever is chosen.
+ * Only the in-app GPU bridge can keep up with more than 60 Hz; SwiftShader draws on the CPU, so without the bridge a
+ * composer-based guest stays at 60 Hz whatever is chosen (framebuffer-era guests: see [framebufferHz]).
  */
 object RefreshRate {
     const val HOST = -1
@@ -55,6 +55,21 @@ object RefreshRate {
         return Resolved(reported, minOf(reported, host.coerceAtLeast(CUSTOM_MIN_HZ)))
     }
 
-    /** The old fixed-rate engines have no host to follow: a positive value as it is, anything else 60. */
-    fun legacyHz(chosen: Int): Int = if (chosen in CUSTOM_MIN_HZ..CUSTOM_MAX_HZ) chosen else DEFAULT_HZ
+    /** fb_var_screeninfo.pixclock (ps) for [hz] on a panel with no porches, as libaemu64 answers fb0 */
+    fun fbPixelClock(width: Int, height: Int, hz: Int): Long {
+        val pixelsPerSecond = width.toLong() * height * hz
+        return (1_000_000_000_000L + pixelsPerSecond / 2) / pixelsPerSecond
+    }
+
+    /** the last release whose screen is the framebuffer the translator serves (fb0), not a composer of the engine's own */
+    const val FRAMEBUFFER_MAX_API = 19
+    /** the last release with no vsync of its own (Choreographer came with 4.1): the VSync setting paces these, see native/guestshim */
+    const val PACED_MAX_API = 15
+
+    /**
+     * The one rate of a framebuffer-era guest (fb0 has a single timing, so reported and tick are the same). A low or chosen rate is
+     * fine on SwiftShader too, as it is only a ceiling; "host" without the GPU bridge stays at 60.
+     */
+    fun framebufferHz(chosen: Int, host: Int, gpuBridge: Boolean): Int =
+        resolve(if (chosen == HOST && !gpuBridge) DEFAULT_HZ else chosen, host, true).tick
 }

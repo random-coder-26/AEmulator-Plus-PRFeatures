@@ -17,6 +17,8 @@ typedef unsigned char u8;
 #define IMAGE_SPAN 0x00100000u
 
 long sc(long nr, long a, long b, long c, long d, long e, long f);
+#include "../lifeline.h"
+#include "../zpack.h"
 void enter_guest(void *entry, void *sp) __attribute__((noreturn));
 #define S0(n) sc(n, 0, 0, 0, 0, 0, 0)
 #define S1(n, a) sc(n, (long)(a), 0, 0, 0, 0, 0)
@@ -914,7 +916,7 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
     // of the list stays. (Same change as kernels 31 to 37, brought to 21 - 30 on 2026-12-16.)
     int to64 = 0;
     if (g_is32) {
-        unsigned char h[5] = {0}; long hf = S4(NR_openat, AT_FDCWD, host, 0x80000, 0);
+        unsigned char h[5] = {0}; long hf = S4(NR_openat, AT_FDCWD, host, 0x80000, 0); zpk_hydrate(hf);
         if (hf >= 0) { if (S3(NR_read, hf, h, 5) == 5 && h[0] == 0x7f && h[4] == 2) to64 = 1; S1(NR_close, hf); }
     }
     static char e_pre[4200];
@@ -939,6 +941,7 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
     static char e_root[540], e_props[540], e_binder[140], e_hwbinder[140], e_vndbinder[140], e_id[64], e_f[] = "AEMU64_F=1", e_tund[140], e_tunflag[330], e_tunex[100];
     memcpy(e_root, "AEMU64_ROOT=", 12); memcpy(e_root + 12, g_root, g_rootlen + 1);
     *a++ = e_root;
+    if (ll_env64[0]) *a++ = ll_env64;
     if (g_props[0]) { memcpy(e_props, "AEMU64_PROPS=", 13); memcpy(e_props + 13, g_props, slen(g_props) + 1); *a++ = e_props; }
     if (g_bsock[0]) { memcpy(e_binder, "AEMU64_BINDER=", 14); memcpy(e_binder + 14, g_bsock, slen(g_bsock) + 1); *a++ = e_binder; }
     if (g_hwbsock[0]) { memcpy(e_hwbinder, "AEMU64_HWBINDER=", 16); memcpy(e_hwbinder + 16, g_hwbsock, slen(g_hwbsock) + 1); *a++ = e_hwbinder; }
@@ -1232,6 +1235,7 @@ static long trap(long nr, long *a, void *uc) {
     char *pb = 0;
     long r = trap2(nr, a, uc, &pb);
     if (pb) pb_put(pb);
+    if (nr == NR_openat && r >= 0) zpk_hydrate(r);       // compressed system files (zpack.c)
     if (r < 0 && r > -4096 && a[1] && (nr == NR_openat || nr == NR_newfstatat || nr == NR_statx || nr == NR_faccessat || nr == NR_readlinkat) &&
         (pre((const char *)a[1], "/proc/self") || is_spawner()))
         dbg_proc(nr, (const char *)a[1], r);
@@ -2185,6 +2189,7 @@ static long stk_get(void) {
 }
 
 static void __attribute__((noinline)) sigsys_work(int sig, void *info, void *uc) {
+    ll_check();   // the owning app process is gone: end here (lifeline.h)
     struct sigctx *c = (struct sigctx *)((char *)uc + 176);
     (void)sig; (void)info;
     if (g_crash) *(u64 *)((char *)uc + 40) &= ~((1UL << 10) | (1UL << 6) | (1UL << 3) | (1UL << 5) | (1UL << 7));
@@ -2316,6 +2321,7 @@ struct image { u64 bias, entry, phdr; u16 phnum; char interp[256]; };
 static int load_elf(const char *host, struct image *im) {
     long fd = S4(NR_openat, AT_FDCWD, host, 0x80000 /*O_CLOEXEC*/, 0);
     if (fd < 0) return (int)fd;
+    zpk_hydrate(fd);
     struct ehdr eh; struct phdr ph[32];
     if (S4(NR_pread64, fd, &eh, sizeof eh, 0) != sizeof eh || eh.ident[0] != 0x7f || eh.ident[1] != 'E' ||
         eh.ident[4] != 2 || eh.machine != 183 || eh.phnum > 32) { S1(NR_close, fd); return -ENOEXEC; }
@@ -2355,6 +2361,20 @@ static const char *env_get(char **envp, const char *k) {
     return 0;
 }
 
+// Added for AEmulator Plus (2026-12-25): what xl() answers a 32-bit program with for /proc/self/task and preloaded-classes. The app
+// is meant to create these; where they were missing, Android 6's zygote exited with code 0 ("Missing preloaded-classes file").
+static void stubs32(void) {
+    static const char *const d[] = { "/proc", "/proc/.one", "/proc/.one/1", "/proc/.task1", "/proc/.task1/none" };
+    char p[PATH_MAX];
+    if (!g_root[0]) return;
+    for (int i = 0; i < 5; i++) {
+        memcpy(p, g_root, g_rootlen);
+        memcpy(p + g_rootlen, d[i], slen(d[i]) + 1);
+        if (i < 4) S3(NR_mkdirat, AT_FDCWD, p, 0755);
+        else { long f = S4(NR_openat, AT_FDCWD, p, 0101 /*O_WRONLY|O_CREAT*/ | 0x80000, 0644); if (f >= 0) S1(NR_close, f); }
+    }
+}
+
 void aemu_main(u64 *sp) {
     long argc = (long)sp[0];
     char **argv = (char **)(sp + 1), **envp = argv + argc + 1;
@@ -2363,7 +2383,9 @@ void aemu_main(u64 *sp) {
 
     const char *r = env_get(envp, "AEMU64_ROOT");
     if (!r || !r[0] || slen(r) >= sizeof g_root) die("AEMU64_ROOT is not set", "");
-    memcpy(g_root, r, slen(r) + 1); g_rootlen = slen(g_root);
+    memcpy(g_root, r, slen(r) + 1);
+    ll_init(envp); g_rootlen = slen(g_root);
+    zpk_init(g_root);
     vm_init();                                                   // (vmount.h)
     if ((r = env_get(envp, "AEMU64_PROPS")) && slen(r) < sizeof g_props) memcpy(g_props, r, slen(r) + 1);
     se64_set(env_get(envp, "AEMU64_SELINUX_SOCK"), env_get(envp, "AEMU64_SELINUX_MODE"));
@@ -2469,9 +2491,11 @@ void aemu_main(u64 *sp) {
     int is32 = 0;
     if (gargv != nargv) {
         long f2 = S4(NR_openat, AT_FDCWD, prog, 0x80000, 0);
+        zpk_hydrate(f2);
         if (f2 >= 0) { hn = S3(NR_read, f2, head, 20); S1(NR_close, f2); }
     } else {                                    // a script: what matters is its interpreter
         long f2 = S4(NR_openat, AT_FDCWD, prog, 0x80000, 0);
+        zpk_hydrate(f2);
         hn = f2 >= 0 ? S3(NR_read, f2, head, 20) : 0;
         if (f2 >= 0) S1(NR_close, f2);
     }
@@ -2498,12 +2522,17 @@ void aemu_main(u64 *sp) {
         qargv[k++] = "-0"; qargv[k++] = (char *)argv0; qargv[k++] = progcopy;
         for (long i = 1; i < gargc && k < 4096; i++) qargv[k++] = gargv[i];
         qargv[k] = 0; gargv = qargv; gargc = k; argv0 = tq; prog = tq; is32 = 1; g_is32 = 1;
+        stubs32();
         se32_register(g_exe);      // 2026-12-11: a 32-bit program is a task of aemuseld too (its domain), before qemu takes over
         if (xl64) g_xlate64 = 1;
     }
-    // each world has its own libraries
+    // each world has its own libraries. Fix 2026-12-26: a vendor program searches /vendor first, every other program /system
+    // first, so a library copied or added under /vendor cannot replace the platform's in SurfaceFlinger, zygote and the like.
     static char ldpath[64];
-    memcpy(ldpath, is32 ? "LD_LIBRARY_PATH=/vendor/lib:/system/lib" : "LD_LIBRARY_PATH=/vendor/lib64:/system/lib64", is32 ? 40 : 44);
+    int vend = pre(g_exe, "/vendor/") || pre(g_exe, "/odm/") || pre(g_exe, "/system/vendor/");
+    const char *lp = is32 ? (vend ? "LD_LIBRARY_PATH=/vendor/lib:/system/lib" : "LD_LIBRARY_PATH=/system/lib:/vendor/lib")
+                          : (vend ? "LD_LIBRARY_PATH=/vendor/lib64:/system/lib64" : "LD_LIBRARY_PATH=/system/lib64:/vendor/lib64");
+    memcpy(ldpath, lp, slen(lp) + 1);
     for (char **e = envp; *e; e++) if (pre(*e, "LD_LIBRARY_PATH=")) *e = ldpath;
     if ((err = load_elf(prog, &exe))) die("cannot load ", prog);
     u64 entry = exe.entry, base = 0;
@@ -2541,14 +2570,15 @@ void aemu_main(u64 *sp) {
     // the guest's initial stack: argc, argv, envp (without our variables), auxv
     u64 ne = 0; while (envp[ne]) ne++;
     u64 na = 0; while (auxv[na * 2]) na++;
-    u64 words = 1 + (u64)gargc + 1 + ne + 12 + 1 + (na + 1) * 2;
+    u64 words = 1 + (u64)gargc + 1 + ne + 13 + 1 + (na + 1) * 2;
     // built on the real stack, well below this frame (bionic and ART find the main stack by its mapping)
     u64 *w = (u64 *)(((u64)&words - (256UL << 10) - words * 8) & ~15UL), *top = w;
     *w++ = (u64)gargc;
     *w++ = (u64)argv0;
     for (long i = 1; i < gargc; i++) *w++ = (u64)gargv[i];
     *w++ = 0;
-    for (u64 i = 0; i < ne; i++) if (!env_is_ours(envp[i])) *w++ = (u64)envp[i];
+    for (u64 i = 0; i < ne; i++) if (!env_is_ours(envp[i]) && !ll_is(envp[i], "GUEST_VM_OWNER=")) *w++ = (u64)envp[i];
+    if (is32 && ll_env32[0]) *w++ = (u64)ll_env32;   // the translator watches the owner itself
     for (int i = 0; i < nsock; i++) *w++ = (u64)sockenv[i];
     *w++ = 0;
     for (u64 i = 0; i < na; i++) {

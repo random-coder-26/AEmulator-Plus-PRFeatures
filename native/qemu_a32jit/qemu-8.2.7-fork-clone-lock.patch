@@ -1,0 +1,64 @@
+# AEmulator Plus: fork() holds clone_lock, so a child never inherits it from an exiting thread
+diff --git a/linux-user/main.c b/linux-user/main.c
+index a3a0c33..b76c368 100644
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -143,6 +143,7 @@ unsigned long guest_stack_size = TARGET_DEFAULT_STACK_SIZE;
+ /* Make sure everything is in a consistent state for calling fork().  */
+ void fork_start(void)
+ {
++    clone_fork_start();     /* first: its holder may need the CPU list lock */
+     start_exclusive();
+     mmap_fork_start();
+ #ifdef TARGET_ARM
+@@ -182,6 +183,7 @@ void fork_end(int child)
+      * both child and parent.
+      */
+     end_exclusive();
++    clone_fork_end(child);
+ }
+ 
+ __thread CPUState *thread_cpu;
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index 201c265..c6ba3c4 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -6505,6 +6505,25 @@ static abi_long do_prctl(CPUArchState *env, abi_long option, abi_long arg2,
+ 
+ 
+ static pthread_mutex_t clone_lock = PTHREAD_MUTEX_INITIALIZER;
++
++/*
++ * AEmulator Plus: an exiting thread leaves the CPU list (and so the thread count in /proc/self/stat) while it still
++ * holds clone_lock. ART's zygote forks as soon as that count is 1, and the child inherited the lock held by a thread
++ * it does not have: its first pthread_create waited forever. fork() therefore holds clone_lock itself.
++ */
++void clone_fork_start(void)
++{
++    pthread_mutex_lock(&clone_lock);
++}
++
++void clone_fork_end(int child)
++{
++    if (child) {
++        pthread_mutex_init(&clone_lock, NULL);
++    } else {
++        pthread_mutex_unlock(&clone_lock);
++    }
++}
+ typedef struct {
+     CPUArchState *env;
+     pthread_mutex_t mutex;
+diff --git a/linux-user/user-internals.h b/linux-user/user-internals.h
+index c63ef45..ff8bf79 100644
+--- a/linux-user/user-internals.h
++++ b/linux-user/user-internals.h
+@@ -70,6 +70,8 @@ abi_long get_errno(abi_long ret);
+ const char *target_strerror(int err);
+ int get_osversion(void);
+ void init_qemu_uname_release(void);
++void clone_fork_start(void);
++void clone_fork_end(int child);
+ void fork_start(void);
+ void fork_end(int child);
+ 

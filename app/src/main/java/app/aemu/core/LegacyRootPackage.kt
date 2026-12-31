@@ -29,16 +29,19 @@ internal enum class LegacyRootPackage(val method: RootMethod, val packageName: S
     data class BootStatus(val stage: BootStage, val detail: String)
 
     fun offered(img: GuestImage): Boolean = when (this) {
-        SUPERSU -> (img.api in 21..25 && img.engine == Engine.N64) ||
-            (img.api in 18..19 && img.engine == Engine.KK)
+        SUPERSU -> (img.api in 21..25 && img.halEngine == Engine.N64) ||
+            // Modified for AEmulator Plus (2026-12-31), issue #302: SuperSU 2.82 installs on Android 2.3+ (API 9), not only 4.3+. Below 4.3 it is
+            // a plain su (no SELinux, so no supolicy / libsupol, see unpack) that the universal engine's su emulation already serves for ChainsDD,
+            // so SuperSU is offered next to ChainsDD there instead of being refused.
+            (img.api in 9..19 && img.engine == Engine.KK)
         CHAINSDD -> img.api in 3..17 && img.engine == Engine.KK
     }
 
-    fun runner(paths: VmPaths, img: GuestImage): File = paths.nativeBin(when {
+    fun runner(paths: VmPaths, img: GuestImage): File = paths.nativeBin(img.engineTranslator(paths, when {
         this == SUPERSU && img.engine == Engine.N64 -> Kernel64.forApi(img.api).runner
         img.arch == GuestArch.ARM -> CHAINSDD_ARM_RUNNER
         else -> img.arch.translator(img.engine)
-    })
+    }))
 
     fun runnerSupported(runner: File, engine: Engine): Boolean {
         val marker = when {
@@ -103,7 +106,7 @@ internal enum class LegacyRootPackage(val method: RootMethod, val packageName: S
                 manager = ctx.packageManager.getPackageArchiveInfo(File(scratch, "Superuser.apk").path, 0)
                     ?: error("The archive must contain a valid manager APK")
                 require(manager.packageName == packageName) { "The archive needs a manager APK for $packageName" }
-                require((manager.applicationInfo?.minSdkVersion ?: 1) <= img.api) {
+                require((if (android.os.Build.VERSION.SDK_INT >= 24) manager.applicationInfo?.minSdkVersion ?: 1 else 1) <= img.api) {
                     "The manager APK requires a newer Android version than this guest"
                 }
                 Files.deleteIfExists(storage(paths.root, "manager.pending").toPath())
@@ -176,7 +179,7 @@ internal enum class LegacyRootPackage(val method: RootMethod, val packageName: S
             val source = File(active, name)
             val path = dest.toPath()
             val backup = File(dest.parentFile, dest.name + backupSuffix).toPath()
-            val ours = Files.isSymbolicLink(path) && Files.readSymbolicLink(path) == target(dest, source)
+            val ours = Files.isSymbolicLink(path) && FsLinks.read(path) == target(dest, source)
             if (ours) Files.delete(path)
             if (Files.exists(backup, NOFOLLOW_LINKS) && !Files.exists(path, NOFOLLOW_LINKS)) {
                 Files.move(backup, path)
@@ -192,12 +195,12 @@ internal enum class LegacyRootPackage(val method: RootMethod, val packageName: S
         val backup = File(dest.parentFile, dest.name + backupSuffix).toPath()
         val relative = target(dest, source)
 
-        if (Files.isSymbolicLink(path) && Files.readSymbolicLink(path) == relative) return
+        if (Files.isSymbolicLink(path) && FsLinks.read(path) == relative) return
         require(!Files.exists(backup, NOFOLLOW_LINKS)) { "Root package backup already exists for $guestPath" }
         require(!Files.isDirectory(path, NOFOLLOW_LINKS)) { "$guestPath is a directory" }
         Files.createDirectories(path.parent)
         if (Files.exists(path, NOFOLLOW_LINKS)) Files.move(path, backup)
-        Files.createSymbolicLink(path, relative)
+        FsLinks.symlink(path, relative)
     }
 
     private fun destination(root: File, path: String): File =

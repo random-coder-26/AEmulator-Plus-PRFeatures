@@ -188,8 +188,6 @@
     <string name="as_accent_sat">Насиченість</string>
     <string name="as_accent_val">Яскравість</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Встановити дельта-образ OTA поверх цього образу системи</string>
-    <string name="vs_ota_sub">Інкрементальний zip-архів оновлення. Його метадані звіряються з build.prop цієї системи до внесення будь-яких змін.</string>
     <string name="vs_ota_button">Встановити…</string>
     <string name="vs_ota_checking">Перевірка OTA…</string>
     <string name="vs_ota_confirm_title">Встановити це OTA?</string>

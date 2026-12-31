@@ -1,0 +1,78 @@
+futex: fall back to the old syscall with a 32-bit timespec on 32-bit hosts without futex_time64
+
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -8713,6 +8713,33 @@
+ }
+ #endif
+ 
++#if HOST_LONG_BITS == 32 && defined(__NR_futex) && defined(__NR_futex_time64)
++/*
++ * The host libc (musl) has a 64-bit time_t, but kernels before 5.1 only have
++ * the old futex syscall, whose timespec is two 32-bit words.  Convert the
++ * timeout for it; for requeue/wake-op the argument is a count, not a pointer.
++ */
++struct host_old_timespec {
++    int32_t tv_sec;
++    int32_t tv_nsec;
++};
++
++static const void *futex_old_timeout(int op, const struct timespec *ts,
++                                     struct host_old_timespec *old)
++{
++    int cmd = op & FUTEX_CMD_MASK;
++
++    if (!ts || (cmd != FUTEX_WAIT && cmd != FUTEX_WAIT_BITSET &&
++                cmd != FUTEX_LOCK_PI && cmd != FUTEX_LOCK_PI2 &&
++                cmd != FUTEX_WAIT_REQUEUE_PI)) {
++        return ts;
++    }
++    old->tv_sec = ts->tv_sec > INT32_MAX ? INT32_MAX : ts->tv_sec;
++    old->tv_nsec = ts->tv_nsec;
++    return old;
++}
++#endif
++
+ static int do_sys_futex(int *uaddr, int op, int val,
+                          const struct timespec *timeout, int *uaddr2,
+                          int val3)
+@@ -8727,7 +8754,17 @@
+ #if defined(__NR_futex_time64)
+     if (sizeof(timeout->tv_sec) == 8) {
+         /* _time64 function on 32bit arch */
+-        return sys_futex_time64(uaddr, op, val, timeout, uaddr2, val3);
++        int ret = sys_futex_time64(uaddr, op, val, timeout, uaddr2, val3);
++#if defined(__NR_futex)
++        if (ret == -1 && errno == ENOSYS) {
++            struct host_old_timespec old;
++
++            return sys_futex(uaddr, op, val,
++                             futex_old_timeout(op, timeout, &old),
++                             uaddr2, val3);
++        }
++#endif
++        return ret;
+     }
+ #endif
+ #if defined(__NR_futex)
+@@ -8751,8 +8788,18 @@
+ #if defined(__NR_futex_time64)
+     if (sizeof(timeout->tv_sec) == 8) {
+         /* _time64 function on 32bit arch */
+-        return get_errno(safe_futex_time64(uaddr, op, val, timeout, uaddr2,
+-                                           val3));
++        int ret = get_errno(safe_futex_time64(uaddr, op, val, timeout, uaddr2,
++                                              val3));
++#if defined(__NR_futex)
++        if (ret == -TARGET_ENOSYS) {
++            struct host_old_timespec old;
++
++            return get_errno(safe_futex(uaddr, op, val,
++                                        futex_old_timeout(op, timeout, &old),
++                                        uaddr2, val3));
++        }
++#endif
++        return ret;
+     }
+ #endif
+ #if defined(__NR_futex)

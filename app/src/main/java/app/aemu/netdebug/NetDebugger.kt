@@ -166,7 +166,7 @@ class NetDebugger(private val dir: File, private val caDir: File, private val sa
         for (a in addrs) a.hostAddress?.let { ipToHost[it] = host }
         if (!fakeIps) return addrs
         val fake = hostToFake.getOrPut(host.lowercase()) {
-            val n = nextFake.getAndUpdate { if (it >= 65000) 1 else it + 1 }
+            val n = synchronized(nextFake) { nextFake.get().also { nextFake.set(if (it >= 65000) 1 else it + 1) } }
             "127.77.${n shr 8}.${n and 0xff}".also { fakeToHost[it] = host.lowercase() }
         }
         return listOf(InetAddress.getByName(fake))

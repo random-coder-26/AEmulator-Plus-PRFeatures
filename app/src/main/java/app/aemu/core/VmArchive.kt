@@ -64,7 +64,7 @@ internal object VmArchive {
                 if (!attrs.isRegularFile && !attrs.isDirectory && !attrs.isSymbolicLink) return
                 var link: String? = null
                 if (attrs.isSymbolicLink) {
-                    val target = Files.readSymbolicLink(file.toPath())
+                    val target = FsLinks.read(file.toPath())
                     if (target.isAbsolute) return // host-engine link (e.g. linker path alias), rebuilt by TreeFixer
                     val resolved = file.toPath().parent.resolve(target).normalize()
                     // Host-engine links are rebuilt by TreeFixer, never exported.
@@ -168,7 +168,7 @@ internal object VmArchive {
             }
             require(!Files.exists(file.toPath(), NOFOLLOW_LINKS)) { "Link conflicts with archive directory" }
             require(file.parentFile.isDirectory || file.parentFile.mkdirs())
-            Files.createSymbolicLink(file.toPath(), java.nio.file.Paths.get(target))
+            FsLinks.symlink(file.toPath(), java.nio.file.Paths.get(target))
             owner(file, stat.uid, stat.gid)
         }
         for ((file) in links) require(file.canonicalFile.toPath().startsWith(File(dir, "root").toPath())) { "Link chain escapes guest" }

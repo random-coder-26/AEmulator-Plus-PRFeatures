@@ -23,6 +23,8 @@ class GuestRunner(
     var noSmc = false
     var noTcgOpt = false
     var singleTouch = false
+    /** the phone's maximum refresh rate, for the "host" refresh rate setting */
+    var hostHz = RefreshRate.DEFAULT_HZ
     var binderVerbose = false
     /** set by the VM at start from [BinderGuard]: preload the binder guard into every guest program of this boot */
     @Volatile var guardArmed = false
@@ -49,12 +51,12 @@ class GuestRunner(
     /** instruction set of the guest's programs: picks the translator, the preload set and whether DHD_NO_SMC may be sent */
     val arch: GuestArch get() = img.arch
     val kernel: Kernel64 get() = Kernel64.forApi(img.api)
-    val qemu: File get() = paths.nativeBin(
+    val qemu: File get() = paths.nativeBin(img.engineTranslator(paths,
         if (engine == Engine.N64) kernel.runner
         // x86-32: one translator (libqemu_aemuplus_x86.so)
         else if (arch != GuestArch.ARM) arch.translator(engine)
         // ARM on the universal / 2.x engines: one translator for every release, 0.9 to 7.x (see ARM_TRANSLATOR)
-        else ARM_TRANSLATOR)
+        else ARM_TRANSLATOR))
     val runner: File get() = paths.nativeBin(engine.runner)
 
     fun cmdline(argv: List<String>, propsFile: File? = null): List<String> {
@@ -90,6 +92,9 @@ class GuestRunner(
 
     private var imageBcp: Pair<String, String>? = null
 
+    /** [AmazonResources.value] for this tree: null unless the firmware reads the variable; scanned once, env() runs for every program started */
+    private val amazonExtraResources: String? by lazy { AmazonResources.value(paths.root) }
+
     /** [BootClasspathRepair.addImageJars], once per list: env64 runs for every program started. */
     private fun imageBootClasspath(list: String): String =
         imageBcp?.takeIf { it.first == list }?.second
@@ -100,6 +105,8 @@ class GuestRunner(
         val e = LinkedHashMap<String, String>()
         for ((k, v) in img.exports) if (k !in EXPORTS_SKIP) e[k] = v
         e.putAll(extraExports)
+        // Added for AEmulator Plus (2026-12-27): Fire OS's PackageManagerService has no null check on this variable (see AmazonResources)
+        AmazonResources.apply(e, amazonExtraResources)
         e["PATH"] = img.exports["PATH"] ?: "/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin"
         e["LD_LIBRARY_PATH"] = "/vendor/lib64:/system/lib64"
         e["ANDROID_ROOT"] = img.exports["ANDROID_ROOT"] ?: "/system"
@@ -152,19 +159,23 @@ class GuestRunner(
         e["AEMU64_GAMEPAD"] = File(paths.root, "dev/aemu_gamepad").absolutePath
         // 32-bit firmware whose libbinder insists on protocol 7: the guest runner (libaemu64_26/27) answers BINDER_VERSION
         // with it and translates the 32-bit binder structures for those programs (see BinderProtocol)
-        BinderProtocol.saved(paths.bin)?.let { e[BinderProtocol.GUEST_ENV] = it.toString() }
+        (BinderProtocol.saved(paths.bin) ?: preTrebleProtocol)?.let { e[BinderProtocol.GUEST_ENV] = it.toString() }
         // Modified for AEmulator Plus (2026-11-04): the translators come from the firmware's architecture (GuestArch.n64Lib32/64):
         // ARM: libqemu_arm.so for its 32-bit programs; x86: libqemu_i386.so; x86-64: libqemu_x86_64.so for the 64-bit programs
         // and libqemu_i386.so for the 32-bit side. The runner (libaemu64_<api>.so) picks by the program's ELF class and machine.
         // Added 2026-12-21: KaiOS 3 has its own 32-bit translator, see KaiOs.TRANSLATOR
         // Added 2026-12-21: the "A32 JIT" setting swaps the ARM translator for the JIT build, see GuestArch.n64Translator32
-        val lib32 = arch.n64Translator32(arch == GuestArch.ARM && KaiOs.isTreble(paths.root), img.settings.a32Jit) { paths.nativeBin(it).canExecute() }
+        // Added 2026-12-28: the "x86 JIT" setting swaps qemu-i386 / qemu-x86_64 for their JIT builds, see GuestArch.withX86Jit
+        val canRun = { n: String -> paths.nativeBin(n).canExecute() }
+        // Added for AEmulator Plus (2026-12-30): a 32-bit phone runs the firmware's ARM programs itself (libaemu32_<api>.so, native/guest32):
+        // the runner has no translator process and ignores AEMU64_QEMU, but a program of another architecture would die there. None is set.
+        val lib32 = if (HostAbi.is32BitOnly) "" else arch.withX86Jit(arch.n64Translator32(arch == GuestArch.ARM && KaiOs.isTreble(paths.root), img.settings.a32Jit, canRun), img.settings.x86Jit, canRun)
         lib32.takeIf { it.isNotEmpty() }?.let { paths.nativeBin(it) }?.takeIf { it.canExecute() }?.let { e["AEMU64_QEMU"] = it.absolutePath }
         if (lib32 == KaiOs.TRANSLATOR) e["AEMU64_PORT80"] = KaiOs.loopbackPort80.toString()
-        arch.n64Lib64?.let { paths.nativeBin(it) }?.takeIf { it.canExecute() }?.let { e["AEMU64_QEMU64"] = it.absolutePath }
+        if (!HostAbi.is32BitOnly) arch.n64Lib64?.let { arch.withX86Jit(it, img.settings.x86Jit, canRun) }?.let { paths.nativeBin(it) }?.takeIf { it.canExecute() }?.let { e["AEMU64_QEMU64"] = it.absolutePath }
         sdcardHost?.let { e["AEMU64_SDCARD"] = it.absolutePath }
         // (the GPU bridge for 32-bit programs is an ARM library: a firmware of another architecture never gets it)
-        if (img.settings.gpu && kernel.gpuBridge32 != null && !arch.foreign) {
+        if (img.settings.gpu && kernel.gpuBridge32 != null && !arch.foreign && !img.preTrebleNative) {
             e["DHD_GL"] = "/dev/socket/gl"
             if (!HostInfo.gpu().contains("adreno")) e["DHD_GL3"] = "0"
             e["AEMU_GL_RETARGET"] = "0"; e["AEMU_GL_CLIENT_ARRAYS"] = "0"      // as on the 4.4 engine for 4.3+
@@ -256,11 +267,34 @@ class GuestRunner(
         // program under qemu-arm: the QEMU_SET_ENV above replaces the guest's LD_PRELOAD with the xattr shim alone.
         val preload = extra["LD_PRELOAD"]
         if (preload != null && !arch.foreign && "AEMU64_QEMU" in e && isGuestElf32(paths.root, program)) qemuGuestPreload(e, preload)
+        if (img.preTrebleNative) preTrebleEnv(e)
         e.putAll(derivedExports)
         // (a firmware whose class paths come from its own init.environ.rc rather than derive_classpath: jars that moved between modules)
         if (derivedExports.isEmpty()) for (k in listOf("DEX2OATBOOTCLASSPATH", "SYSTEMSERVERCLASSPATH", "STANDALONE_SYSTEMSERVER_JARS"))
             e[k]?.let { e[k] = BootClasspathRepair.relocate(paths.root, it) }
+        arch.addJitCpu(e)
         return e
+    }
+
+    /** 32-bit libbinder of 5.0 - 7.1 speaks protocol 7 unless the firmware was built for the 64-bit structs (read once: whole files) */
+    private val preTrebleProtocol: Int? by lazy {
+        if (img.preTrebleNative && !BinderProtocol.firmwareWants8(paths.root)) 7 else null
+    }
+
+    /** [GuestImage.preTrebleNative]: what the universal engine's [env] gives these releases and [env64]'s 64-bit defaults get wrong */
+    private fun preTrebleEnv(e: MutableMap<String, String>) {
+        e["LD_LIBRARY_PATH"] = (img.exports["LD_LIBRARY_PATH"] ?: "/vendor/lib:/system/lib").let { lp ->
+            if (lp.split(':').contains("/system/lib")) lp else "$lp:/system/lib"
+        }
+        e["BOOTCLASSPATH"] = BootClasspathRepair.repair(paths.root, img.bootclasspath).bootclasspath
+        // a single physical card: the emulated-storage variables make ActivityManager fail every app start
+        val ext = img.exports["EXTERNAL_STORAGE"]
+        if (ext != null && !ext.startsWith("/storage/emulated")) {
+            e.remove("EMULATED_STORAGE_SOURCE"); e.remove("EMULATED_STORAGE_TARGET")
+        }
+        // the GPU bridge, as on the universal engine
+        e["AEMU_GL_RETARGET"] = "0"; e["AEMU_GL_CLIENT_ARRAYS"] = "0"
+        if (!HostInfo.gpu().contains("adreno")) e["DHD_GL3"] = "0"
     }
 
     /** [program]: the guest path of the program the environment is for (argv[0] of the service), null for a shell */
@@ -271,6 +305,8 @@ class GuestRunner(
         // переменные из init.rc прошивки (export …), кроме тех, что задаём сами
         for ((k, v) in img.exports) if (k !in EXPORTS_SKIP) e[k] = v
         e.putAll(extraExports)
+        // Added for AEmulator Plus (2026-12-27): Fire OS's PackageManagerService has no null check on this variable (see AmazonResources)
+        AmazonResources.apply(e, amazonExtraResources)
         e["PATH"] = img.exports["PATH"] ?: "/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin"
         e["DHD_ENV_LD_LIBRARY_PATH"] = (img.exports["LD_LIBRARY_PATH"] ?: "/vendor/lib:/system/lib").let { lp ->
             // Dalvik's java.library.path is this variable: System.loadLibrary("android_servers") only looks there,
@@ -339,7 +375,11 @@ class GuestRunner(
         e["DHD_FB_H"] = s.height.toString()
         e["DHD_IN_W"] = s.width.toString()
         e["DHD_IN_H"] = s.height.toString()
-        e["DHD_FB_HZ"] = RefreshRate.legacyHz(s.fbHz).toString()   // (-1 = host has no meaning for the old fixed-rate engines)
+        // Modified for AEmulator Plus (2026-12-25): the chosen rate (or the phone's) for fb0, and software vsync for Android 4.0 and older
+        val fbHz = RefreshRate.framebufferHz(s.fbHz, hostHz, s.gpu).toString()
+        e["DHD_FB_HZ"] = fbHz                 // the translator's own answer (up to 120)
+        e["AEMU_FB_HZ"] = fbHz                // libaemushim: any rate
+        if (s.vsync && img.api <= RefreshRate.PACED_MAX_API) e["AEMU_VSYNC_HZ"] = fbHz
         e["DHD_OWNERS"] = paths.owners.absolutePath
         e["DHD_NET_LOG"] = File(paths.bin, "net.log").absolutePath
         e["DHD_ASHMEM_LOG"] = File(paths.bin, "ashmem.log").absolutePath
@@ -380,6 +420,7 @@ class GuestRunner(
         }
         // (the native engine returned at the top: every guest here is started by libqemu_aemuplus_x86 / libqemu_aemuplus_arm, which read GUEST_<X>)
         archFixups(e)
+        arch.addJitCpu(e)
         return e
     }
 
@@ -437,12 +478,13 @@ class GuestRunner(
         pb.environment().clear()
         // (only derive_classpath is named to env(): every other one-shot command keeps the environment it had)
         pb.environment().putAll(env(extra, argv.firstOrNull()?.takeIf { it == DERIVE_CLASSPATH }))
-        val p = pb.start()
+        OrphanGuard.tag(pb)
+        val p = pb.start().reapable()
         val sb = StringBuilder()
         val t = Thread {
             runCatching { p.inputStream.bufferedReader().forEachLine { if (sb.length < 256_000) sb.append(it).append('\n') } }
         }.apply { isDaemon = true; start() }
-        if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) p.destroyForcibly()
+        if (!p.waitForCompat(timeoutMs, TimeUnit.MILLISECONDS)) p.destroyForciblyCompat()
         t.join(2000)
         val code = runCatching { p.exitValue() }.getOrDefault(-9)
         return code to sb.toString()

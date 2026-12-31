@@ -1,6 +1,8 @@
 /* AEmulator Plus addition, 2026-11-15: built-in file browser for imports. GPL-3.0; see NOTICE.md. */
 package app.aemu.ui
 
+import app.aemu.core.service
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -122,7 +124,7 @@ internal object FileAccess {
     fun runtimePermissions(): Array<String> = RUNTIME
 
     private fun runtimeGranted(ctx: Context) =
-        RUNTIME.any { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        RUNTIME.any { androidx.core.content.ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
 
     /** Android 10 with the permission but without the legacy-storage opt-out: files other than media cannot be read. */
     fun scopedOnly(ctx: Context): Boolean =
@@ -171,7 +173,7 @@ internal fun browserPlaces(ctx: Context): List<Place> {
         name?.takeIf { it.isNotBlank() } ?: ctx.getString(R.string.fb_removable, removable)
     }
     if (Build.VERSION.SDK_INT >= 30) {
-        val sm = ctx.getSystemService(StorageManager::class.java)
+        val sm = ctx.service(StorageManager::class.java)
         sm?.storageVolumes?.forEach { v ->
             val d = v.directory ?: return@forEach
             if (!v.isPrimary && v.state == Environment.MEDIA_MOUNTED) add(card(v.getDescription(ctx)), d, PlaceKind.REMOVABLE)

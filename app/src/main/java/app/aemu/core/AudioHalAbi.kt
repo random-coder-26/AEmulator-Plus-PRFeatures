@@ -48,14 +48,24 @@ object AudioHalAbi {
         //    "mov.w ip,#0x200" (4f f4 00 7c) and stores it next to the tag built by "movw r2,#0x4454" (44 f2 54 42).
         //    The shipped file has 0x200 (imm8 0x00); with the i:imm3 bits of this encoding 0x100 is imm8 0x80 and 0x300 is 0x40.
         val imm8 = when (version) { 0x0100 -> 0x80; 0x0200 -> 0x00; 0x0300 -> 0x40; else -> return null }
-        val movVer = byteArrayOf(0x4f, 0xf4.toByte(), 0x00, 0x7c)
-        val movwTag = byteArrayOf(0x44, 0xf2.toByte(), 0x54, 0x42)
+        // Modified for AEmulator Plus (2026-12-29): any destination register. The 2026-12-29 rebuild of the HALs (zig 0.17, which also
+        // reports the voice-call state to the app) loads the version into r3 ("4f f4 00 73") instead of ip ("4f f4 00 7c"); a compiler
+        // is free to pick another register next time, and the old exact match then left every 4.1 firmware with a refused 0x200 HAL.
+        val movVer = byteArrayOf(0x4f, 0xf4.toByte(), 0x00, 0x70)   // 0x70 | Rd in the last byte, see isMovVer
+        fun isMovVer(i: Int) = elf[i] == movVer[0] && elf[i + 1] == movVer[1] && elf[i + 2] == movVer[2] && (elf[i + 3].toInt() and 0xf0) == 0x70
+        // Modified for AEmulator Plus (2026-12-27, LG-F160K 4.1.2): the tag's "movw Rd,#0x4454" is not always built into r2 and not always
+        // after the version. audio.primary.fmvol.so loads it into r7 ("44 f2 54 47") BEFORE "mov.w ip,#0x200", so the old exact match
+        // (44 f2 54 42, within 48 bytes after) found nothing, the FM-volume HAL kept version 0x200 and a 4.1/4.2 AudioFlinger refused it
+        // ("wrong audio hw device version 0200", "could not open HW module primary", mediaserver SIGSEGV on every start).
+        // Any destination register (second halfword 0x40..0x4f in the low byte of the high half: i=0, imm3=100) and a window on both sides.
+        fun movwTagAt(k: Int) = elf[k] == 0x44.toByte() && elf[k + 1] == 0xf2.toByte() && elf[k + 2] == 0x54.toByte() &&
+            (elf[k + 3].toInt() and 0xf0) == 0x40
         var site = -1
         for (i in 0..elf.size - 4) {
-            if (elf[i] == movVer[0] && elf[i + 1] == movVer[1] && elf[i + 2] == movVer[2] && elf[i + 3] == movVer[3]) {
+            if (isMovVer(i)) {
                 var tagNear = false
-                for (k in i + 4..minOf(i + 48, elf.size - 4)) {
-                    if (elf[k] == movwTag[0] && elf[k + 1] == movwTag[1] && elf[k + 2] == movwTag[2] && elf[k + 3] == movwTag[3]) { tagNear = true; break }
+                for (k in maxOf(0, i - 48)..minOf(i + 48, elf.size - 4)) {
+                    if (movwTagAt(k)) { tagNear = true; break }
                 }
                 if (tagNear) { if (site >= 0) return null; site = i }
             }
@@ -262,6 +272,37 @@ object AudioHalAbi {
         val mode = deviceSlots(elf, "_ZN7android12AudioFlinger7setModeE12audio_mode_t")
         val master = deviceSlots(elf, "_ZN7android12AudioFlinger15setMasterVolumeEf")
         84 in fm && 88 in mode && 84 !in mode && 76 in master
+    }.getOrDefault(false)
+
+    /**
+     * Added for AEmulator Plus (2026-12-31): does the firmware's libaudioflinger call the audio_hw_device slot [slot] the way it probes the
+     * optional master volume / master mute getters, `ldr.w rT,[rDev,#slot]; cbz rT; ...; blx rT`? No symbols needed: Samsung's KitKat
+     * CAF build (GT-I9195 4.4.2) reads get_master_mute at +0x88 (AOSP: +0x84) in AudioFlinger::loadHwModule_l, while the symbol checks
+     * above found neither openOutput's slot nor setFmVolume. A device structure that ends at +0x88 gave that call a heap string
+     * (pc=0x494d5f4e, "N_MI") and mediaserver died on every start.
+     */
+    fun probesDeviceSlot(elf: ByteArray, slot: Int): Boolean = runCatching {
+        fun u16(o: Int) = (elf[o].toInt() and 0xff) or ((elf[o + 1].toInt() and 0xff) shl 8)
+        if (elf.size < 52 || elf[0] != 0x7f.toByte() || elf[1] != 'E'.code.toByte() || elf[4] != 1.toByte()) return false
+        var p = 0
+        while (p + 4 <= elf.size - 16) {
+            if ((u16(p) and 0xfff0) == 0xf8d0) {
+                val h = u16(p + 2)
+                val rt = h shr 12
+                if ((h and 0xfff) == slot && rt < 8) {
+                    var cbz = false
+                    var q = p + 4
+                    while (q < p + 16) {
+                        val x = u16(q)
+                        if ((x and 0xf500) == 0xb100 && (x and 7) == rt) cbz = true
+                        if (cbz && (x and 0xff87) == 0x4780 && ((x shr 3) and 15) == rt) return true
+                        q += 2
+                    }
+                }
+            }
+            p += 2
+        }
+        false
     }.getOrDefault(false)
 
     /** Device-struct offsets (as `ldr rX,[rY,#imm]`, imm 60..160) read by the exported Thumb function whose name starts with [prefix]. */

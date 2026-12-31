@@ -741,6 +741,42 @@ object ElfPatch {
         return 0
     }
 
+    /**
+     * Added for AEmulator Plus, 2026-12-27. Undoes [returnZero] / [returnValue] for the functions in [names] in a tree that
+     * already carries it: the entry bytes of each function are put back from [stock], the copy of the library made before it
+     * was ever patched. What gets written is exactly what [returnValueMatching] writes over (4 bytes for Thumb, 8 for ARM and
+     * AArch64). Nothing is touched unless [f] and [stock] are the same size and EVERY byte in which they differ lies inside
+     * one of those entries, so a library that was replaced or patched in some other way is left alone.
+     * Returns the number of functions put back, 0 when there was nothing to undo.
+     */
+    fun undoReturnValue(f: File, stock: File, names: Set<String>): Int {
+        val d = runCatching { f.readBytes() }.getOrNull() ?: return 0
+        val s = runCatching { stock.readBytes() }.getOrNull() ?: return 0
+        if (s.size != d.size || d.size < 52 || s.contentEquals(d)) return 0
+        val syms = symbolsIn(s, names) ?: return 0           // offsets come from the stock file's own symbol table
+        if (syms.isEmpty()) return 0
+        val is64 = s[4] == 2.toByte()
+        val entries = syms.values.map { v ->
+            val off = (v and 0xffffffffffL).toInt()
+            val thumb = !is64 && (((v shr 40) and 1L) == 1L)
+            off until minOf(off + (if (thumb) 4 else 8), s.size)
+        }
+        for (i in d.indices) {
+            if (d[i] != s[i] && entries.none { i in it }) return 0   // a difference elsewhere: not (only) our patch
+        }
+        if (!f.canWrite()) f.setWritable(true, true)
+        var n = 0
+        RandomAccessFile(f, "rw").use { raf ->
+            for (r in entries) {
+                if (r.any { d[it] != s[it] }) {
+                    raf.seek(r.first.toLong()); raf.write(s, r.first, r.last - r.first + 1)
+                    n++
+                }
+            }
+        }
+        return n
+    }
+
     /** Сделать функции «return 0». Возвращает число изменённых (уже исправленные не считаются). */
     fun returnZero(f: File, names: Set<String>, includeSymtab: Boolean = false): Int =
         returnZeroMatching(f, includeSymtab) { it in names }

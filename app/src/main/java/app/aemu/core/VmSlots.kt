@@ -156,7 +156,7 @@ object VmSlots {
     }
 
     private fun runningProcesses(ctx: Context): Set<String>? = runCatching {
-        ctx.getSystemService(ActivityManager::class.java).runningAppProcesses?.map { it.processName }?.toSet()
+        ctx.service(ActivityManager::class.java).runningAppProcesses?.map { it.processName }?.toSet()
     }.getOrNull()
 
     fun snapshot(ctx: Context): Snapshot {

@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">日志已保存：%1$s</string>
     <string name="m_save_logs_fail">无法保存日志：%1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">在此系统镜像上安装增量 OTA 镜像</string>
-    <string name="vs_ota_sub">增量更新 zip。在做出任何更改之前，会先将其元数据与此系统的 build.prop 进行核对。</string>
     <string name="vs_ota_button">安装…</string>
     <string name="vs_ota_checking">正在检查 OTA…</string>
     <string name="vs_ota_confirm_title">安装此 OTA？</string>

@@ -12,7 +12,8 @@ internal object MagiskSupport {
      * the armeabi-v7a build under qemu-arm, which has no setns/mount stand-ins: not done.
      */
     fun offered(img: GuestImage, root: File): Boolean =
-        img.effective().engine == Engine.N64 && img.arch == GuestArch.ARM && MagiskCore.hasArm64Userland(root)
+        // (Magisk's arm64 userland cannot run on a 32-bit phone)
+        HostAbi.is64 && img.effective().engine == Engine.N64 && img.arch == GuestArch.ARM && MagiskCore.hasArm64Userland(root)
 
     /** [uri] is the Magisk app APK (the full app, not the stub). Stop all VMs first, as for the other imports. */
     fun install(ctx: Context, id: String, uri: Uri): MagiskCore.Info =

@@ -79,12 +79,12 @@ object ImageStore {
     fun list(ctx: Context): List<GuestImage> =
         imagesDir(ctx).listFiles()?.mapNotNull { d ->
             val f = File(d, "image.json")
-            if (!f.isFile) null else runCatching { GuestImage.fromJson(JSONObject(f.readText())) }.getOrNull()
+            if (!f.isFile) null else runCatching { GuestImage.fromJson(JSONObject(f.readText())) }.getOrNull()?.let { WindowsPhone.heal(ctx, it) }
         }?.sortedByDescending { it.createdAt } ?: emptyList()
 
     fun get(ctx: Context, id: String): GuestImage? {
         val f = VmPaths(ctx, id).meta
-        return if (f.isFile) runCatching { GuestImage.fromJson(JSONObject(f.readText())) }.getOrNull() else null
+        return if (f.isFile) runCatching { GuestImage.fromJson(JSONObject(f.readText())) }.getOrNull()?.let { WindowsPhone.heal(ctx, it) } else null
     }
 
     @Synchronized fun save(ctx: Context, img: GuestImage) {
@@ -118,6 +118,7 @@ object ImageStore {
      * so the first boot is quick) or a full copy of it, its own memory-card folder and settings.
      */
     fun clone(ctx: Context, src: GuestImage, name: String, copyData: Boolean, customSettings: VmSettings? = null, cancelled: () -> Boolean = { false }, progress: (String) -> Unit): GuestImage {
+        if (SystemPack.isPacked(ctx, src.id)) SystemPack.unpack(ctx, src.id, progress)
         val from = VmPaths(ctx, src.id)
         val need = du(from.root) + du(File(from.root, "system").canonicalFile).takeIf { File(from.root, "system").canonicalPath != File(from.root, "system").path } .let { it ?: 0 }
         val free = imagesDir(ctx).usableSpace
@@ -205,9 +206,10 @@ object ImageStore {
         val st = ArrayDeque<File>().apply { add(f) }
         while (st.isNotEmpty()) {
             val x = st.removeLast()
-            val isLink = runCatching { android.system.OsConstants.S_ISLNK(Os.lstat(x.path).st_mode) }.getOrDefault(false)
-            if (isLink) continue
-            if (x.isDirectory) x.listFiles()?.forEach { st.add(it) } else n += x.length()
+            val stat = runCatching { Os.lstat(x.path) }.getOrNull() ?: continue
+            if (android.system.OsConstants.S_ISLNK(stat.st_mode)) continue
+            // space really taken, not the length: the empty files of a compressed system count as nothing
+            if (x.isDirectory) x.listFiles()?.forEach { st.add(it) } else n += stat.st_blocks * 512
         }
         return n
     }

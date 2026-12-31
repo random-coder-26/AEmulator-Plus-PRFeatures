@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build libqemu_aemuplus_{arm,x86}.so (static aarch64 musl qemu-user 8.2.4) with zig.
-# Meant for Debian inside proot (Termux). Keep it next to patches/ and run:
+# Meant for Debian inside proot (Termux). Run it from a full checkout (it also reads ../guest64 and ../archive):
 #     bash build_linuxaarch64_zig.sh            # build (re-running resumes)
 #     bash build_linuxaarch64_zig.sh --clean    # start over (downloads are kept)
 # Overridable: WORK, OUT_DIR, JOBS
+#     JIT=1 bash build_linuxaarch64_zig.sh       # libqemu_aemuplus_{arm,x86}_jit.so (a32jit / x86jit as the CPU core, see jit/)
 set -Eeuo pipefail
 
 QEMU_VER=8.2.4
@@ -183,8 +184,15 @@ W
 fi
 
 # ---- 6. qemu source + our changes ------------------------------------------------
-Q="$B/qemu"
-STAMP=$(cd "$SRC" && find patches src src-target -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+JIT="${JIT:-}"
+# ---- 6-8 run once for the plain build, once per architecture for JIT=1 ----------
+build_variant() { # arch (empty: plain), jit dir suffix, jit name, targets, install pairs
+ARCH=$1 JITNAME=$2 JITNAME_SHORT=$3 TARGETS=$4 PAIRS=$5
+Q="$B/qemu${ARCH:+-jit-$ARCH}"
+# compressed system files: zpack.c is shared with the 64-bit runners, the decoder with native/archive
+ZPACK="$SRC/../guest64" ZSTD="$SRC/../archive/third_party/zstd"
+[ -f "$ZPACK/zpack.c" ] && [ -f "$ZSTD/zstd.h" ] || die "needs ../guest64/zpack.c and ../archive/third_party/zstd (run from a full checkout)"
+STAMP=$(cd "$SRC" && find patches src src-target ${JIT:+jit/$ARCH.patch ../qemu_${JITNAME}/jit} ../guest64/zpack.c ../guest64/zpack.h ../archive/third_party/zstd -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 if [ "$(cat "$Q/.stamp" 2>/dev/null || true)" != "$STAMP" ]; then
     log "unpacking qemu $QEMU_VER and applying patches"
     unpack qemu.tar.gz "$Q"
@@ -192,9 +200,18 @@ if [ "$(cat "$Q/.stamp" 2>/dev/null || true)" != "$STAMP" ]; then
         patch -d "$Q" -p1 --forward --batch --quiet < "$p" || die "patch failed: ${p##*/}"
     done < <(printf '%s\n' "$SRC"/patches/*.patch | LC_ALL=C sort)
     cp "$SRC"/src/* "$Q/linux-user/"
+    cp "$ZPACK/zpack.c" "$ZPACK/zpack.h" "$Q/linux-user/"
+    mkdir -p "$Q/linux-user/zstd"
+    cp -r "$ZSTD"/*.h "$ZSTD/common" "$ZSTD/decompress" "$Q/linux-user/zstd/"
     cp "$SRC"/src-target/i386/target_proc.h "$Q/linux-user/i386/target_proc.h"
     # The GitHub archive has no subprojects. qemu-user needs none of them:
     # satisfy configure's keycodemapdb check and drop the softfloat test suite.
+    if [ -n "$JIT" ]; then
+        patch -d "$Q" -p1 --forward --batch --quiet < "$SRC/jit/$ARCH.patch" || die "patch failed: jit/$ARCH.patch"
+        d="$Q/linux-user/$([ "$ARCH" = arm ] && echo arm || echo i386)/$JITNAME_SHORT"
+        mkdir -p "$d"
+        cp "$SRC/../qemu_${JITNAME}"/jit/*.h "$SRC/../qemu_${JITNAME}"/jit/*.inc "$SRC/../qemu_${JITNAME}/jit/$JITNAME_SHORT.c" "$d/"
+    fi
     mkdir -p "$Q/subprojects/keycodemapdb" && touch "$Q/subprojects/keycodemapdb/README"
     sed -i "/subdir('fp')/d" "$Q/tests/meson.build"
     echo "$STAMP" > "$Q/.stamp"
@@ -209,7 +226,7 @@ if [ ! -f "$Q/build/.configured" ]; then
     (cd "$Q/build" && ../configure \
         --python="$VENV/bin/python" \
         --cross-prefix="$T-" --cc="$T-gcc" --cxx="$T-g++" --host-cc=cc \
-        --target-list=arm-linux-user,i386-linux-user \
+        --target-list="$TARGETS" \
         --static --enable-pie --disable-werror --disable-download \
         --disable-system --disable-tools --disable-docs --disable-guest-agent \
         --disable-attr --disable-capstone --disable-debug-info \
@@ -218,13 +235,13 @@ if [ ! -f "$Q/build/.configured" ]; then
     touch "$Q/build/.configured"
 fi
 log "compiling qemu with $JOBS job(s)"
-ninja -C "$Q/build" -j"$JOBS" qemu-arm qemu-i386
+ninja -C "$Q/build" -j"$JOBS" $(for t in ${TARGETS//,/ }; do echo "qemu-${t%-linux-user}"; done)
 
 # ---- 8. install ----------------------------------------------------------------------
 log "copying to $OUT_DIR"
 mkdir -p "$OUT_DIR"
-for pair in arm:arm i386:x86; do
-    bin="$Q/build/qemu-${pair%:*}" dst="$OUT_DIR/libqemu_aemuplus_${pair#*:}.so"
+for pair in $PAIRS; do
+    bin="$Q/build/qemu-${pair%:*}" dst="$OUT_DIR/libqemu_aemuplus_${pair#*:}${JIT:+_jit}.so"
     file -b "$bin" | grep -q 'ARM aarch64.*static-pie linked' || die "unexpected binary: $(file -b "$bin")"
     # test where it was built: /sdcard does not allow running programs
     if [ "$(uname -m)" = aarch64 ]; then
@@ -234,4 +251,11 @@ for pair in arm:arm i386:x86; do
     chmod 755 "$dst" 2>/dev/null || true
     ls -lh "$dst"
 done
+}
+if [ -z "$JIT" ]; then
+    build_variant "" "" "" arm-linux-user,i386-linux-user "arm:arm i386:x86"
+else
+    build_variant arm a32jit a32jit arm-linux-user arm:arm
+    build_variant x86 x86jit x86jit i386-linux-user i386:x86
+fi
 log "done"

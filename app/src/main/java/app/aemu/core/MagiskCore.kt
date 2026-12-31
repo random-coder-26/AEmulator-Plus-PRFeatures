@@ -177,10 +177,10 @@ internal object MagiskCore {
 
     /** Is [p] what `mknod x c 0 0` leaves behind in the guest (an overlay whiteout)? */
     fun isWhiteout(p: Path): Boolean =
-        Files.isSymbolicLink(p) && runCatching { Files.readSymbolicLink(p).toString().startsWith(WHITEOUT) }.getOrDefault(false)
+        Files.isSymbolicLink(p) && runCatching { FsLinks.read(p).toString().startsWith(WHITEOUT) }.getOrDefault(false)
 
     private fun isDeviceMarker(p: Path): Boolean =
-        Files.isSymbolicLink(p) && runCatching { Files.readSymbolicLink(p).toString().startsWith(DEV_PREFIX) }.getOrDefault(false)
+        Files.isSymbolicLink(p) && runCatching { FsLinks.read(p).toString().startsWith(DEV_PREFIX) }.getOrDefault(false)
 
     /** Takes Magisk out: [deactivate], then binaries deleted. Modules and magisk.db stay. */
     fun uninstall(root: File, log: (String) -> Unit = {}) {
@@ -281,18 +281,18 @@ internal object MagiskCore {
         copyExec(File(bin, "magisk"), File(tmp, "magisk"))
         File(bin, "magisk32").takeIf { it.isFile }?.let { copyExec(it, File(tmp, "magisk32")) }   // zygiskd32 / the 32-bit loader look for it here
         for (n in listOf("su", "resetprop", "magiskpolicy", "supolicy"))
-            Files.createSymbolicLink(File(tmp, n).toPath(), java.nio.file.Paths.get("magisk"))   // applets, picked by argv[0]
+            FsLinks.symlink(File(tmp, n).toPath(), java.nio.file.Paths.get("magisk"))   // applets, picked by argv[0]
         File(bin, "busybox").takeIf { it.isFile }?.let { copyExec(it, File(tmp, ".magisk/busybox/busybox")) }
         // The Magisk app (HomeViewModel.ensureEnv -> app_functions.sh env_check) asks for a block device at .magisk/device/preinit
         // (magiskinit makes it from the partition that holds the preinit files) and, without one, shows "Your device needs reflash
         // Magisk" (exit code 2) however well everything else works. There is no partition here; a block-device marker of the shim
         // (vmount.h: the guest sees S_IFBLK, `[ -b ]` is true) is all the check looks at. The daemon only compares its device number
         // with the mountinfo (no match: "preinit dir not found", as before), it never opens it.
-        Files.createSymbolicLink(File(tmp, ".magisk/device/preinit").toPath(), java.nio.file.Paths.get(PREINIT_NODE))
+        FsLinks.symlink(File(tmp, ".magisk/device/preinit").toPath(), java.nio.file.Paths.get(PREINIT_NODE))
         // what the daemon would find in the ramdisk's config (it only logs when the file is missing)
         File(tmp, ".magisk/config").writeText("RECOVERYMODE=false\nSPLITCOMPILE=false\n")
         // magiskd bind-mounts /data/adb/modules here; a mount is a no-op in the guest, so make it the same directory
-        Files.createSymbolicLink(File(tmp, ".magisk/modules").toPath(), java.nio.file.Paths.get("../../data/adb/modules"))
+        FsLinks.symlink(File(tmp, ".magisk/modules").toPath(), java.nio.file.Paths.get("../../data/adb/modules"))
         for (d in listOf("modules", "modules_update", "post-fs-data.d", "service.d", "boot-completed.d")) File(root, "data/adb/$d").mkdirs()
         // world-traversable like the real thing (the guest's ids are faked: the files read as root's)
         tmp.walkTopDown().filter { it.isDirectory }.forEach { it.setReadable(true, false); it.setExecutable(true, false) }
@@ -307,7 +307,7 @@ internal object MagiskCore {
                 // relative: the shim hands paths to the phone's kernel, which would resolve an absolute link target on the PHONE
                 // (execve of /system/bin/su -> /debug_ramdisk/su was "su: inaccessible or not found")
                 val target = linkTarget(root, dir, n)
-                if (isOurLink(root, dir, n) && Files.readSymbolicLink(link).toString() == target) continue
+                if (isOurLink(root, dir, n) && FsLinks.read(link).toString() == target) continue
                 if (Files.exists(link, LinkOption.NOFOLLOW_LINKS)) {
                     val keep = File(dir, n + ORIG).toPath()
                     if (!Files.exists(keep, LinkOption.NOFOLLOW_LINKS)) {
@@ -315,7 +315,7 @@ internal object MagiskCore {
                         log("magisk: $guestDir/$n kept as $n$ORIG")
                     } else Files.delete(link)
                 }
-                Files.createSymbolicLink(link, java.nio.file.Paths.get(target))
+                FsLinks.symlink(link, java.nio.file.Paths.get(target))
             }
         }
     }
@@ -328,7 +328,7 @@ internal object MagiskCore {
     private fun isOurLink(root: File, dir: File, n: String): Boolean {
         val link = File(dir, n).toPath()
         if (!Files.isSymbolicLink(link)) return false
-        val t = Files.readSymbolicLink(link).toString()
+        val t = FsLinks.read(link).toString()
         return t == "/$TMP/$n" || t == linkTarget(root, dir, n)
     }
 
@@ -465,7 +465,7 @@ internal object MagiskCore {
                 when {
                     isWhiteout(sp) -> { if (remove(root, dest, j, log)) n++ }
                     isDeviceMarker(sp) -> log("magisk overlay: $childGuest is a device node other than a whiteout, skipped")
-                    Files.isSymbolicLink(sp) -> { place(root, dest, j, log) { Files.createSymbolicLink(dest, Files.readSymbolicLink(sp)) }; n++ }
+                    Files.isSymbolicLink(sp) -> { place(root, dest, j, log) { FsLinks.symlink(dest, FsLinks.read(sp)) }; n++ }
                     Files.isDirectory(sp, LinkOption.NOFOLLOW_LINKS) -> n += overlayDir(root, sp, childGuest, j, log)
                     Files.isRegularFile(sp, LinkOption.NOFOLLOW_LINKS) -> {
                         val ok = place(root, dest, j, log) {
@@ -527,7 +527,7 @@ internal object MagiskCore {
             val next = cur.resolve(c)
             if (Files.isSymbolicLink(next)) {
                 if (++hops > 40) return null
-                val t = Files.readSymbolicLink(next).toString()
+                val t = FsLinks.read(next).toString()
                 if (t.startsWith("/")) cur = rootP
                 t.split('/').filter { it.isNotEmpty() }.asReversed().forEach { todo.addFirst(it) }
             } else cur = next

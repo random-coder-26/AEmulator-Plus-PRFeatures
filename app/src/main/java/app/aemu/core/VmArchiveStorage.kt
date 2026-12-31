@@ -14,6 +14,7 @@ internal object VmArchiveStorage {
         VmStorageLease(ctx.filesDir).use { lease ->
             lease.acquire()
             GuestStorageWriters.requireIdle(ctx)
+            SystemPack.unpackHeld(ctx, img.id)
             val paths = VmPaths(ctx, img.id)
             val owners = HashMap<String, Pair<Long, Long>>()
             if (paths.owners.isFile) paths.owners.forEachLine { line ->

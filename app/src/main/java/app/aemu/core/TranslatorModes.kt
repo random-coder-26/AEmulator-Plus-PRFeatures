@@ -1,4 +1,4 @@
-/* Added for AEmulator Plus, 2026-12-03. GPL-3.0; see LICENSE and NOTICE.md. */
+/* Added for AEmulator Plus, 2026-12-03. GPL-3.0; see LICENSE and NOTICE.md. Modified 2026-12-28: forFirefoxOs takes the number of screens (2 to 4), see FirefoxOs.fbPages. Modified 2026-12-29: GUEST_FB_DEEP, see FirefoxOs.fbDeep. Modified 2026-12-30: GUEST_FB_FLIP for it. */
 package app.aemu.core
 
 /**
@@ -29,6 +29,10 @@ object TranslatorModes {
     const val THUMB_ODD_PC = "GUEST_THUMB_ODD_PC"
     /** qemu-x86 guest_fb.c: yres_virtual = 2 * yres (the answer of the former 1.0 builds) */
     const val FB_PAGES = "GUEST_FB_PAGES"
+    /** 1 with 3 or 4 [FB_PAGES]: fb0 is 32 bpp (bytes R,G,B,A) with that many screens, see FirefoxOs.fbDeep and guest_fb.c */
+    const val FB_DEEP = "GUEST_FB_DEEP"
+    /** absolute host path of the record of the posted screen, see FirefoxOs.fbFlipFile; with [FB_DEEP] it follows all the screens */
+    const val FB_FLIP = "GUEST_FB_FLIP"
     /** qemu guest_fb.c: host file that receives the 32-bit/16-bit format a client negotiated via FBIOPUT_VSCREENINFO */
     const val FB_INFO = "GUEST_FB_INFO"
     /** "1": every process is told a 32 bpp framebuffer (guest_fb.c; named after the boot logo it was written for) */
@@ -50,7 +54,11 @@ object TranslatorModes {
      * answer (smem_len = one screen) the clear of its second buffer runs past the mapping into whatever lies behind, and Gecko
      * hangs on the boot logo. [FB_PAGES] reports two screens; the host view already watches both for a native-UI boot.
      */
-    fun forFirefoxOs(): Map<String, String> = mapOf(FB_PAGES to "2")
+    fun forFirefoxOs(pages: Int = 2, deep: Boolean = false, flip: String? = null): Map<String, String> {
+        val m = linkedMapOf(FB_PAGES to pages.coerceIn(2, 4).toString())
+        if (deep && pages >= 3) { m[FB_DEEP] = "1"; if (flip != null) m[FB_FLIP] = flip }
+        return m
+    }
 
     /** The variables for an ARM guest on a non-native engine. Empty means "the stock behaviour of the translator". */
     fun forArm(engine: Engine, api: Int, release: String, playMode: Boolean): Map<String, String> {

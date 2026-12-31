@@ -16,7 +16,8 @@ package app.aemu.importer
  */
 internal object PartitionNames {
     private val SYSTEM = Regex("(?i)system(\\.ext4)?\\.img(\\.ext4)?|system\\.ext[234]|system_image\\.img|system\\.raw\\.img|system\\.rfs|factoryfs(\\.img|\\.rfs)?|system_signed(\\.img)?|system_a\\.(img|bin)")
-    private val BOOT = Regex("(?i)boot(\\.img|_signed(\\.img)?)|boot_a\\.(img|bin)")
+    // Modified for AEmulator Plus (2026-12-28): boot_prod.img / recovery_prod.img (Spreadtrum "prod" builds, e.g. GT-N9300 HTM_N9300) are the boot and recovery partitions too
+    private val BOOT = Regex("(?i)boot(\\.img|_signed(\\.img)?|_prod\\.img)|boot_a\\.(img|bin)")
     private val OEM = Regex("(?i)oem(\\.ext4)?\\.img(\\.ext4)?|oem\\.ext[234]|oem_signed(\\.img)?|oem\\.rfs|oem_a\\.(img|bin)")
     private val VENDOR = Regex("(?i)vendor(\\.ext4)?\\.img(\\.ext4)?|vendor\\.ext[234]|vendor_a\\.(img|bin)")
     /** More partitions that keep their name as the mount point (carrier / region packs, GKI module partitions, Transsion tr_* / tranfs). The guest asks for them by that very path. */
@@ -31,7 +32,7 @@ internal object PartitionNames {
     private const val SAMSUNG_HIDDEN = "hidden"
     /** Partitions besides system / vendor / oem: Treble and dynamic-partition ones, and the skins' own (Xiaomi mi_ext, OPPO my_*, vivo vgc, Samsung prism / optics, Alcatel/TCL custpack: system/build.prop is a symlink into it). */
     private val EXTRA = Regex("(?i)(product|system_ext|odm|custpack|mi_ext|vgc|prism|optics|$SAMSUNG_HIDDEN|my_[a-z0-9]+|$EXTRA_NAMES)(_[ab])?((\\.ext4|\\.erofs|\\.f2fs)?\\.img(\\.ext4)?|\\.ext[234])(\\.lz4)?")
-    private val RECOVERY = Regex("(?i)recovery(\\.img|_signed(\\.img)?)(\\.lz4)?|recovery\\.(emmc|mmc)\\.win")
+    private val RECOVERY = Regex("(?i)recovery(\\.img|_signed(\\.img)?|_prod\\.img)(\\.lz4)?|recovery\\.(emmc|mmc)\\.win")
 
     /** The same partitions under their bare names (no extension at all); slot "_a" only, as above. */
     private val SYSTEM_BARE = Regex("(?i)system(_a)?")
@@ -143,6 +144,43 @@ internal object PartitionNames {
             if (buildProp && bin) return true
         }
         return false
+    }
+
+    /**
+     * Folder dump of the system partition at any depth ("system/…", "Firmware/system/…").
+     * Returns the prefix in front of "system/" ("" or "Firmware/"), or null if there is no dump.
+     * Below the top level a folder only counts if it holds typical system content, so that an
+     * unrelated "system" folder is not mistaken for the partition. The shallowest dump wins.
+     */
+    fun findSystemRoot(names: Collection<String>): String? {
+        val markers = listOf("framework/", "app/", "bin/", "lib/", "etc/")
+        val found = LinkedHashMap<String, Boolean>() // prefix -> has build.prop
+        for (raw in names) {
+            val n = raw.replace('\\', '/').trimStart('/')
+            var i = n.indexOf('/')
+            var start = 0
+            while (true) {
+                if (n.regionMatches(start, "system/", 0, 7, ignoreCase = true)) {
+                    val prefix = n.substring(0, start)
+                    val rest = n.substring(start + 7)
+                    if (start == 0) found.putIfAbsent("", false) // plain top-level system/ (legacy layout)
+                    if (rest == "build.prop") found[prefix] = true
+                    else if (markers.any { rest.startsWith(it) }) found.putIfAbsent(prefix, false)
+                }
+                if (i < 0) break
+                start = i + 1
+                i = n.indexOf('/', start)
+            }
+        }
+        if (found.isEmpty()) return null
+        return found.entries.sortedWith(compareBy<Map.Entry<String, Boolean>>({ it.key.count { c -> c == '/' } }, { !it.value })).first().key
+    }
+
+    /** "system/…" path for an entry under the dump rooted at [root], or null if it is outside it. */
+    fun systemRel(root: String?, n: String): String? {
+        if (root == null || n.length < root.length + 7 || !n.startsWith(root)) return null
+        if (!n.regionMatches(root.length, "system/", 0, 7, ignoreCase = true)) return null
+        return "system/" + n.substring(root.length + 7)
     }
 
     /**

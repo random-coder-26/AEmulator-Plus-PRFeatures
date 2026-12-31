@@ -881,6 +881,59 @@ int guest_ids_chown_forgive(int host_errno, const char *what)
     return 1;
 }
 
+/*
+ * Смена режима файла: общая папка «карты» режимы не меняет, гость обязан считать,
+ * что вышло.
+ *
+ * Зигота 4.4 на каждый fork готовит каталог эмулированной карты:
+ *
+ *   fs_prepare_dir("/mnt/shell/emulated/0", 0000, 0, 0)   // mkdir + chmod + chown
+ *
+ * Этот путь (как и /storage/emulated/*, /sdcard и прочие) мы уводим в общую папку
+ * образа на накопителе телефона (DHD_SDCARD). На телефоне, где накопитель — FUSE
+ * или sdcardfs (Samsung с Android 6: /storage/emulated/0/AEmulator/...), chmod
+ * даже у собственного каталога отдаёт EPERM:
+ *
+ *   E cutils   Failed to chmod(/mnt/shell/emulated/0, 0): Operation not permitted
+ *   E dalvikvm cannot mountExternalStorage(): Operation not permitted
+ *   E dalvikvm VM aborting
+ *
+ * — и ни один процесс приложения не переживает fork, а system_server не может
+ * запустить даже собственные службы (BOOT FAILURE making Package Manager Service
+ * ready). Патчи 0016 (chown) и 0025 (режим 0000 не запирает владельца) исходили
+ * из того, что сам chmod у хозяина проходит; на FUSE это не так.
+ *
+ * Успехом отвечаем только на EPERM. EACCES (нет входа в каталог по пути), ENOENT,
+ * EROFS и прочее — настоящие ошибки, и прятать их нельзя. Отключается переменной
+ * GUEST_CHMOD_STRICT=1.
+ *
+ * ⚠ Режим на такой папке остаётся тем, что есть: stat отдаёт правду. Гость, который
+ * после chmod сверяет режим (fs_prepare_dir 4.4 не сверяет), увидит расхождение.
+ */
+int guest_ids_chmod_forgive(int host_errno, const char *what)
+{
+    static bool told;
+    static int strict = -1;             /* -1 — не считано */
+
+    if (host_errno != EPERM) {
+        return 0;
+    }
+    if (strict < 0) {
+        const char *s = getenv("GUEST_CHMOD_STRICT");
+        strict = (s && s[0] == '1') ? 1 : 0;
+    }
+    if (strict) {
+        return 0;
+    }
+    if (!told) {
+        told = true;
+        qemu_log_mask(LOG_UNIMP,
+                      "guest_ids: смену режима хозяин не даёт (%s) — "
+                      "гостю отвечаем успехом\n", what ? what : "?");
+    }
+    return 1;
+}
+
 /* Сколько слоёв прав в наборе: версия 1 — один, версии 2 и 3 — два. */
 static int cap_items(uint32_t version)
 {

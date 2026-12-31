@@ -8,7 +8,7 @@ keeps the imported packages available for later boots.
 | --- | --- |
 | None | The VM starts without a root provider from AEmulator-Plus. |
 | Magisk or compatible fork | Import a full APK on an ARM64 guest with the native engine. The APK must include compatible Magisk binaries and boot scripts. The Android version must also meet the APK's own minimum. Importing another APK replaces the package in this slot. |
-| SuperSU | Import a SuperSU installer ZIP with the manager APK and binaries matching the guest architecture. Available on ARM Android 4.3–4.4 with the universal engine and Android 5.0–7.1 with the updated native runner. |
+| SuperSU | Import a SuperSU installer ZIP with the manager APK and binaries matching the guest architecture. Available on ARM Android 2.3–4.4 with the universal engine and Android 5.0–7.1 with the updated native runner. |
 | ChainsDD Superuser | Import a ChainsDD installer ZIP on Android 1.5–4.2 with the updated ARM or x86 universal translator. Use the ZIP release that matches the guest's Android version and architecture. |
 
 On the universal engine, SuperSU and ChainsDD share the patched ARM translator. The VM selects it only

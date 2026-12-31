@@ -9,8 +9,8 @@ cd "$(dirname "$0")" || exit 1
 python gen.py "$BIN/../sysroot/usr/include" || exit 1
 A=../../app/src/main/assets/engines
 W="-Wall -Wno-unused-function"
-"$BIN/clang" --target=aarch64-linux-android29 -O2 -fPIC -shared $W -Wl,-soname,libaemugl.so \
-  -o ../../app/src/main/jniLibs/arm64-v8a/libaemugl.so host.c -lEGL -lGLESv3 -llog -lnativewindow -landroid || exit 1
+"$BIN/clang" --target=aarch64-linux-android21 -O2 -fPIC -shared $W -Wl,-soname,libaemugl.so \
+  -o ../../app/src/main/jniLibs/arm64-v8a/libaemugl.so host.c -lEGL -lGLESv3 -llog -landroid -ldl || exit 1
 "$BIN/llvm-strip" ../../app/src/main/jniLibs/arm64-v8a/libaemugl.so
 for TAG in "$@"; do
   # (API 21: thread-local storage through libc's keys, which every bionic has)

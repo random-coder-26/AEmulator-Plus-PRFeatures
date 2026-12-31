@@ -44,8 +44,14 @@ object InitPlan {
      * the one ro.zygote names. (Before that they are in the root directory, the right variant only.)
      */
     fun hwRcFiles(root: File, props: Map<String, String>): List<File> {
-        val zygote = "init.${props["ro.zygote"] ?: "zygote64_32"}.rc"
-        return File(root, "system/etc/init/hw").listFiles()
+        val dir = File(root, "system/etc/init/hw")
+        // Added for AEmulator Plus (2026-12-28): a pure 32-bit tree takes init.zygote32.rc whatever the files read so far say.
+        // A 32-bit Android 13 TV firmware (ADT-4) keeps ro.zygote=zygote32 in the vendor's properties only and ships all three
+        // rc files: the zygote64_32 default gave a plan with no primary zygote, so system_server never started and every
+        // service waited for it.
+        val pure32 = isPure32Tree(root) && File(dir, "init.zygote32.rc").isFile
+        val zygote = "init.${if (pure32) "zygote32" else props["ro.zygote"] ?: "zygote64_32"}.rc"
+        return dir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".rc") && (!it.name.startsWith("init.zygote") || it.name == zygote) }
             ?.sortedBy { if (it.name == "init.rc") "" else it.name } ?: emptyList()
     }
@@ -194,7 +200,10 @@ object InitPlan {
             // launch app_process32 (defaults() already builds that command line).
             val zygote32Only = r.name == "zygote" &&
                 !File(root, "system/bin/app_process").isFile && File(root, "system/bin/app_process32").isFile
-            var def = found?.takeUnless { zygote32Only }?.let { toService(it, r) } ?: defaults(r.name, api, root)?.let {
+            // Added for AEmulator Plus (2026-12-28): a zygote entry naming a program the tree does not have (app_process64 on a
+            // 32-bit tree) must not leave the plan without a zygote: the default command line takes its place
+            val zygoteLost = r.name == "zygote" && found != null && !File(root, found.argv.first().removePrefix("/")).isFile
+            var def = found?.takeUnless { zygote32Only || zygoteLost }?.let { toService(it, r) } ?: defaults(r.name, api, root)?.let {
                 it.copy(waitSocket = r.waitSocket, delayMs = r.delayMs, restart = r.restart)
             } ?: continue
             // 8.0+ installd is a binder service: there is no socket to wait for
@@ -221,7 +230,7 @@ object InitPlan {
                 // second" lines), audioserver never answered, system_server's main thread hung in AudioSystem.setMasterBalance and
                 // the watchdog killed it after 65 s; zygote leaves with its system_server (exit 137).
                 (bin.startsWith("/system/bin/") || bin.startsWith("/system/xbin/") || bin.startsWith("/vendor/bin/") || bin.startsWith("/apex/") ||
-                    isHidlAllocator(bin) || isOplusMmList(bin) || isUnisocUmmd(bin)) &&
+                    isHidlAllocator(bin) || isAudioParameterParser(bin) || isOplusMmList(bin) || isUnisocUmmd(bin)) &&
                 File(root, bin.removePrefix("/")).isFile
         }.map { sv -> GuestService(sv.name, sv.argv, sv.sockets.toMap(), delayMs = 200, optional = true,
             // the camera service connects to itself (the API 1 parameters of each camera) and trusts that call only
@@ -487,7 +496,16 @@ object InitPlan {
             s.copy(argv = s.argv.take(1) + s.argv.drop(1).filterNot { HEALTHD_MODE_FLAGS.matches(it) })
         else s
 
-    /** The HIDL allocator service of 12+ (system_ext/bin/hw/android.hidl.allocator@1.0-service): the only system_ext program the plan starts. */
+    /**
+     * AOSP's example audio parameter parser (system_ext/bin/hw, class hal). It serves
+     * android.media.audio.IHalAdapterVendorExtension/default: where that is declared, audioserver waits for it for ever and
+     * system_server stops in StartAudioService.
+     */
+    fun isAudioParameterParser(bin: String): Boolean =
+        bin == "/system_ext/bin/hw/android.hardware.audio.parameter_parser.example_service" ||
+            bin == "/system/system_ext/bin/hw/android.hardware.audio.parameter_parser.example_service"
+
+    /** The HIDL allocator service of 12+ (system_ext/bin/hw/android.hidl.allocator@1.0-service). */
     fun isHidlAllocator(bin: String): Boolean =
         bin.startsWith("/system_ext/bin/hw/android.hidl.allocator@") || bin.startsWith("/system/system_ext/bin/hw/android.hidl.allocator@")
 

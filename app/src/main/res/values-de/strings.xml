@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">Logs gespeichert: %1$s</string>
     <string name="m_save_logs_fail">Logs konnten nicht gespeichert werden: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Delta-OTA-Image auf dieses System-Image installieren</string>
-    <string name="vs_ota_sub">Ein inkrementelles Update-ZIP. Seine Metadaten werden mit der build.prop dieses Systems abgeglichen, bevor etwas geändert wird.</string>
     <string name="vs_ota_button">Installieren…</string>
     <string name="vs_ota_checking">OTA wird geprüft…</string>
     <string name="vs_ota_confirm_title">Dieses OTA installieren?</string>

@@ -567,6 +567,13 @@ enum class Kernel64(
         // (14: the package manager asks apexd's binder service for the modules too; without the engine's stand-in nobody
         // answers, the apps inside the modules - the permission controller among them - are never scanned and system_server
         // dies with "There must be exactly one permissions manager; found []", zygote exit 137)
+        // Added for AEmulator Plus (2026-12-26): the audio HAL of 14 is the 7.0 one, as on 12 and 15. A generic 14 system image
+        // (TrebleDroid AP2A, Android 14 GSI) ships libaudiohal wrappers for 2.0, 5.0, 6.0, 7.0, 7.1 and AIDL, with no libaudiohal@4.0.so,
+        // and no check for "no HAL found". The engine's HIDL 4.0 host registered android.hardware.audio@4.0 and nothing else, so
+        // FactoryHal logged "Found no HAL version" and audioserver died in createPreferredImpl (SIGSEGV at address 0, code 139,
+        // restarted 12 times); system_server's main thread blocked on it, the watchdog fired after 65 s, zygote exit 137, black screen.
+        // The service's libraries are the engine's own, over the system's libhidlbase (see bringFirmwareHidlStackForAudio).
+        ownLibDirs = mapOf("vendor#bin#hw#android.hardware.audio.service" to "vendor/lib64/aemu-audio:vendor/lib64/aemu-vndk"),
         ownVndkDir = "vendor/lib64/aemu-vndk", manifestFragmentsAside = true, trebleLinkerConfig = true, propAreaSize = 512 * 1024, cgroup2Root = true, partitionsAtRoot = true, bpfMapNotes = true, linkerConfigTool = "apex/com.android.runtime/bin/linkerconfig", mediaProfilesFallback = true, manifestFragmentsKept = listOf("health", "aemu-"), oneFingerprint = true, vendorHeapProps = true, ownVendorUnderGsi = true, odmManifestFragmentsAside = true, lazyAidlServices = true, apexStandIn = true, ramBudget = true, gpuBridge64 = true, bootHardwareProp = true,
         firmwareOwn = listOf("vendor#bin#hw#android.hardware.media.omx@1.0-service", "vendor#etc#init#android.hardware.media.omx@1.0-service.rc",
             "vendor#lib#libavservices_minijail_vendor.so", "vendor#lib#libmediacodecservice.so", "vendor#lib#libminijail_vendor.so",
@@ -711,8 +718,9 @@ enum class Kernel64(
             "vendor#lib64#libhidltransport.so", "vendor#lib64#libhwbinder.so", "vendor#lib#libhidltransport.so", "vendor#lib#libhwbinder.so"),
         firmwareAside = listOf("vendor#lib64#hw#android.hardware.keymaster@3.0-impl-qti.so", "vendor#lib64#hw#android.hardware.gatekeeper@1.0-impl-qti.so"));
 
-    val runner: String get() = "libaemu64_$tag.so"
-    val binderd: String get() = "libbinderd64_$tag.so"
+    /** libaemu64_<tag>.so on a 64-bit phone, libaemu32_<tag>.so (native/guest32, the same runner for 32-bit programs run natively) on a 32-bit one */
+    val runner: String get() = HostAbi.runner(tag)
+    val binderd: String get() = HostAbi.binderd(tag)
     /** the engine's libEGL implementation, under the image root */
     /**
      * Added for AEmulator Plus (2026-11-02): where the 32-bit side of this release keeps its EGL drivers (the engine puts the
@@ -757,8 +765,19 @@ enum class Kernel64(
         val MTK_APPLIST_STANDIN: Map<String, String> = mapOf(
             "vendor.mediatek.hardware.mtkpower_applist.IMtkpower_applist/default" to "system_ext/lib64/libpowerhalwrap.so#mtkpower_applist")
 
+        /**
+         * Added for AEmulator Plus (2026-12-26): Samsung's Real Time Token and Widevine key provisioning HALs need the phone's
+         * secure hardware, and nothing here registers them. Their clients wait with no time limit ("Waited one second for ..."
+         * about a thousand times in an SM-S948B, API 37 log that ended in a Watchdog kill). An empty stand-in ends the wait.
+         */
+        val SEH_SECURITY_STANDINS: Map<String, String> = mapOf(
+            "vendor.samsung.hardware.security.rtts.ISehRealTimeToken/default" to
+                "system/lib64/vendor.samsung.hardware.security.rtts-V1-ndk.so#ISehRealTimeToken",
+            "vendor.samsung.hardware.security.widevine.keyprov.ISehWidevineKeyProv/default" to
+                "system/lib64/vendor.samsung.hardware.security.widevine.keyprov-V2-ndk.so#ISehWidevineKeyProv")
+
         /** The kernel's own stand-in services plus the ones every release from 12 gets. */
         fun standInServices(api: Int): Map<String, String> =
-            forApi(api).standInServices + (if (api >= 31) MTK_APPLIST_STANDIN else emptyMap())
+            forApi(api).standInServices + (if (api >= 31) MTK_APPLIST_STANDIN + SEH_SECURITY_STANDINS else emptyMap())
     }
 }

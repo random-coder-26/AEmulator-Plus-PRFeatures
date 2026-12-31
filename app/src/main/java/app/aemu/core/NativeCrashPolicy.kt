@@ -161,6 +161,7 @@ object NativeCrashPolicy {
             text.append("0x%08x".format(MtkDrvbPolicy.POISON))
             text.append(" and jumps there on purpose (the DRM plug-in logs \"This is not a MTK platform!\"). ")
         }
+        if (!text.endsWith(" ")) text.append(". ")
         text.append("zygote killed itself with SIGKILL after system_server was gone, so the exit code 137 is the end ")
         text.append("of that chain and not the cause; see the \"aemu_crash\" lines of the guest log")
         return text.toString()

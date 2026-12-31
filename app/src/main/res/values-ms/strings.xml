@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">Pasang…</string>
     <string name="vs_recovery_failed">Bukan imej pemulihan</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Pasang imej OTA delta di atas imej sistem ini</string>
-    <string name="vs_ota_sub">Zip kemas kini tokokan. Metadatanya disemak dengan build.prop sistem ini sebelum apa-apa diubah.</string>
     <string name="vs_ota_button">Pasang…</string>
     <string name="vs_ota_checking">Menyemak OTA…</string>
     <string name="vs_ota_confirm_title">Pasang OTA ini?</string>

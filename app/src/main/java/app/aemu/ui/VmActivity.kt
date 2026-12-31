@@ -1,4 +1,7 @@
-/* Modified for AEmulator Plus, 2026-12-16: editable on-screen gamepad controls (PadControls) replace the fixed floating pad.
+/* Modified for AEmulator Plus, 2026-12-30: Firefox OS 2.5 follows the screen the guest posted (GuestScreen.flipFile).
+ * Modified for AEmulator Plus, 2026-12-29: Firefox OS 2.5 reads fb0 as 32 bpp, see FirefoxOs.fbDeep.
+ * Modified for AEmulator Plus, 2026-12-28: Firefox OS 2.5 shows all four screens of fb0, see FirefoxOs.fbPages.
+ * Modified for AEmulator Plus, 2026-12-16: editable on-screen gamepad controls (PadControls) replace the fixed floating pad.
  * Modified for AEmulator Plus, 2026-12-16: Firefox OS radio menu (SIM status, signal, network type); incoming calls and messages reach Gecko.
  * Modified for AEmulator Plus, 2026-12-05: Bluetooth manager menu entry (emulated Bluetooth).
  * Modified for AEmulator Plus, 2026-12-09: generic gamepad button, on-screen controller and host controller input.
@@ -11,6 +14,8 @@
  * Modified for AEmulator Plus, 2026-11-24: system updates the guest asks its recovery to install are applied by the app (OtaRecovery).
  * Modified for AEmulator Plus, 2026-10-25: emulated wireless emergency alerts. GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.ui
+
+import app.aemu.core.service
 
 import app.aemu.R
 import android.util.Log
@@ -266,6 +271,8 @@ open class VmActivity : ComponentActivity() {
     private val processLifetime = android.os.Binder()
     private val heldNavKeys = HeldNavKeys { code, down -> if (::vm.isInitialized) vm.input.key(code, down) }
     private lateinit var surfaceView: SurfaceView
+    /** the display rate asked of the phone, see askRate */
+    private var askedHz = 60f
     /**
      * Shows the GPU's frames instead of [surfaceView] while a skin turns the guest's display (a SurfaceView cannot be rotated, a TextureView
      * can). It is the same guest picture on the same GPU path; only the host view it lands in differs.
@@ -303,6 +310,10 @@ open class VmActivity : ComponentActivity() {
     /** this system's setting "Notification light" (the settings sheet changes it while the system runs) */
     private var showLed by mutableStateOf(true)
     private var guestTopPx by mutableStateOf(0)
+    private var guestLeftPx by mutableStateOf(0)
+    /** the performance overlay in effect for this system, and whether this window is on screen to show it */
+    private var perf by mutableStateOf(app.aemu.core.PerfConfig())
+    private var perfVisible by mutableStateOf(false)
     private val logLines = mutableStateListOf<String>()
     private var controlsHeightPx = 0
     private var iconTurns by mutableStateOf(0)
@@ -420,9 +431,17 @@ open class VmActivity : ComponentActivity() {
         val cur = VmHost.vm
         val stored = (if (id != null) ImageStore.get(this, id) else null) ?: cur?.img
         if (stored == null) { finish(); return }
-        try { app.aemu.core.VmStorageLease.forVm(filesDir).acquire() }
-        catch (_: Exception) { toast(getString(R.string.vm_storage_busy)); finish(); return }
-        val img = if (cur?.img?.id == stored.id) stored else app.aemu.importer.Analyzer.refresh(this, stored).let { it.effective(app.aemu.core.BinderProtocol.wants8(app.aemu.core.VmPaths(this, it.id))) }
+        // 2026-12-28: a short wait, not an instant refusal: the library may still be finishing a size refresh that holds the lease
+        var leased = false
+        val giveUp = android.os.SystemClock.uptimeMillis() + 4000
+        while (!leased) {
+            try { app.aemu.core.VmStorageLease.forVm(filesDir).acquire(); leased = true }
+            catch (_: Exception) { if (android.os.SystemClock.uptimeMillis() >= giveUp) break; try { Thread.sleep(50) } catch (_: InterruptedException) { break } }
+        }
+        if (!leased) { toast(getString(R.string.vm_storage_busy)); finish(); return }
+        // a packed tree has empty files: do not analyse it again, but always pick the engine
+        val img = if (cur?.img?.id == stored.id) stored else (if (app.aemu.core.SystemPack.isPacked(this, stored.id)) stored
+            else app.aemu.importer.Analyzer.refresh(this, stored)).let { it.effective(app.aemu.core.BinderProtocol.wants8(app.aemu.core.VmPaths(this, it.id))) }
         if (cur != null && ((cur.img.id != img.id && cur.state != GuestVm.State.STOPPED) || cur.state == GuestVm.State.FAILED)) {
             // в процессе уже живёт другая машина — её надо сначала остановить
             cur.stop()
@@ -459,6 +478,7 @@ open class VmActivity : ComponentActivity() {
         lastStoredScale1x = s.scale1x
         loadNavFloat(vm.img.id)
         showLed = s.showLed
+        perf = app.aemu.core.PerfConfig.resolve(s.perfOverlay, s.perfItems, app.aemu.AppPrefs.perfOverlay(this))
         if (s.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val (gw, gh) = if (vm.engine == Engine.GB) 480 to 800 else s.width to s.height
@@ -473,13 +493,42 @@ open class VmActivity : ComponentActivity() {
         surfaceView = SurfaceView(this)
         // Added for AEmulator Plus (2026-11-20): the phone's display is asked to run at the rate the guest ticks at (a guest at 90 Hz on a
         // phone that idles at 60), for the window and, from Android 11, for the guest's own surface.
-        val refreshTick = app.aemu.core.RefreshRate.resolve(s.fbHz, app.aemu.core.RefreshRate.hostHz(this), s.gpu).tick
+        val refreshTick = app.aemu.core.RefreshRate.hostHz(this).let { host ->
+            if (img.api <= app.aemu.core.RefreshRate.FRAMEBUFFER_MAX_API) app.aemu.core.RefreshRate.framebufferHz(s.fbHz, host, s.gpu)
+            else app.aemu.core.RefreshRate.resolve(s.fbHz, host, s.gpu).tick
+        }
         val hostDisplay = windowManager.defaultDisplay
-        window.attributes = window.attributes.apply { preferredRefreshRate = refreshTick.toFloat() }
+        // Added 2026-12-26: a phone may allow this app less than its panel's maximum (120 of 165 Hz), and asking for a mode it
+        // does not grant left the screen at 90. Ask for the fastest mode up to the guest's rate, and step down while it is refused.
+        val size = hostDisplay.mode
+        val hostModes = hostDisplay.supportedModes
+            .filter { it.physicalWidth == size.physicalWidth && it.physicalHeight == size.physicalHeight && it.refreshRate < refreshTick + 1f }
+            .sortedByDescending { it.refreshRate }
+        fun askRate(i: Int) {
+            val mode = hostModes.getOrNull(i)
+            val hz = mode?.refreshRate ?: refreshTick.toFloat()
+            askedHz = hz
+            window.attributes = window.attributes.apply {
+                preferredRefreshRate = hz
+                if (mode != null) preferredDisplayModeId = mode.modeId
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 30) for (surf in listOfNotNull(surfaceView.holder.surface, texSurface)) runCatching {
+                if (surf.isValid) surf.setFrameRate(hz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            }
+            fun check() {
+                if (isDestroyed) return
+                // (the display only switches for the window in front: look again later otherwise)
+                if (!hasWindowFocus()) { surfaceView.postDelayed({ check() }, 1500); return }
+                if (i + 1 < hostModes.size && hostDisplay.mode.refreshRate < hz - 1f) askRate(i + 1)
+                else android.util.Log.i("aemu-screen", "display: asked for $hz Hz, the phone runs at ${hostDisplay.mode.refreshRate}")
+            }
+            surfaceView.postDelayed({ check() }, 1500)
+        }
+        askRate(0)
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             private fun hintRate(h: SurfaceHolder) {
                 if (android.os.Build.VERSION.SDK_INT >= 30) runCatching {
-                    h.surface.setFrameRate(refreshTick.toFloat(), android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                    h.surface.setFrameRate(askedHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
                 }
             }
             override fun surfaceCreated(h: SurfaceHolder) { vm.surface = h.surface; hintRate(h) }
@@ -511,7 +560,14 @@ open class VmActivity : ComponentActivity() {
             hostRefreshRate = { hostDisplay.mode.refreshRate }
             fb = if (vm.recoveryMode) app.aemu.core.RecoveryImage.fb(vm.paths) else vm.paths.fb
             if (vm.recoveryMode) framebufferPage = app.aemu.core.RecoveryImage.framebufferPage(vm.paths)
-            if (vm.recoveryMode || vm.nativeUi) pages = 2
+            if (vm.recoveryMode || vm.nativeUi && !vm.windowsPhone) pages = 2
+            // Added for AEmulator Plus (2026-12-28): a Gecko with the BufferQueue display draws into any of four screens of fb0 (gralloc hands them out in turn), see FirefoxOs.fbPages
+            if (!vm.recoveryMode && vm.firefoxOs) pages = app.aemu.core.FirefoxOs.fbPages(vm.paths.root)
+            // Added for AEmulator Plus (2026-12-29): Gecko 44's fb0 is 32 bpp, bytes R,G,B,A (GUEST_FB_DEEP), see FirefoxOs.fbDeep
+            if (!vm.recoveryMode && vm.firefoxOs && app.aemu.core.FirefoxOs.fbDeep(vm.paths.root)) {
+                format = 1
+                flipFile = app.aemu.core.FirefoxOs.fbFlipFile(vm.paths.root)   // the screen the guest posted last, see GuestScreen.flipPage
+            }
             // Android 0.9 / 1.0 / 1.1: libagl pages between two halves of fb0 (the translator reports yres_virtual = 2 * yres, see LegacyFirmware.API1_TRANSLATOR)
             if (!vm.recoveryMode && !vm.nativeUi && vm.engine == app.aemu.core.Engine.KK && vm.img.arch == app.aemu.core.GuestArch.ARM && vm.img.api in 1..2) pages = 2
             // Broadcom V3D firmware: SurfaceFlinger draws into whichever page of fb0 it panned to, not always the first
@@ -519,10 +575,11 @@ open class VmActivity : ComponentActivity() {
             updateDisplay(initialDisplay)
         }
         // 5.0+ renders through the standalone glserverd into fb0 (see GuestVm.glUp), shown like the software path
-        val useBridge = vm.engine == Engine.KK && s.gpu && !vm.recoveryMode && !vm.nativeUi && vm.img.api < 21
+        val useBridge = vm.engine == Engine.KK && s.gpu && !vm.recoveryMode && !vm.nativeUi && vm.img.api < 21 && !vm.supportsOpenDirectPresent
         // the arm64 engine's GLES bridge shows SurfaceFlinger's frames in the same view, straight from the GPU; until
         // the first of them (and with the software renderer) the screen is fb0 as before
-        val direct = vm.engine == Engine.N64 && vm.supportsNativeGpuBridge && s.gpu && !vm.recoveryMode
+        val direct = (vm.engine == Engine.N64 && vm.supportsNativeGpuBridge || vm.supportsOpenDirectPresent && !vm.nativeUi) &&
+            s.gpu && !vm.recoveryMode
         if (direct) {
             surfaceView.holder.setFixedSize(guestW, guestH)
             guest.direct = { app.aemu.core.GlHost.presented() }
@@ -543,7 +600,7 @@ open class VmActivity : ComponentActivity() {
                     val surf = android.view.Surface(st)
                     texSurface = surf
                     if (android.os.Build.VERSION.SDK_INT >= 30) runCatching {
-                        surf.setFrameRate(refreshTick.toFloat(), android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                        surf.setFrameRate(askedHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
                     }
                     if (guestOnTexture) vm.surface = surf
                 }
@@ -662,6 +719,7 @@ open class VmActivity : ComponentActivity() {
                     cv.visibility = if (cutoutWanted || look.skinRound) View.VISIBLE else View.GONE
                 }
                 if (guestTopPx != l.guest.top) guestTopPx = l.guest.top
+                if (guestLeftPx != l.guest.left) guestLeftPx = l.guest.left
                 if (skinLayout != l) skinLayout = l
                 return@layout
             }
@@ -700,6 +758,7 @@ open class VmActivity : ComponentActivity() {
             val left = fit.left
             val top = fit.top
             if (guestTopPx != top) guestTopPx = top
+            if (guestLeftPx != left) guestLeftPx = left
             box.rotation = 0f
             if (lp.width != w || lp.height != h || lp.topMargin != top || lp.leftMargin != left) {
                 lp.width = w; lp.height = h
@@ -766,10 +825,10 @@ open class VmActivity : ComponentActivity() {
         registerShell()
         val needed = buildList {
             if (s.camera && vm.cameraSupported &&
-                checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                androidx.core.content.ContextCompat.checkSelfPermission(this@VmActivity, android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                 add(android.Manifest.permission.CAMERA)
             if (s.microphone && vm.microphoneSupported &&
-                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                androidx.core.content.ContextCompat.checkSelfPermission(this@VmActivity, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                 add(android.Manifest.permission.RECORD_AUDIO)
             if (vm.bluetoothWantsHostPermission) addAll(BluetoothPermissions.missing(this@VmActivity))
         }
@@ -801,8 +860,13 @@ open class VmActivity : ComponentActivity() {
         applyTabBar()
         applyVmTheme()
         applyCutoutBarrier()
+        perfVisible = true
         if (::vm.isInitialized) {
-            val storedScale1x = runCatching { ImageStore.get(this, vm.img.id)?.settings?.scale1x }.getOrNull()
+            val stored = runCatching { ImageStore.get(this, vm.img.id)?.settings }.getOrNull()
+            // changed in the library or the app settings while this window was away
+            val own = stored ?: vm.settings
+            perf = app.aemu.core.PerfConfig.resolve(own.perfOverlay, own.perfItems, app.aemu.AppPrefs.perfOverlay(this))
+            val storedScale1x = stored?.scale1x
             if (storedScale1x != null && storedScale1x != lastStoredScale1x) {
                 lastStoredScale1x = storedScale1x
                 scale1x = storedScale1x
@@ -816,7 +880,7 @@ open class VmActivity : ComponentActivity() {
         if (::vm.isInitialized && guestOnTexture) texSurface?.let { if (it.isValid && vm.surface == null) vm.surface = it }
         orientationListener?.enable()
         if (::vm.isInitialized && vm.nfcActive) vm.nfc.attach(this)
-        if (::vm.isInitialized) { vm.cameraVisible(true); vm.micVisible(true); vm.motionVisible(true); if (vm.engine == Engine.N64) vm.sensors.resume(true) }
+        if (::vm.isInitialized) { vm.cameraVisible(true); vm.micVisible(true); vm.motionVisible(true); if (vm.img.halEngine == Engine.N64) vm.sensors.resume(true) }
     }
 
     override fun onPause() {
@@ -831,6 +895,7 @@ open class VmActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        perfVisible = false
         if (::vm.isInitialized && panePos != null) hideFeeds()
         // a SurfaceView loses its surface when the window goes away and the guest's frames are dropped; a TextureView keeps its own, and
         // nothing would take the frames from it: let go of it here, the guest takes it again in onResume
@@ -840,7 +905,7 @@ open class VmActivity : ComponentActivity() {
 
     private fun hideFeeds() {
         vm.cameraVisible(false); vm.micVisible(false); vm.motionVisible(false)
-        if (vm.engine == Engine.N64) vm.sensors.resume(false)
+        if (vm.img.halEngine == Engine.N64) vm.sensors.resume(false)
     }
 
     override fun onConfigurationChanged(config: android.content.res.Configuration) {
@@ -986,8 +1051,9 @@ open class VmActivity : ComponentActivity() {
     }
 
     private fun map(k: Int): Int? = if (::vm.isInitialized && LegacyFirmware.isPreRelease(vm.img.release)) LegacyKeys.fromAndroid(k) else when (k) {
-        KeyEvent.KEYCODE_VOLUME_UP -> InputService.KEY_VOLUMEUP
-        KeyEvent.KEYCODE_VOLUME_DOWN -> InputService.KEY_VOLUMEDOWN
+        // a watch has no volume keys but a bezel: the phone's rocker turns it (volume down: clockwise, as the list moves down)
+        KeyEvent.KEYCODE_VOLUME_UP -> if (::vm.isInitialized && vm.input.rotaryEnabled) InputService.KEY_BEZEL_CCW else InputService.KEY_VOLUMEUP
+        KeyEvent.KEYCODE_VOLUME_DOWN -> if (::vm.isInitialized && vm.input.rotaryEnabled) InputService.KEY_BEZEL_CW else InputService.KEY_VOLUMEDOWN
         KeyEvent.KEYCODE_MENU -> InputService.KEY_MENU
         KeyEvent.KEYCODE_SEARCH -> InputService.KEY_SEARCH
         // a KaiOS phone is driven by its D-pad: a keyboard or D-pad on the host is that D-pad
@@ -1320,7 +1386,7 @@ open class VmActivity : ComponentActivity() {
     private fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
     private fun pasteToGuest() {
-        val text = getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        val text = service(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         if (text.isEmpty()) { toast(getString(R.string.m_clip_empty)); return }
         // Normalize line endings and truncate extreme paste payloads
         val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
@@ -1407,6 +1473,8 @@ open class VmActivity : ComponentActivity() {
                 val ok = runCatching { tv.isAvailable && tv.getBitmap(into) != null }.getOrDefault(false)
                 handler.post { done(ok) }
             }
+        } else if (android.os.Build.VERSION.SDK_INT < 24) {
+            done(false)   // no PixelCopy: the GPU surface cannot be read back
         } else {
             android.view.PixelCopy.request(surfaceView, into, { res -> done(res == android.view.PixelCopy.SUCCESS) }, handler)
         }
@@ -2642,7 +2710,7 @@ open class VmActivity : ComponentActivity() {
                 delay(200)
             }
         }
-        LaunchedEffect(Unit) { while (true) { if (vm.recoveryMode) guest.format = vm.recoveryFormat else if (vm.engine == app.aemu.core.Engine.N64) guest.format = 1; seconds = vm.bootSeconds(); delay(500) } }
+        LaunchedEffect(Unit) { while (true) { if (vm.recoveryMode) guest.format = vm.recoveryFormat else if (vm.windowsPhone) guest.format = 1 else if (vm.engine == app.aemu.core.Engine.N64) guest.format = 1; seconds = vm.bootSeconds(); delay(500) } }
         // null = automatic; true/false = the person minimized or restored it
         var cardOverride by remember { mutableStateOf<Boolean?>(null) }
         LaunchedEffect(state) { if (state == GuestVm.State.RUNNING || state == GuestVm.State.FAILED || state == GuestVm.State.STOPPED) cardOverride = null }
@@ -2751,7 +2819,10 @@ open class VmActivity : ComponentActivity() {
                 }
             }
 
-            if (!showLog && (preparationMinimized || (booting && vm.screenUpAt == 0L))) {
+            val bootChip = !showLog && (preparationMinimized || (booting && vm.screenUpAt == 0L))
+            /** bottom edge of that chip: the performance overlay shares its corner and goes below it */
+            var bootChipBottom by remember { mutableStateOf(0) }
+            if (bootChip) {
                 val expandPreparation = if (preparationMinimized) Modifier.clickable { cardOverride = false } else Modifier
 
                 Row(
@@ -2759,6 +2830,7 @@ open class VmActivity : ComponentActivity() {
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f))
                         .then(expandPreparation)
+                        .onGloballyPositioned { bootChipBottom = (it.positionInRoot().y + it.size.height).roundToInt() }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2767,6 +2839,10 @@ open class VmActivity : ComponentActivity() {
                     Text(stringResource(R.string.vm_booting_short, seconds.toInt()), style = MaterialTheme.typography.labelMedium)
                 }
             }
+
+            // from the first moment of a start, not only once the guest has booted; after the boot card so that it stays on top
+            if (!showLog && perfVisible && perf.shown.isNotEmpty() && (preparing || booting || state == GuestVm.State.RUNNING))
+                PerfOverlay(vm, guest, perf.shown, guestLeftPx, if (bootChip) maxOf(guestTopPx, bootChipBottom) else guestTopPx)
 
             // журнал
             AnimatedVisibility(visible = showLog, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
@@ -3440,7 +3516,7 @@ open class VmActivity : ComponentActivity() {
     }
 
     private fun copyLog(lines: List<String>) {
-        val cm = getSystemService(ClipboardManager::class.java)
+        val cm = service(ClipboardManager::class.java)
         cm.setPrimaryClip(ClipData.newPlainText("AEmulator log", lines.joinToString("\n")))
         Toast.makeText(this, R.string.log_copied, Toast.LENGTH_SHORT).show()
     }
@@ -3464,6 +3540,7 @@ open class VmActivity : ComponentActivity() {
          */
         fun start(ctx: Context, id: String, recovery: Boolean = false, lowPower: Boolean = false): Boolean {
             runCatching { TabRegistry.live(ctx) } // drops tabs of machines that are gone
+            app.aemu.core.SystemPack.pauseReclaim() // the library's size refresh must not hold the storage lease the new VM process is about to take
             val running = VmSlots.slotOf(ctx, id) != null
             val slot = VmSlots.allocate(ctx, id)
             if (slot < 0) {

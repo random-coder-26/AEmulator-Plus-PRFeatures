@@ -178,6 +178,25 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
      * (adss.h) connects to dev/aemu_adssinput and copies the records into the UserInput channels, so touch and keys go there.
      */
     @Volatile var astoria = false
+
+    /** The NT runner accepts one touch contact and no Android key events. */
+    @Volatile var wp8: app.aemu.wp8.Wp8Machine? = null
+        set(value) { wp8Down = false; field = value }
+    private var wp8Down = false
+
+    private fun wp8Touch(m: app.aemu.wp8.Wp8Machine, contacts: List<P>) {
+        val p = contacts.firstOrNull()   // the machine takes one touch point
+        if (p == null) {
+            if (wp8Down) { wp8Down = false; m.touch(wp8Last.first, wp8Last.second, false) }
+            return
+        }
+        val x = (p.x.coerceIn(0, WindowsPhone.WIDTH - 1) * 32767L / (WindowsPhone.WIDTH - 1)).toInt()
+        val y = (p.y.coerceIn(0, WindowsPhone.HEIGHT - 1) * 32767L / (WindowsPhone.HEIGHT - 1)).toInt()
+        wp8Last = x to y
+        if (!wp8Down) { wp8Down = true; m.touch(x, y, true) } else m.touch(x, y, null)
+    }
+    private var wp8Last = 0 to 0
+
     private val adssClients = CopyOnWriteArrayList<Client>()
     private val adssServer = deviceServer("dev/aemu_adssinput", "adss input", adssClients)
     private val adssDown = HashMap<Int, P>()
@@ -350,6 +369,33 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
     private val gamepadServer = deviceServer("dev/aemu_gamepad", "gamepad", gamepadClients)
     // the four D-pad directions held right now (up, down, left, right): the hat axes are made from them
     private val dpadHeld = BooleanArray(4)
+
+    // ---- Rotating bezel (Tizen watch) ---------------------------------------------------------------------------------------------
+
+    /**
+     * A Tizen watch's bezel, an extra evdev device ("tizen_detent", see [RotaryProtocol]). [rotaryEnabled] is set by the Tizen boot before
+     * [serve]: the guest only looks for input devices when its compositor starts. What drives it: the bezel buttons of the navigation strip
+     * ([NavButton.BEZEL_CCW], [NavButton.BEZEL_CW]) and the phone's volume keys (VmActivity).
+     */
+    @Volatile var rotaryEnabled = false
+    private val rotaryClients = CopyOnWriteArrayList<Client>()
+    val rotaryConnected: Int get() = rotaryClients.size
+    private val rotary = RotaryProtocol()
+    private val rotaryServer = deviceServer("dev/aemu_rotary", "bezel", rotaryClients)
+
+    private fun serveRotary() {
+        if (!rotaryEnabled) return
+        rotaryServer.start(log)
+        log("input: rotating bezel (${RotaryProtocol.NODE_NAME}) registered")
+    }
+
+    /** Turn the bezel by [clicks] detents (positive: clockwise). False when this guest has no bezel. */
+    @Synchronized
+    fun rotate(clicks: Int): Boolean {
+        if (!rotaryEnabled || clicks == 0) return false
+        postTo(rotaryClients, rotary.frame(clicks, System.nanoTime()))
+        return true
+    }
 
     private fun writeKeyLayout(name: String, text: String) = runCatching {
         java.io.File(paths.root, "system/usr/keylayout/$name.kl").apply {
@@ -544,7 +590,11 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
         runCatching {
             val sys = java.io.File(paths.root, "system")
             if (!sys.isDirectory) return
-            java.io.File(sys, "usr/idc/dhd-touch.idc").apply {
+            // Modified for AEmulator Plus (2026-12-31): the qemu engine names the device "guest-touch" (guest_input.c, EVIOCGNAME), the
+            // older engines "dhd-touch". The .idc is looked up by that name, so with only dhd-touch.idc a 3.2 guest on the qemu engine
+            // logged "No input device configuration file found for device 'guest-touch'" and made a touchpad (sources=0x10210b: touchpad,
+            // mouse, keyboard) of the screen.
+            for (name in listOf("dhd-touch", "guest-touch")) java.io.File(sys, "usr/idc/$name.idc").apply {
                 parentFile?.mkdirs()
                 if (!exists()) writeText("device.internal = 1\ntouch.deviceType = touchScreen\ntouch.orientationAware = 1\n")
                 setReadable(true, false)
@@ -558,6 +608,7 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
         serveSpen()
         serveSlider()
         serveGamepad()
+        serveRotary()
         astoria = HyperVGraphics.isTree(paths.root)   // every boot path calls serve(), not only the one GuestVm sets it in
         if (astoria) adssServer.start(log)
         val ok = server.start(log)
@@ -604,10 +655,11 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
         sink = null
         server.stop()
         trackballServer.stop()
-        padServer.stop(); keyboardServer.stop(); penServer.stop(); gamepadServer.stop(); adssServer.stop()
+        padServer.stop(); keyboardServer.stop(); penServer.stop(); gamepadServer.stop(); adssServer.stop(); rotaryServer.stop()
         adssClients.forEach { it.close() }; adssClients.clear(); adssDown.clear()
         (padClients + keyboardClients + penClients + gamepadClients).forEach { it.close() }
         padClients.clear(); keyboardClients.clear(); penClients.clear(); gamepadClients.clear()
+        rotaryClients.forEach { it.close() }; rotaryClients.clear()
         trackballClients.forEach { runCatching { it.out.close() } }
         trackballClients.clear()
         clients.forEach { it.close() }
@@ -641,6 +693,7 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
     fun touch(realContactsIn: List<P>, force: Boolean = false) {
         realContacts = realContactsIn
         val contacts = if (virtualContacts.isEmpty()) realContactsIn else realContactsIn + virtualContacts.values
+        wp8?.let { wp8Touch(it, contacts); return }
         if (astoria) { adssTouch(contacts); return }
         val now = recoveryTouch?.let { (t, w, h) ->
             contacts.map { p -> t.raw(p.x, p.y, w, h).let { (x, y) -> P(p.id, x, y) } }
@@ -710,7 +763,7 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
     @Volatile private var sink: FileDescriptor? = null
 
     fun openRecoveryFifo(file: File) {
-        val flags = OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC
+        val flags = OsConstants.O_NONBLOCK or Compat.O_CLOEXEC
         val bootstrapReader: FileDescriptor
 
         Os.mkfifo(file.path, "600".toInt(8))
@@ -856,6 +909,9 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
     fun typeKey(code: Int, down: Boolean) = sendKey(code, down, viaKeyboard = mouseEnabled || keyboardEnabled)
 
     private fun sendKey(code: Int, down: Boolean, viaKeyboard: Boolean) {
+        // the bezel buttons are not keys: a press is one detent
+        if (code == KEY_BEZEL_CW || code == KEY_BEZEL_CCW) { if (down) rotate(if (code == KEY_BEZEL_CW) 1 else -1); return }
+        if (wp8 != null) return
         if (astoria) { adssKey(code, down); return }
         val b = ByteBuffer.allocate(2 * EV).order(ByteOrder.LITTLE_ENDIAN)
         put(b, EV_KEY, keyAlias[code] ?: code, if (down) 1 else 0)
@@ -1116,6 +1172,9 @@ class InputService(private val paths: VmPaths, private val log: (String) -> Unit
         const val KEY_VOLUMEDOWN = 114
         const val KEY_VOLUMEUP = 115
         const val KEY_APPSELECT = 580
+        /** Not Linux key codes: the bezel buttons of the navigation strip, which [rotate] answers (they never reach the guest as keys). */
+        const val KEY_BEZEL_CCW = 0x7f01
+        const val KEY_BEZEL_CW = 0x7f02
         const val KEY_ENTER = 28
         const val KEY_UP = 103
         const val KEY_LEFT = 105

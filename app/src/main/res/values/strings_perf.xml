@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="perf_title">Performance overlay</string>
+    <string name="perf_sub">Live figures in the top left corner of the system\'s screen</string>
+    <string name="perf_global_sub">Used by every system that is left on \"Default\"</string>
+    <string name="perf_mode_default">Default</string>
+    <string name="perf_mode_off">Off</string>
+    <string name="perf_mode_fps">FPS</string>
+    <string name="perf_mode_full">Full</string>
+    <string name="perf_mode_manual">Manual</string>
+    <string name="perf_item_title">App name and version</string>
+    <string name="perf_item_host_model">Phone model</string>
+    <string name="perf_item_host_cpu">Phone chip</string>
+    <string name="perf_item_host_gpu">Phone GPU</string>
+    <string name="perf_item_fps">FPS</string>
+    <string name="perf_item_frame_time">Time between screen updates</string>
+    <string name="perf_item_cpu">Guest CPU usage</string>
+    <string name="perf_item_procs">Guest process count</string>
+    <string name="perf_item_ram">Guest RAM</string>
+    <string name="perf_item_temp">Phone SoC temperature</string>
+    <string name="perf_example">Example</string>
+    <string name="perf_no_temp">This phone does not let apps read the SoC temperature, so it is left out.</string>
+</resources>

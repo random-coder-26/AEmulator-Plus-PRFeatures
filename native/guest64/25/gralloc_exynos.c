@@ -121,7 +121,7 @@ enum {
     W_FLAGS = 7,        /* 0x1c */
     W_SELF = 34,        /* 0x88: the address of the copy of the handle that registered the buffer (8 bytes; 0 for any other copy) */
     W_SAMSUNG = 36,     /* 0x90: eight bytes libgui may write */
-    W_INTS = 42         /* header (3) + 39: what libgui's numFds + numInts check wants */
+    W_INTS_MIN = 42     /* header (3) + 39: the shortest handle this build is for; handle_ints() says the real length */
 };
 
 static const struct gralloc_module *real;
@@ -190,7 +190,14 @@ static int live_drop(void *p) {
     return ok;
 }
 
-static int mine(const int *w) { return w && w[W_VERSION] == 12 && w[W_NUMFDS] + w[W_NUMINTS] == W_INTS - 3 && w[W_MAGIC] == MAGIC; }
+/* Added for AEmulator Plus (2026-12-29): how long the handle is. Samsung's libgui compares numFds + numInts with one number, and the
+ * number is the release's: 39 on the S7. The tree fixer reads it out of the firmware's libgui (ExynosHandleProbe.handleWordsWanted) and writes it into the
+ * word below in the copy it installs, found by the two marker words in front of it (ExynosHandleProbe.withHandleWords). The same words,
+ * only longer: nothing else depends on the length. W_INTS_MIN is the length this build was written for; a shorter one is refused. */
+static volatile int cfg_words[4] = { 0x55455841, 0x4e495453, 39, 0 };      /* marker "AXEU" "STIN", numFds + numInts, spare */
+static int handle_ints(void) { int n = cfg_words[2]; return n + 3 < W_INTS_MIN || n > 123 ? W_INTS_MIN : n + 3; }
+
+static int mine(const int *w) { return w && w[W_VERSION] == 12 && w[W_NUMFDS] + w[W_NUMINTS] == handle_ints() - 3 && w[W_MAGIC] == MAGIC; }
 static struct rom_handle *rom_raw(const int *w) { return (struct rom_handle *)(uintptr_t)*(const uint64_t *)&w[W_ROM]; }
 static void set_rom(int *w, struct rom_handle *r) { *(uint64_t *)&w[W_ROM] = (uintptr_t)r; }
 /* The buffer's address in this process, for the engine's GPU bridge and hwcomposer (note.h): they find the buffer's
@@ -214,7 +221,7 @@ static void publish_base(int *w, const struct rom_handle *r) {
     w[SEC_W_TAG] = r ? SEC_NOTE_TAG : 0;
     *(uint64_t *)&w[SEC_W_BASE] = r ? (b ? b : r->base) : 0;
 }
-_Static_assert(W_INTS - 4 == SEC_NOTE_INTS && W_MAGIC == SEC_W_MAGIC && W_FLAGS == SEC_W_FLAGS && W_SIZE == SEC_W_SIZE &&
+_Static_assert(W_INTS_MIN - 4 == SEC_NOTE_INTS && W_MAGIC == SEC_W_MAGIC && W_FLAGS == SEC_W_FLAGS && W_SIZE == SEC_W_SIZE &&
                W_OFFSET == SEC_W_OFFSET && W_ROM_PID == SEC_W_PID && W_ROM == SEC_W_ROM && SEC_W_TAG > W_VSTRIDE && SEC_W_BASE + 2 <= W_ROM,
                "note.h reads this layout");
 static uint64_t self_of(const int *w) { return *(const uint64_t *)&w[W_SELF]; }
@@ -290,9 +297,9 @@ static int d_alloc(struct alloc_device *d, int w, int h, int format, int usage, 
     int e = r->alloc(r, w, h, format, usage, &rh, stride);
     if (e) return e;
     const struct rom_handle *q = rh;
-    int *o = calloc(W_INTS, sizeof(int));
+    int *o = calloc(handle_ints(), sizeof(int));
     if (!o || live_add((void *)q, K_ALLOC)) { if (o) free(o); r->free(r, rh); return -12; }
-    o[W_VERSION] = 12; o[W_NUMFDS] = 1; o[W_NUMINTS] = W_INTS - 4;
+    o[W_VERSION] = 12; o[W_NUMFDS] = 1; o[W_NUMINTS] = handle_ints() - 4;
     o[W_FD] = q->fd; o[W_FD1] = o[W_FD2] = -1;
     o[W_MAGIC] = MAGIC; o[W_FLAGS] = q->flags; o[W_SIZE] = q->size; o[W_OFFSET] = q->offset;
     o[W_FORMAT] = format; o[W_WIDTH] = w; o[W_HEIGHT] = h; o[W_STRIDE] = stride ? *stride : w; o[W_VSTRIDE] = h;

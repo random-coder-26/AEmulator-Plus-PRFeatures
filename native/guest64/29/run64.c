@@ -17,6 +17,8 @@ typedef unsigned char u8;
 #define IMAGE_SPAN 0x00100000u
 
 long sc(long nr, long a, long b, long c, long d, long e, long f);
+#include "../lifeline.h"
+#include "../zpack.h"
 void enter_guest(void *entry, void *sp) __attribute__((noreturn));
 #define S0(n) sc(n, 0, 0, 0, 0, 0, 0)
 #define S1(n, a) sc(n, (long)(a), 0, 0, 0, 0, 0)
@@ -1325,7 +1327,7 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
     // of the list stays. (Same change as kernels 31 to 37, brought to 21 - 30 on 2026-12-16.)
     int to64 = 0;
     if (g_is32) {
-        unsigned char h[5] = {0}; long hf = S4(NR_openat, AT_FDCWD, host, 0x80000, 0);
+        unsigned char h[5] = {0}; long hf = S4(NR_openat, AT_FDCWD, host, 0x80000, 0); zpk_hydrate(hf);
         if (hf >= 0) { if (S3(NR_read, hf, h, 5) == 5 && h[0] == 0x7f && h[4] == 2) to64 = 1; S1(NR_close, hf); }
     }
     static char e_pre[4200];
@@ -1350,6 +1352,7 @@ static long do_exec(const char *path, char *const argv[], char *const envp[]) {
     static char e_root[540], e_props[540], e_binder[140], e_hwbinder[140], e_vndbinder[140], e_id[64], e_f[] = "AEMU64_F=1", e_tund[140], e_tunflag[330], e_tunex[100];
     memcpy(e_root, "AEMU64_ROOT=", 12); memcpy(e_root + 12, g_root, g_rootlen + 1);
     *a++ = e_root;
+    if (ll_env64[0]) *a++ = ll_env64;
     if (g_props[0]) { memcpy(e_props, "AEMU64_PROPS=", 13); memcpy(e_props + 13, g_props, slen(g_props) + 1); *a++ = e_props; }
     if (g_bsock[0]) { memcpy(e_binder, "AEMU64_BINDER=", 14); memcpy(e_binder + 14, g_bsock, slen(g_bsock) + 1); *a++ = e_binder; }
     if (g_hwbsock[0]) { memcpy(e_hwbinder, "AEMU64_HWBINDER=", 16); memcpy(e_hwbinder + 16, g_hwbsock, slen(g_hwbsock) + 1); *a++ = e_hwbinder; }
@@ -1612,6 +1615,7 @@ static long trap(long nr, long *a, void *uc) {
     char *pb = 0;
     long r = trap2(nr, a, uc, &pb);
     if (pb) pb_put(pb);
+    if (nr == NR_openat && r >= 0) zpk_hydrate(r);       // compressed system files (zpack.c)
     if (r < 0 && r > -4096 && a[1] && (nr == NR_openat || nr == NR_newfstatat || nr == NR_statx || nr == NR_faccessat || nr == NR_readlinkat) &&
         (pre((const char *)a[1], "/proc/self") || is_spawner()))
         dbg_proc(nr, (const char *)a[1], r);
@@ -2676,6 +2680,7 @@ static long stk_get(void) {
 }
 
 static void __attribute__((noinline)) sigsys_work(int sig, void *info, void *uc) {
+    ll_check();   // the owning app process is gone: end here (lifeline.h)
     struct sigctx *c = (struct sigctx *)((char *)uc + 176);
     (void)sig; (void)info;
     if (g_crash) *(u64 *)((char *)uc + 40) &= ~((1UL << 10) | (1UL << 6) | (1UL << 3) | (1UL << 5) | (1UL << 7));
@@ -2809,6 +2814,7 @@ struct image { u64 bias, entry, phdr; u16 phnum; char interp[256]; };
 static int load_elf(const char *host, struct image *im) {
     long fd = S4(NR_openat, AT_FDCWD, host, 0x80000 /*O_CLOEXEC*/, 0);
     if (fd < 0) return (int)fd;
+    zpk_hydrate(fd);
     struct ehdr eh; struct phdr ph[32];
     if (S4(NR_pread64, fd, &eh, sizeof eh, 0) != sizeof eh || eh.ident[0] != 0x7f || eh.ident[1] != 'E' ||
         eh.ident[4] != 2 || eh.machine != 183 || eh.phnum > 32) { S1(NR_close, fd); return -ENOEXEC; }
@@ -2857,7 +2863,9 @@ void aemu_main(u64 *sp) {
 
     const char *r = env_get(envp, "AEMU64_ROOT");
     if (!r || !r[0] || slen(r) >= sizeof g_root) die("AEMU64_ROOT is not set", "");
-    memcpy(g_root, r, slen(r) + 1); g_rootlen = slen(g_root);
+    memcpy(g_root, r, slen(r) + 1);
+    ll_init(envp); g_rootlen = slen(g_root);
+    zpk_init(g_root);
     vm_init();                                                   // (vmount.h)
     if ((r = env_get(envp, "AEMU64_PROPS")) && slen(r) < sizeof g_props) memcpy(g_props, r, slen(r) + 1);
     se64_set(env_get(envp, "AEMU64_SELINUX_SOCK"), env_get(envp, "AEMU64_SELINUX_MODE"));
@@ -2963,12 +2971,17 @@ void aemu_main(u64 *sp) {
         // netd keeps one iptables-restore running and, after each batch of rules, sends "#PING" lines that the tool
         // echoes back: that echo is how it knows the batch went in. Nothing is listed, every batch is accepted.
         if (seq(b, "iptables-restore") || seq(b, "ip6tables-restore")) {
-            char in[512]; long n; int bol = 1, ping = 0, at = 0;
+            // One listing is answered: netd's getTetherStats reads "-nvx -L tetherctrl_counters" and takes anything
+            // without the chain's two header lines for EREMOTEIO, which system_server does not survive on 13
+            // (NetworkStatsService.systemReady). An empty chain: the headers and no rules.
+            static const char chain[] = "Chain tetherctrl_counters (0 references)\n"
+                "    pkts      bytes target     prot opt in     out     source               destination\n";
+            char in[512], line[40]; long n; int len = 0;
             while ((n = S3(NR_read, 0, in, sizeof in)) > 0) for (long i = 0; i < n; i++) {
-                if (bol) { ping = 1; at = 0; bol = 0; }
-                if (ping && at < 5 && in[i] != "#PING"[at]) ping = 0;
-                at++;
-                if (in[i] == '\n') { if (ping && at >= 6) S3(NR_write, 1, "#PING\n", 6); bol = 1; }
+                if (in[i] != '\n') { if (len < (int)sizeof line - 1) line[len++] = in[i]; continue; }
+                line[len] = 0; len = 0;
+                if (pre(line, "-nvx -L tetherctrl_counters")) S3(NR_write, 1, chain, sizeof chain - 1);
+                else if (pre(line, "#PING")) S3(NR_write, 1, "#PING\n", 6);
             }
             S1(NR_exit_group, 0);
         }
@@ -2978,9 +2991,11 @@ void aemu_main(u64 *sp) {
     int is32 = 0;
     if (gargv != nargv) {
         long f2 = S4(NR_openat, AT_FDCWD, prog, 0x80000, 0);
+        zpk_hydrate(f2);
         if (f2 >= 0) { hn = S3(NR_read, f2, head, 20); S1(NR_close, f2); }
     } else {                                    // a script: what matters is its interpreter
         long f2 = S4(NR_openat, AT_FDCWD, prog, 0x80000, 0);
+        zpk_hydrate(f2);
         hn = f2 >= 0 ? S3(NR_read, f2, head, 20) : 0;
         if (f2 >= 0) S1(NR_close, f2);
     }
@@ -3094,14 +3109,15 @@ void aemu_main(u64 *sp) {
     // the guest's initial stack: argc, argv, envp (without our variables), auxv
     u64 ne = 0; while (envp[ne]) ne++;
     u64 na = 0; while (auxv[na * 2]) na++;
-    u64 words = 1 + (u64)gargc + 1 + ne + 12 + 1 + (na + 1) * 2;
+    u64 words = 1 + (u64)gargc + 1 + ne + 13 + 1 + (na + 1) * 2;
     // built on the real stack, well below this frame (bionic and ART find the main stack by its mapping)
     u64 *w = (u64 *)(((u64)&words - (256UL << 10) - words * 8) & ~15UL), *top = w;
     *w++ = (u64)gargc;
     *w++ = (u64)argv0;
     for (long i = 1; i < gargc; i++) *w++ = (u64)gargv[i];
     *w++ = 0;
-    for (u64 i = 0; i < ne; i++) if (!env_is_ours(envp[i])) *w++ = (u64)envp[i];
+    for (u64 i = 0; i < ne; i++) if (!env_is_ours(envp[i]) && !ll_is(envp[i], "GUEST_VM_OWNER=")) *w++ = (u64)envp[i];
+    if (is32 && ll_env32[0]) *w++ = (u64)ll_env32;   // the translator watches the owner itself
     for (int i = 0; i < nsock; i++) *w++ = (u64)sockenv[i];
     *w++ = 0;
     for (u64 i = 0; i < na; i++) {

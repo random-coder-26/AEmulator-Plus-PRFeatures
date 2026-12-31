@@ -1,4 +1,5 @@
-/* Modified for AEmulator Plus, 2026-12-16: guestPoint(), a point of the view as guest touch coordinates (on-screen controls bound to touch). GPL-3.0; see LICENSE and NOTICE.md. */
+/* Modified for AEmulator Plus, 2026-12-30: flipPage(), the screen the guest posted last (Firefox OS, GUEST_FB_FLIP).
+ * Modified for AEmulator Plus, 2026-12-16: guestPoint(), a point of the view as guest touch coordinates (on-screen controls bound to touch). GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.ui
 
 import android.annotation.SuppressLint
@@ -31,6 +32,8 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
     @Volatile var roundTouch = false
     var fb: File? = null
     var framebufferPage: File? = null
+    /** Added for AEmulator Plus (2026-12-30): the translator's record of the screen the guest posted last (Firefox OS, GUEST_FB_FLIP), see FirefoxOs.fbFlipFile */
+    var flipFile: File? = null
     var hostRefreshRate: (() -> Float)? = null
     @Volatile var passthrough = false
         set(v) { field = v; postInvalidate() }
@@ -49,6 +52,10 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
     var direct: (() -> Long)? = null
     /** Called when GlHost's active display viewport generation changes (mid-use guest resolution switch). */
     var onGlViewportChange: (() -> Unit)? = null
+    /** set while the performance overlay measures frames */
+    @Volatile var meter: app.aemu.core.FrameMeter? = null
+    /** frames a GPU path puts on the screen that [shown] does not count (the in-app GL bridge) */
+    var bridgeFrames: (() -> Long)? = null
     private var glViewportGenSeen = 0
     private var directSeen = 0L
     private var directAt = 0L
@@ -128,6 +135,7 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
     private var bmp: Bitmap? = null
     private var buf: MappedByteBuffer? = null
     private var framebufferPageBuffer: ByteBuffer? = null
+    private var flipBuffer: ByteBuffer? = null
     private var raf: RandomAccessFile? = null
     private var mappedIno = 0L
     /** set with [format]; taken by the screen thread before it reads the format, so a change during a mapping is not lost */
@@ -143,8 +151,11 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
         val gpu: Long,
         val framebuffer: Long,
         val hostHz: Float?,
+        /** the host renderer's counters over this sample (see [GlHost.stats]), null without them */
+        val host: LongArray? = null,
     )
     private val frameSamples = ArrayDeque<FrameSample>(30)
+    private var hostStatsSeen: LongArray? = null
     private var sampleStart = 0L
     private var sampleShown = 0L
     private var sampleGpu = 0L
@@ -157,7 +168,7 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
      * missed every sample and the screen caught up once per idle "full look", about every 5 s (screen-timing.txt: framebuffer
      * updates 0 0 0 1 0 0 0 0 1). In recovery mode every 64th byte (one pixel in 16, one cache line, 70 k samples per page) is compared instead.
      */
-    private val hashStep: Int get() = if (framebufferPage != null) 64 else 2048
+    private val hashStep: Int get() = if (framebufferPage != null || flipFile != null) 64 else 2048
     @Volatile private var live = false
     private val gate = Object()
     private companion object { const val POST_MAGIC = 0x31544f50; const val SETTLE_MS = 10L; const val SETTLE_MAX_MS = 50L; const val BUSY_MAX_MS = 400L; const val BLACK_HOLD_MS = 150L; const val FLAT_HOLD_MS = 500L }
@@ -172,10 +183,13 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
                 val before = rings
 
                 runCatching { tick() }
+                val m = meter
+                if (m != null) runCatching { m.count(shown + (bridgeFrames?.invoke() ?: 0L), SystemClock.uptimeMillis()) }
                 sampleFrames()
                 synchronized(gate) {
                     if (before == rings) runCatching {
-                        gate.wait(if (quiet > 30 || (passthrough && direct != null)) 16L else 5L)
+                        // (frames on the GPU are only counted here: look often while they are being timed)
+                        gate.wait(if (meter != null && passthrough) 5L else if (quiet > 30 || (passthrough && direct != null)) 16L else 5L)
                     }
                 }
             }
@@ -186,9 +200,15 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
 
     fun frameTiming(): String = synchronized(frameSamples) {
         buildString {
-            appendLine("end_uptime_ms duration_ms gpu_frames_submitted framebuffer_updates phone_display_mode_hz")
+            // Added 2026-12-27: the host renderer's share of the second. sync = guest calls that waited for an answer, finish = glFinish
+            // round trips (count, ms total, ms worst), present / swap / readback = frames put on the screen, frames copied into their
+            // buffer, buffers read back to the guest's memory (count, ms total, ms worst), ringwait = ms the stream buffer made a draw wait.
+            appendLine("end_uptime_ms duration_ms gpu_frames_submitted framebuffer_updates phone_display_mode_hz | host: ops sync finish_n finish_ms finish_max_ms present_n present_ms present_max_ms swap_n swap_ms swap_max_ms readback_n readback_ms readback_max_ms ringwait_ms")
             for (sample in frameSamples) {
-                appendLine("${sample.endMs} ${sample.durationMs} ${sample.gpu} ${sample.framebuffer} ${sample.hostHz ?: "unknown"}")
+                val h = sample.host
+                val host = if (h == null) "-" else listOf(h[0], h[1], h[2], h[3] / 1000, h[4] / 1000, h[5], h[6] / 1000, h[7] / 1000, h[8], h[9] / 1000, h[10] / 1000,
+                    h[11], h[12] / 1000, h[13] / 1000, h[15] / 1000).joinToString(" ")
+                appendLine("${sample.endMs} ${sample.durationMs} ${sample.gpu} ${sample.framebuffer} ${sample.hostHz ?: "unknown"} | $host")
             }
         }
     }
@@ -200,7 +220,13 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
         if (sampleStart != 0L) {
             val gpu = gpuShown - sampleGpu
             val framebuffer = shown - sampleShown - gpu
-            val sample = FrameSample(now, duration, gpu, framebuffer, runCatching { hostRefreshRate?.invoke() }.getOrNull())
+            // (the counters are cumulative: this sample gets the difference to the last look; the "max" columns are already per look)
+            val now0 = app.aemu.core.GlHost.stats()
+            val before = hostStatsSeen
+            hostStatsSeen = now0
+            val perSample = if (now0 == null || before == null || now0.size != before.size) null
+                else LongArray(now0.size) { i -> if (i == 4 || i == 7 || i == 10 || i == 13) now0[i] else now0[i] - before[i] }
+            val sample = FrameSample(now, duration, gpu, framebuffer, runCatching { hostRefreshRate?.invoke() }.getOrNull(), perSample)
             synchronized(frameSamples) {
                 if (frameSamples.size == 30) frameSamples.removeFirst()
                 frameSamples.addLast(sample)
@@ -297,7 +323,7 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
         val bitmap = bmp ?: return
         val two = pages >= 2 && b.capacity() >= pixels * 2
         val pageCount = if (two) (b.capacity() / pixels).toInt().coerceIn(2, 8) else 1
-        val postedPage = if (two) recoveryPage(pageCount) else null
+        val postedPage = if (two) (recoveryPage(pageCount) ?: flipPage(pageCount)) else null
         if (postedPage != null) {
             page = postedPage
         } else if (two) {
@@ -394,6 +420,23 @@ class GuestScreen(ctx: Context, val w: Int, val h: Int) : View(ctx) {
             }
             postInvalidateOnAnimation()
         }
+    }
+
+    /**
+     * Added for AEmulator Plus (2026-12-30): the screen the guest posted last, from the translator's record (16 bytes, little endian:
+     * "FLIP" 0x50494c46, screen, count, screens; see guest_fb.c fb_show_page). Gecko 44 renders into one of four buffers of fb0 and
+     * posts it with FBIOPUT_VSCREENINFO; showing "the page that changed last" instead showed buffers still being drawn into, the
+     * picture doubled and flickered. Null until the guest has posted once (then the old guess applies) and when the file is not there.
+     */
+    private fun flipPage(pageCount: Int): Int? {
+        val file = flipFile ?: return null
+        val record = flipBuffer ?: runCatching {
+            RandomAccessFile(file, "r").use {
+                if (it.length() >= 16) it.channel.map(FileChannel.MapMode.READ_ONLY, 0, 16L).order(ByteOrder.LITTLE_ENDIAN) else null
+            }
+        }.getOrNull()?.also { flipBuffer = it } ?: return null
+        if (record.getInt(0) != 0x50494c46) return null
+        return record.getInt(4).takeIf { it in 0 until pageCount }
     }
 
     private fun recoveryPage(pageCount: Int): Int? {

@@ -1,3 +1,4 @@
+/* Modified for AEmulator Plus, 2026-12-28: the result of a download is hosted by the library as well (see RomDownloadService.setUiVisible); git imports. */
 package app.aemu.ui
 
 import app.aemu.core.userMessage
@@ -91,21 +92,18 @@ private fun CatalogScreen(onBack: () -> Unit) {
     val life = LocalLifecycleOwner.current
     DisposableEffect(life) {
         val obs = LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_START) RomDownloadService.uiVisible = true
-            else if (e == Lifecycle.Event.ON_STOP) RomDownloadService.uiVisible = false
+            if (e == Lifecycle.Event.ON_START) RomDownloadService.setUiVisible(life, true)
+            else if (e == Lifecycle.Event.ON_STOP) RomDownloadService.setUiVisible(life, false)
         }
-        RomDownloadService.uiVisible = life.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        RomDownloadService.setUiVisible(life, life.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
         life.lifecycle.addObserver(obs)
-        onDispose { life.lifecycle.removeObserver(obs); RomDownloadService.uiVisible = false }
+        onDispose { life.lifecycle.removeObserver(obs); RomDownloadService.setUiVisible(life, false) }
     }
     LaunchedEffect(status) {
         when (val s = status) {
             is DownloadStatus.Finished -> {
                 RomDownloadService.consume()
-                ctx.startActivity(Intent(ctx, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra(EXTRA_IMPORT, s.file.absolutePath)
-                    .putExtra(EXTRA_IMPORT_DELETE, true))
+                ctx.startActivity(importIntent(ctx, s.files))
                 (ctx as? android.app.Activity)?.finish()
             }
             is DownloadStatus.OpenInBrowser -> { RomDownloadService.consume(); openBrowser(ctx, s.url) }
@@ -266,7 +264,11 @@ private fun CatalogScreen(onBack: () -> Unit) {
         AlertDialog(
             // no dismissing by a tap outside or Back: Hide or Cancel is the way out
             onDismissRequest = {},
-            title = { Text(stringResource(if (d.name.isEmpty()) R.string.catalog_download_checking else R.string.catalog_download_title)) },
+            title = { Text(stringResource(when {
+                d.name.isEmpty() -> R.string.catalog_download_checking
+                d.label != null -> R.string.git_title
+                else -> R.string.catalog_download_title
+            })) },
             text = { Column {
                 if (d.name.isNotEmpty()) {
                     Text(d.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -278,7 +280,7 @@ private fun CatalogScreen(onBack: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     val sizes = if (d.total > 0) "${Formatter.formatShortFileSize(ctx, d.done)} / ${Formatter.formatShortFileSize(ctx, d.total)}"
                         else Formatter.formatShortFileSize(ctx, d.done)
-                    Text(if (d.speed > 0) "$sizes (${Formatter.formatShortFileSize(ctx, d.speed)}/s)" else sizes,
+                    Text(d.label ?: if (d.speed > 0) "$sizes (${Formatter.formatShortFileSize(ctx, d.speed)}/s)" else sizes,
                         style = MaterialTheme.typography.bodySmall)
                 }
             } },

@@ -77,6 +77,26 @@ int main(void) {
     kn->magic = META_NOTE;
     CHECK(meta_note_at(&d) == kn);
 
+    /* Samsung 6.0: 36 ints, the same words as 8.0 */
+    sec_handle(w, (uint64_t)(uintptr_t)k, size, getpid());
+    w[2] = SEC23_NOTE_INTS;
+    CHECK(meta_note_at(w) == kn);
+    w[SEC_W_TAG] = 0;
+    CHECK(meta_note_at(w) == 0);
+
+    /* Samsung 8.1 on the Galaxy Note9: 46 ints (numFds + numInts = 47), the same words again */
+    sec_handle(w, (uint64_t)(uintptr_t)k, size, getpid());
+    w[2] = SEC81_NOTE_INTS;
+    CHECK(meta_note_at(w) == kn);
+    w[2] = 70;                         /* a release with another length: told by the words, not the number */
+    CHECK(meta_note_at(w) == kn);
+    w[5] = 0x3141592;                  /* a Qualcomm-shaped handle is not Samsung's */
+    CHECK(meta_note_at(w) == 0);
+    w[5] = -1;
+    w[2] = 20;                         /* too short for the words it would be read at */
+    CHECK(meta_note_at(w) == 0);
+    w[2] = SEC23_NOTE_INTS;
+
     /* Qualcomm 28/29 layout (size@13, offset@14, width/height@7/8, QCOM9_NOTE_TAG, QCOM_W_BASE) */
     int q[40];
     rom = (struct rgb_note_handle){ 12, 1, 8, 9, 0x3141592, 0x22, size, 64, 0 }; /* r->base == 0: QCOM_W_BASE supplies VA */

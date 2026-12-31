@@ -2023,7 +2023,7 @@ public final class FirmwareToolset {
     static void readFull(InputStream in,byte[]b,int n)throws IOException{int o=0;while(o<n){int k=in.read(b,o,n-o);if(k<0)throw new EOFException();o+=k;}}
     static byte[] readAt(RandomAccessFile r,long p,int n)throws IOException{r.seek(p);byte[]b=new byte[n];r.readFully(b);return b;}
     static byte[] readBytes(RandomAccessFile r,int n)throws IOException{byte[]b=new byte[n];r.readFully(b);return b;}
-    static byte[] readAll(File f)throws IOException{try(InputStream in=new FileInputStream(f)){return in.readAllBytes();}}
+    static byte[] readAll(File f)throws IOException{try(InputStream in=new FileInputStream(f)){return app.aemu.core.Streams.readAll(in);}}
     static byte[] readHead(File f,int n)throws IOException{try(InputStream in=new FileInputStream(f)){byte[]b=new byte[n];int o=0,k;while(o<n&&(k=in.read(b,o,n-o))>0)o+=k;return Arrays.copyOf(b,o);}}
     static void writeBytes(File f,byte[]b)throws IOException{try(OutputStream o=new FileOutputStream(f)){o.write(b);}}
     static void writeZeros(RandomAccessFile r,long n)throws IOException{byte[]z=new byte[1<<20];while(n>0){int k=(int)Math.min(n,z.length);r.write(z,0,k);n-=k;}}

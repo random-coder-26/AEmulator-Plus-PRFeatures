@@ -1,6 +1,8 @@
 /* Added for AEmulator Plus, 2026-11-15: the HTTP debugger. GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.netdebug
 
+import app.aemu.core.handshakeVerified
+
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -209,8 +211,7 @@ class ProxyServer(private val dbg: NetDebugger, private val qemuNames: Boolean, 
                 val name = sni ?: host ?: a
                 val f = if (dbg.config.ignoreUpstreamCertErrors) lenientFactory else SSLSocketFactory.getDefault() as SSLSocketFactory
                 val s = f.createSocket(raw, name, port, true) as SSLSocket
-                if (!dbg.config.ignoreUpstreamCertErrors) s.sslParameters = s.sslParameters.also { it.endpointIdentificationAlgorithm = "HTTPS" }
-                s.startHandshake()
+                s.handshakeVerified(name, verify = !dbg.config.ignoreUpstreamCertErrors)
                 return Upstream(s, BufferedInputStream(s.inputStream, 16384), s.outputStream, "$host|$a|$port|1")
             } catch (ex: Exception) { runCatching { raw.close() }; throw ex }
         }
@@ -229,8 +230,7 @@ class ProxyServer(private val dbg: NetDebugger, private val qemuNames: Boolean, 
                 val name = sni ?: host ?: a.hostAddress!!
                 val f = if (dbg.config.ignoreUpstreamCertErrors) lenientFactory else SSLSocketFactory.getDefault() as SSLSocketFactory
                 val s = f.createSocket(raw, name, port, true) as SSLSocket
-                if (!dbg.config.ignoreUpstreamCertErrors) s.sslParameters = s.sslParameters.also { it.endpointIdentificationAlgorithm = "HTTPS" }
-                s.startHandshake()
+                s.handshakeVerified(name, verify = !dbg.config.ignoreUpstreamCertErrors)
                 return Upstream(s, BufferedInputStream(s.inputStream, 16384), s.outputStream, "$host|$a|$port|1")
             } catch (ex: Exception) { last = ex }
         }

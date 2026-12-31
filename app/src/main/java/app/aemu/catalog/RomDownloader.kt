@@ -1,5 +1,8 @@
 package app.aemu.catalog
 
+import app.aemu.core.Compat
+import app.aemu.core.contentLengthCompat
+
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -177,7 +180,7 @@ object RomDownloader {
     suspend fun fetch(ctx: Context, startUrl: String, onFile: (String, Long) -> Unit, onProgress: (Long, Long) -> Unit): Outcome =
         withContext(Dispatchers.IO) {
             var url = CatalogUrls.valid(startUrl) ?: return@withContext Outcome.Page
-            val conns: MutableSet<HttpURLConnection> = ConcurrentHashMap.newKeySet()
+            val conns: MutableSet<HttpURLConnection> = Compat.keySet()
             coroutineScope {
                 // reads on HttpURLConnection ignore coroutine cancellation: closing the socket is what stops them
                 val watcher = launch { try { awaitCancellation() } finally { conns.forEach { runCatching { it.disconnect() } } } }
@@ -208,7 +211,7 @@ object RomDownloader {
 
                         committed = true
                         val name = fileName(disposition, url)
-                        val total = conn.contentLengthLong
+                        val total = conn.contentLengthCompat
                         onFile(name, total)
                         val dir = downloadsDir(ctx)
                         target = File(dir, name)

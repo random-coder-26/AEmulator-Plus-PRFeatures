@@ -9,7 +9,7 @@
 // Everything changed in QEMU is listed in NOTICE.
 //
 // Copyright (c) 2026 istratiitech <https://github.com/istratiitech>
-// Changed: 2026-08-29 … 2026-12-03
+// Changed: 2026-08-29 … 2026-12-30
 
 /* guest_fb.c — ioctl кадрового буфера для гостя.
  *
@@ -273,8 +273,19 @@ static int fb_w = 480, fb_h = 800, fb_mm_w = 56, fb_mm_h = 94;
 #define FB_FLIP_MAGIC 0x50494c46u      /* «FLIP» little-endian */
 static const char *fb_flip;
 static int fb_pages = 1;
-static int fb_legacy2;                /* GUEST_FB_PAGES=2: ответ прежней сборки для 1.x, см. fb_geom_init */
+static int fb_legacy2;                /* GUEST_FB_PAGES=2..4: число экранов в yres_virtual (2 — ответ прежней сборки для 1.x), см. fb_geom_init */
 static int fb_page;
+/*
+ * GUEST_FB_DEEP=1 with GUEST_FB_PAGES=3/4 (2026-12-29, Firefox OS 2.5 / Gecko 44): fb0 is a 32 bpp framebuffer of that many screens.
+ * Gecko 44's FramebufferSurface asks the gralloc for RGBX_8888 buffers (alloc(w, h, 2, 0x1b33) in the log) however deep fb0 is; the
+ * gralloc cuts every HW_FB buffer out of fb0 in units of line_length * yres. With fb0 at 16 bpp those are 307200 bytes for
+ * 614400 bytes of pixels: the buffers overlap and the screen is garbage (fb0 then holds 000000ff 000000ff ... over three pages:
+ * opaque black, 32 bit, in a 16 bpp framebuffer). At 32 bpp they fit exactly. Differences from GUEST_FB_PAGES alone: the default
+ * depth is 32 (bytes R,G,B,A: the gralloc then calls the device format RGBX_8888, and the host view reads format 1), a client that
+ * echoes 32 bpp back (the gralloc does) is not cut down to two screens, and smem_len is pages * 32 bpp screens, which the stand's
+ * fb0 file must hold (TreeFixer.makeFb). Everything else, 16 bpp clients included, answers as before.
+ */
+static int fb_deep;
 
 static int env_int(const char *name, int dflt)
 {
@@ -322,9 +333,27 @@ static void fb_geom_init(void)
      * другое. Включается приложением только там, где стояла та сборка: образы до 1.0 и
      * Android 1.x универсального движка.
      */
+    /*
+     * GUEST_FB_PAGES=3 / 4 (2026-12-28, Firefox OS 2.5): the same answer with more screens in yres_virtual. The AOSP gralloc
+     * sizes its framebuffer pool as yres_virtual / yres and answers -ENOMEM to every HW_FB allocation past that. Gecko 44's
+     * compositor (FramebufferSurface over a BufferQueue) asks for more than two, so with two pages it logged
+     * "GraphicBufferAllocator: alloc(...) failed -12" and "FramebufferSurface dequeueBuffer: createGraphicBuffer failed"
+     * and never drew a frame. The stand's fb0 file holds four 16 bpp screens (smem_len, below), which is the most this can say.
+     */
     const char *pg = getenv("GUEST_FB_PAGES");
-    if (pg && atoi(pg) == 2) {
-        fb_legacy2 = 1;
+    int pn = pg ? atoi(pg) : 0;
+    if (pn >= 2 && pn <= 4) {
+        fb_legacy2 = pn;
+    }
+    const char *dp = getenv("GUEST_FB_DEEP");
+    fb_deep = fb_legacy2 >= 3 && dp && dp[0] == '1';
+    /*
+     * GUEST_FB_DEEP with GUEST_FB_FLIP (2026-12-30): the page record follows every screen, not two. Gecko 44 renders into one of
+     * four buffers and posts it with FBIOPUT_VSCREENINFO (yoffset = screen * yres); the host view has to show that screen. Judging
+     * by "the page that changed last" showed buffers that were still being drawn (the picture doubled and flickered).
+     */
+    if (fb_flip && fb_deep) {
+        fb_pages = fb_legacy2;
     }
 }
 
@@ -377,6 +406,9 @@ static int fb_page_of(abi_ulong arg)
     }
     if (fb_pages == 2 && v.yoffset == (uint32_t)fb_h) {
         return 1;
+    }
+    if (fb_pages > 2 && v.yoffset % (uint32_t)fb_h == 0 && v.yoffset / (uint32_t)fb_h < (uint32_t)fb_pages) {
+        return (int)(v.yoffset / (uint32_t)fb_h);     /* GUEST_FB_DEEP: screen N of fb_pages */
     }
     return -1;
 }
@@ -478,7 +510,8 @@ void guest_fb_forget(int fd)
 /* Bits per pixel the client talks about now: what it asked for, else the process default (playlogos1 32, rest 16). */
 static int fb_depth(void)
 {
-    return fb_req_bpp ? fb_req_bpp : (fb_wide() ? 32 : FB_BPP);
+    fb_geom_init();
+    return fb_req_bpp ? fb_req_bpp : ((fb_wide() || fb_deep) ? 32 : FB_BPP);
 }
 
 /*
@@ -559,7 +592,8 @@ static void fill_var(struct fb_var_screeninfo *v)
     v->yres = FB_H;
     v->xres_virtual = FB_W;
     /* Одна страница — без двойной буферизации; две — только по GUEST_FB_FLIP (Р-144, см. шапку). */
-    v->yres_virtual = FB_H * (fb_legacy2 ? 2 : fb_pages);
+    /* a 32 bpp client gets two screens' worth of bytes (smem_len below), so it can be told about two screens at most */
+    v->yres_virtual = FB_H * (fb_legacy2 ? (fb_req_bpp == 32 && fb_legacy2 > 2 && !fb_deep ? 2 : fb_legacy2) : fb_pages);
     v->yoffset = (uint32_t)(fb_page * FB_H);
     if (fb_req_bpp == 32) {
         /* a client asked for 32 bpp (minui and its kin): give it back the layout it described */
@@ -573,6 +607,13 @@ static void fill_var(struct fb_var_screeninfo *v)
             v->blue.offset = 16; v->blue.length = 8;
             v->transp.offset = 24; v->transp.length = 8;
         }
+    } else if (!fb_req_bpp && fb_deep && !fb_wide()) {
+        /* GUEST_FB_DEEP: bytes R,G,B,A (red.offset 0: the gralloc calls that RGBX_8888, which is what Gecko draws) */
+        v->bits_per_pixel = 32;
+        v->red.offset = 0; v->red.length = 8;
+        v->green.offset = 8; v->green.length = 8;
+        v->blue.offset = 16; v->blue.length = 8;
+        v->transp.offset = 24; v->transp.length = 8;
     } else if (!fb_req_bpp && fb_wide()) {
         /* playlogos1 (see FB_LOGO_PROGRAM): BGRA_8888, what libQmageDecoder writes. */
         v->bits_per_pixel = 32;
@@ -681,7 +722,7 @@ static void fill_fix(struct target_fb_fix_screeninfo *f)
      * promises and what the stand's fb0 file holds; playlogos1's own 32 bpp answer is unchanged.
      */
     if (fb_legacy2) {
-        f->smem_len = FB_W * FB_H * (fb_req_bpp == 32 ? 8 : bytes * 4);
+        f->smem_len = FB_W * FB_H * (fb_deep ? 4 * fb_legacy2 : (fb_req_bpp == 32 ? 8 : bytes * 4));
     } else {
         f->smem_len = FB_W * FB_H * bytes * fb_pages;
     }
@@ -753,7 +794,7 @@ int guest_fb_ioctl(int fd, unsigned long req, abi_ulong arg, abi_long *ret)
          */
         fb_geom_init();
         fb_take_request(arg);
-        if (fb_pages == 2) {
+        if (fb_pages >= 2) {
             int page = fb_page_of(arg);
             if (page >= 0) {
                 fb_show_page(page);
@@ -767,7 +808,7 @@ int guest_fb_ioctl(int fd, unsigned long req, abi_ulong arg, abi_long *ret)
     case FBIOPAN_DISPLAY:
         /* Одна страница — переключать нечего. ★ Р-144: две — показать yoffset. */
         fb_geom_init();
-        if (fb_pages == 2) {
+        if (fb_pages >= 2) {
             int page = fb_page_of(arg);
             if (page < 0) {
                 errno = EINVAL;        /* соглашение шима: *ret = -1 и errno хозяина (патч 0006) */

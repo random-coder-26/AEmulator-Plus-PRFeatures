@@ -43,13 +43,41 @@ public class NetStub extends NetworkAgent {
     }
 
     public static void main(String[] args) throws Exception {
-        try { run(args.length > 0 && "ethernet".equals(args[0])); } catch (Throwable t) { t.printStackTrace(System.out); System.out.flush(); }
+        try { boolean only = args.length > 0 && "ethernet-only".equals(args[0]); run(only || (args.length > 0 && "ethernet".equals(args[0])), only); } catch (Throwable t) { t.printStackTrace(System.out); System.out.flush(); }
     }
 
-    static void run(boolean ethernet) throws Exception {
-        Looper.prepare();
+    /**
+     * The "ethernet" service as an empty stand-in: every call is answered "no exception" with an empty reply (null,
+     * false, 0). A Context keeps the first EthernetManager it makes, so a System UI that looked before the service
+     * existed holds a null one for good and dies on the first Ethernet broadcast (TouchWiz 5.x, NullPointerException in
+     * NetworkControllerImpl.updateConnectivity). Hence this runs before zygote ("ethernet-only"), not after the boot.
+     * Firmware that declares its own Ethernet service replaces it when system_server publishes that one.
+     */
+    static boolean registerEthernet(Class<?> sm, Method get) throws Exception {
+        if (get.invoke(null, "ethernet") != null) return false;
+        IBinder eth = new android.os.Binder() {
+            @Override protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
+                if (code == INTERFACE_TRANSACTION) { reply.writeString("android.net.IEthernetManager"); return true; }
+                if (reply != null) reply.writeNoException();
+                return true;
+            }
+        };
+        sm.getMethod("addService", String.class, IBinder.class).invoke(null, "ethernet", eth);
+        System.out.println("aemu-net: служба ethernet — заглушка");
+        return true;
+    }
+
+    static void run(boolean ethernet, boolean only) throws Exception {
         final Class<?> sm = Class.forName("android.os.ServiceManager");
         Method get = sm.getMethod("getService", String.class);
+        if (only) {
+            // servicemanager is up before this starts, but a failed call must not end the stand-in: try again
+            for (int i = 0; i < 120; i++) {
+                try { registerEthernet(sm, get); break; } catch (Throwable t) { Thread.sleep(500); }
+            }
+            while (true) Thread.sleep(60000);   // the Binder object lives as long as this process
+        }
+        Looper.prepare();
         IBinder b = null;
         for (int i = 0; i < 120 && b == null; i++) {
             b = (IBinder) get.invoke(null, "connectivity");
@@ -61,19 +89,7 @@ public class NetStub extends NetworkAgent {
         // initialized", and system_server is gone), so the network is registered once the boot has completed.
         Method prop = Class.forName("android.os.SystemProperties").getMethod("get", String.class);
         for (int i = 0; i < 300 && !"1".equals(prop.invoke(null, "sys.boot_completed")); i++) Thread.sleep(500);
-        // Службы Ethernet запускаются раньше connectivity: раз её нет сейчас, прошивка её не заводит вовсе. На все
-        // вызовы заглушка отвечает «без исключения» и пустым ответом (null, false, 0).
-        if (ethernet && get.invoke(null, "ethernet") == null) {
-            IBinder eth = new android.os.Binder() {
-                @Override protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) {
-                    if (code == INTERFACE_TRANSACTION) { reply.writeString("android.net.IEthernetManager"); return true; }
-                    if (reply != null) reply.writeNoException();
-                    return true;
-                }
-            };
-            sm.getMethod("addService", String.class, IBinder.class).invoke(null, "ethernet", eth);
-            System.out.println("aemu-net: служба ethernet — заглушка");
-        }
+        if (ethernet) registerEthernet(sm, get);
         final Class<?> icm = Class.forName("android.net.IConnectivityManager");
         Object svc = Class.forName("android.net.IConnectivityManager$Stub").getMethod("asInterface", IBinder.class).invoke(null, b);
         final Object[] cmHolder = new Object[1];

@@ -11,6 +11,7 @@ import app.aemu.importer.ImageCodecs
 import app.aemu.importer.Importer
 import app.aemu.importer.OemPartitionSource
 import app.aemu.importer.PartitionNames
+import app.aemu.importer.VendorBoot
 import java.io.File
 import java.nio.file.Files
 
@@ -69,11 +70,14 @@ internal object PartitionImport {
         val n = (ctx.contentResolver.openInputStream(uri) ?: localizedError("Cannot open the file", R.string.err_cannot_open_archive)).use { it.read(head) }
         val plain = ImageCodecs.stripSuffix(PartitionNames.stripOdinMd5(name.substringAfterLast('/')))
         val boot = n >= 8 && String(head, 0, 8, Charsets.ISO_8859_1) == "ANDROID!"
+        val vendorBoot = n >= 8 && VendorBoot.probe(head)
         return when {
             PartitionNames.isRecovery(plain, true) -> RECOVERY   // also starts with ANDROID!, so it is checked before boot
             PartitionNames.isSystem(plain, true) -> "system"
             // a boot-format file the name does not place (twrp-3.7.img, ...): its ramdisk tells a recovery from a boot image
             boot && !PartitionNames.isBoot(plain, true) && !BOOT_NAME.matches(plain) && holdsRecovery(ctx, uri) -> RECOVERY
+            // a vendor_boot image (VNDRBOOT) the name does not place: a recovery when its recovery fragment holds the program
+            vendorBoot && !PartitionNames.isBoot(plain, true) && holdsRecovery(ctx, uri) -> RECOVERY
             boot || PartitionNames.isBoot(plain, true) || BOOT_NAME.matches(plain) -> BOOT
             PartitionNames.isOem(plain, true) -> "oem"
             PartitionNames.isVendor(plain, true) -> "vendor"
@@ -83,7 +87,7 @@ internal object PartitionImport {
 
     private fun holdsRecovery(ctx: Context, uri: Uri): Boolean = runCatching {
         val data = readLimited(ctx, uri) ?: return@runCatching false
-        BootImage.ramdisk(data)?.let { rd ->
+        RecoveryImage.ramdiskOf(data)?.let { rd ->
             // the second test: TWRP / OrangeFox of Android 10+, which has no sbin/recovery
             AbLayout.isRecoveryRamdisk(rd) ||
                 rd.any { it.name == RecoveryImage.SYSTEM_PROGRAM } && rd.any { it.name.startsWith("twres/") }

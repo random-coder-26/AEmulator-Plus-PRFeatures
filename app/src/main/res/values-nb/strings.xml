@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">Installer…</string>
     <string name="vs_recovery_failed">Ikke et recovery-bilde</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Installer delta-OTA-bilde oppå dette systembildet</string>
-    <string name="vs_ota_sub">En inkrementell oppdateringszip. Metadataene kontrolleres mot dette systemets build.prop før noe endres.</string>
     <string name="vs_ota_button">Installer…</string>
     <string name="vs_ota_checking">Kontrollerer OTA-en…</string>
     <string name="vs_ota_confirm_title">Installere denne OTA-en?</string>

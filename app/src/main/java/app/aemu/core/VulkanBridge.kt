@@ -72,7 +72,7 @@ object VulkanBridge {
 
     /** this guest could use the bridge: 64-bit engine, a tree with a side the bridge has a driver for (64-bit from Android 7.0, 32-bit from 8.0), and that driver in the APK */
     fun possible(ctx: Context, img: GuestImage, root: File): Boolean =
-        img.engine == Engine.N64 && drivers(ctx, img.arch).any { usable(it, img, root) }
+        img.halEngine == Engine.N64 && drivers(ctx, img.arch).any { usable(it, img, root) }
 
     /**
      * Installs the drivers into the tree (vendor/lib64/hw or vendor/lib/hw on 8.0+, else system/lib64/hw; the 32-bit one only on 8.0+, see [MIN_API_32]) and starts [VkHost] when
@@ -93,7 +93,7 @@ object VulkanBridge {
             if (!wanted && dst.isFile && dst.length() == size) { dst.delete(); log("Vulkan bridge: switched off, ${d.bits}-bit driver removed") }
         }
         if (!wanted) return false
-        val use = if (img.engine == Engine.N64) all.filter { usable(it, img, root) } else emptyList()
+        val use = if (img.halEngine == Engine.N64) all.filter { usable(it, img, root) } else emptyList()
         // (a driver of ours that this tree cannot use - the 32-bit one on Android 7.x - is not left behind either)
         for (d in all) if (d !in use) {
             val dst = hal(d, img, root)

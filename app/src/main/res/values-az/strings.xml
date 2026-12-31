@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Quraşdır…</string>
     <string name="vs_recovery_failed">Recovery təsviri deyil</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Bu sistem təsvirinin üzərinə delta OTA təsviri quraşdır</string>
-    <string name="vs_ota_sub">Artımlı yeniləmə zip-i. Hər hansı dəyişiklikdən əvvəl onun metaməlumatları bu sistemin build.prop faylı ilə yoxlanılır.</string>
     <string name="vs_ota_button">Quraşdır…</string>
     <string name="vs_ota_checking">OTA yoxlanılır…</string>
     <string name="vs_ota_confirm_title">Bu OTA quraşdırılsın?</string>

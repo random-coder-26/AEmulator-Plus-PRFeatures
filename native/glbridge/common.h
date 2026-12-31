@@ -54,6 +54,10 @@ enum {
 #define AEMU_CAP_SWAP_FMT   1u
 #define AEMU_CAP_IMAGE_TEX2 2u
 #define AEMU_CAP_PRESENT_FRAMEBUFFER 4u
+/* Added for AEmulator Plus (2026-12-30): the phone's GPU has no GLES 3, so the host's contexts are GLES 2.0. The guest then offers ES 2
+ * configs and contexts only (no EGL_OPENGL_ES3_BIT, an ES 3 request is refused, or goes to SwiftShader where there is one), and the host
+ * does not announce AEMU_CAP_PRESENT_FRAMEBUFFER (a scaled blit) with it. */
+#define AEMU_CAP_ES2_HOST   8u
 
 /* how many values glGet* gives for a name; 0: a list whose length is another name's value (each side asks for it) */
 static inline uint32_t aemu_get_count0(uint32_t pname, uint32_t *count_name) {

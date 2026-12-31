@@ -141,20 +141,15 @@ static int decode_load(CPUARMState *env, uint32_t pc, int thumb, int *rt, int *l
     return 0;
 }
 
-bool guest_tls_fault(CPUState *cs, uint64_t addr, int is_load, uintptr_t ra)
+/* The load at env->regs[15]; env must already hold the state of that instruction (a32jit calls this directly). */
+bool guest_tls_emulate(CPUState *cs, uint64_t addr)
 {
-    if (!is_load || (addr & ~(uint64_t)0xfff) != KUSER_PAGE) {
+    if ((addr & ~(uint64_t)0xfff) != KUSER_PAGE) {
         return false;
     }
 
     CPUARMState *env = cpu_env(cs);
     int rt = 0, len = 0;
-
-    /*
-     * Состояние гостя восстанавливаем ДО разбора: до этого env->regs[15] ещё
-     * не соответствует упавшей инструкции.
-     */
-    cpu_restore_state(cs, ra);
 
     uint32_t pc = env->regs[15];
     int thumb = (env->thumb != 0);
@@ -176,9 +171,25 @@ bool guest_tls_fault(CPUState *cs, uint64_t addr, int is_load, uintptr_t ra)
     return true;
 }
 
+bool guest_tls_fault(CPUState *cs, uint64_t addr, int is_load, uintptr_t ra)
+{
+    if (!is_load || (addr & ~(uint64_t)0xfff) != KUSER_PAGE) {
+        return false;
+    }
+
+    /* env->regs[15] does not match the faulting instruction until the state is restored */
+    cpu_restore_state(cs, ra);
+    return guest_tls_emulate(cs, addr);
+}
+
 #else /* !TARGET_ARM */
 
 bool guest_tls_fault(CPUState *cs, uint64_t addr, int is_load, uintptr_t ra)
+{
+    return false;
+}
+
+bool guest_tls_emulate(CPUState *cs, uint64_t addr)
 {
     return false;
 }

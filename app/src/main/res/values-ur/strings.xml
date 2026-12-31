@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">انسٹال کریں…</string>
     <string name="vs_recovery_failed">یہ ریکوری امیج نہیں ہے</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">اس سسٹم امیج کے اوپر ڈیلٹا OTA امیج انسٹال کریں</string>
-    <string name="vs_ota_sub">ایک انکریمنٹل اپ ڈیٹ zip۔ کچھ بھی تبدیل کرنے سے پہلے اس کے میٹا ڈیٹا کو اس سسٹم کی build.prop سے جانچا جاتا ہے۔</string>
     <string name="vs_ota_button">انسٹال کریں…</string>
     <string name="vs_ota_checking">OTA کی جانچ ہو رہی ہے…</string>
     <string name="vs_ota_confirm_title">یہ OTA انسٹال کریں؟</string>

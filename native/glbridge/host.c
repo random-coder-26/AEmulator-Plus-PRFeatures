@@ -18,6 +18,7 @@
 #include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <jni.h>
 #include <pthread.h>
@@ -25,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/un.h>
@@ -33,6 +35,26 @@
 #include "common.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "aemu-gl", __VA_ARGS__)
+
+/* Added for AEmulator Plus (2026-12-27): where the host renderer spends a frame. Cumulative counters (microseconds / counts) that
+ * GuestScreen.frameTiming() samples once a second into screen-timing.txt, so a log says whether a slow scroll is the host
+ * (long swaps, glFinish round trips, waits for the stream buffer) or the guest (all of these small while frames still come late).
+ * Relaxed atomics only: a counter costs a few ns, and nothing here takes a lock. */
+enum { ST_OPS, ST_SYNC, ST_FINISH_N, ST_FINISH_US, ST_FINISH_MAX, ST_PRESENT_N, ST_PRESENT_US, ST_PRESENT_MAX,
+       ST_SWAPBUF_N, ST_SWAPBUF_US, ST_SWAPBUF_MAX, ST_BUFREAD_N, ST_BUFREAD_US, ST_BUFREAD_MAX, ST_RINGWAIT_N, ST_RINGWAIT_US, ST_N };
+static uint64_t g_st[ST_N];   /* (64-bit on 32-bit phones too: microsecond totals) */
+static inline long long now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000000LL + t.tv_nsec / 1000; }
+static inline void st_add(int k, uint64_t v) { __atomic_add_fetch(&g_st[k], v, __ATOMIC_RELAXED); }
+/* the largest value since the last nativeStats() call (that call resets it) */
+static inline void st_max(int k, uint64_t v) {
+    uint64_t o = __atomic_load_n(&g_st[k], __ATOMIC_RELAXED);
+    while (v > o && !__atomic_compare_exchange_n(&g_st[k], &o, v, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) ;
+}
+static inline void st_timed(int n, int us, int mx, long long t0) {
+    long long d = now_us() - t0;
+    if (d < 0) d = 0;
+    st_add(n, 1); st_add(us, (uint64_t)d); st_max(mx, (uint64_t)d);
+}
 
 /* A guest window: a texture and a depth/stencil buffer; with a multisampled config (samples) the guest draws into
  * multisampled buffers (msfbo), resolved into the texture before it is read. */
@@ -126,6 +148,15 @@ static void disp_publish(int surf_w, int surf_h, int l, int t, int w, int h) {
 /* the GLES 3 minor version the guest is told: 1 when the phone's contexts are 3.1 or newer (every 3.1 entry point
  * is carried; 3.2's are not), else 0 */
 static int g_minor;
+/* Added for AEmulator Plus (2026-12-30): a phone whose GPU has no GLES 3 (nativeStart found no ES 3 config or context) runs the bridge on
+ * GLES 2.0 contexts. What that changes here: contexts are made as version 2; there is one framebuffer binding (GL_FRAMEBUFFER, no separate
+ * read / draw targets, so the guest's framebuffer 0 is read through the same binding); no multisampled window (no glBlitFramebuffer to
+ * resolve it); a window buffer's frame reaches the host's buffer through a read-back instead of a GPU blit; the ES 3 pixel-store and
+ * buffer-binding state is not queried; the guest is told "OpenGL ES 2.0" and AEMU_CAP_ES2_HOST, and does not offer ES 3 contexts. */
+static int g_es2;
+#define CTX_VER (g_es2 ? 2 : 3)
+#define FB_READ (g_es2 ? GL_FRAMEBUFFER : GL_READ_FRAMEBUFFER)
+#define FB_DRAW (g_es2 ? GL_FRAMEBUFFER : GL_DRAW_FRAMEBUFFER)
 static struct { int pid, n; } g_pids[64];
 
 /* ---- the stream ---- */
@@ -185,10 +216,10 @@ static void reply(const void *p, uint32_t n) {
 }
 static void reply32(uint32_t v) { reply(&v, 4); }
 static void reply64(uint64_t v) { reply(&v, 8); }
-static void reply_flush(void) { if (C->rep_n) { wr_all(C->rep, C->rep_n); C->rep_n = 0; } }
+static void reply_flush(void) { if (C->rep_n) { st_add(ST_SYNC, 1); wr_all(C->rep, C->rep_n); C->rep_n = 0; } }
 /* memory for what a call gives back: zeroed, with room to spare for a name whose length the tables got wrong */
 static void *scratch(uint32_t n) {
-    void *p = calloc(1, (size_t)n + 1024);
+    void *p = calloc(1, n > 0xfffffb00u ? (size_t)-1 : (size_t)n + 1024);   /* (no wrap-around with a 32-bit size_t) */
     if (C->nscr < 16) C->scr[C->nscr++] = p;
     return p;
 }
@@ -297,8 +328,8 @@ static void h_glDeleteFramebuffers(GLsizei n, const GLuint *ids) {
     for (int i = 0; x && ids && i < n; i++) {
         if (!ids[i]) continue;
         fbm_set(x, ids[i], 0);
-        if (x->draw_fb == ids[i]) { x->draw_fb = 0; glBindFramebuffer(GL_DRAW_FRAMEBUFFER, real_fb(0)); }
-        if (x->read_fb == ids[i]) { x->read_fb = 0; glBindFramebuffer(GL_READ_FRAMEBUFFER, real_fb(0)); }
+        if (x->draw_fb == ids[i]) { x->draw_fb = 0; glBindFramebuffer(FB_DRAW, real_fb(0)); }
+        if (x->read_fb == ids[i]) { x->read_fb = 0; glBindFramebuffer(FB_READ, real_fb(0)); }
     }
 }
 static void ext_build(struct hctx *x);
@@ -472,10 +503,119 @@ static struct hbuf g_buf[512];
 static struct { uint32_t id; EGLImageKHR img; } g_himg[256];     /* images of guest contexts' textures */
 static uint32_t g_himg_ids;
 static unsigned long g_use;
+/* ---- the storage behind a numbered buffer ----
+ * Android 8.0+: an AHardwareBuffer. Android 5.0 - 7.1 has no such API, so there the storage is a texture of a private
+ * context, shared through an EGLImage (EGL_KHR_gl_texture_2D_image) which keeps it alive without the texture. The CPU
+ * reaches it with glTexSubImage2D / glReadPixels instead of a lock. The AHardwareBuffer calls are looked up at run
+ * time: a DT_NEEDED on libnativewindow.so would stop this library from loading below API 26. */
+static struct {
+    int (*allocate)(const AHardwareBuffer_Desc *, AHardwareBuffer **);
+    void (*describe)(const AHardwareBuffer *, AHardwareBuffer_Desc *);
+    int (*lock)(AHardwareBuffer *, uint64_t, int32_t, const void *, void **);
+    int (*unlock)(AHardwareBuffer *, int32_t *);
+    void (*release)(AHardwareBuffer *);
+    EGLClientBuffer (*client)(const AHardwareBuffer *);
+} g_ahb;
+static int g_use_ahb;
+static void ahb_init(void) {
+#ifndef AEMU_GL_NO_AHB
+    void *h = dlopen("libnativewindow.so", RTLD_NOW);
+#define AHB_SYM(field, name) do { void *f = h ? dlsym(h, name) : 0; if (!f) f = dlsym(RTLD_DEFAULT, name); *(void **)&g_ahb.field = f; } while (0)
+    AHB_SYM(allocate, "AHardwareBuffer_allocate");
+    AHB_SYM(describe, "AHardwareBuffer_describe");
+    AHB_SYM(lock, "AHardwareBuffer_lock");
+    AHB_SYM(unlock, "AHardwareBuffer_unlock");
+    AHB_SYM(release, "AHardwareBuffer_release");
+#undef AHB_SYM
+    *(void **)&g_ahb.client = (void *)eglGetProcAddress("eglGetNativeClientBufferANDROID");
+    g_use_ahb = g_ahb.allocate && g_ahb.describe && g_ahb.lock && g_ahb.unlock && g_ahb.release && g_ahb.client;
+#endif
+    LOG("shared buffers: %s", g_use_ahb ? "AHardwareBuffer" : "EGL images of textures");
+}
+
+/* The private context of the texture path. Its callers may have a guest context current or none at all, and must get
+ * it back untouched, so the work is never done in theirs. Lock order: g_lock, then g_util_lock. */
+static pthread_mutex_t g_util_lock = PTHREAD_MUTEX_INITIALIZER;
+static EGLContext g_util;
+static EGLSurface g_util_pb;
+struct was { EGLContext ctx; EGLSurface draw, read; };
+static int util_enter(struct was *w) {
+    EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, CTX_VER, EGL_NONE }, pa[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    pthread_mutex_lock(&g_util_lock);
+    w->ctx = eglGetCurrentContext();
+    w->draw = eglGetCurrentSurface(EGL_DRAW);
+    w->read = eglGetCurrentSurface(EGL_READ);
+    if (g_util == EGL_NO_CONTEXT) g_util = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, ca);
+    if (g_util_pb == EGL_NO_SURFACE) g_util_pb = eglCreatePbufferSurface(g_dpy, g_cfg, pa);
+    if (g_util != EGL_NO_CONTEXT && eglMakeCurrent(g_dpy, g_util_pb, g_util_pb, g_util)) return 1;
+    LOG("no context for shared buffers: 0x%x", eglGetError());
+    pthread_mutex_unlock(&g_util_lock);
+    return 0;
+}
+static void util_leave(const struct was *w) {
+    eglMakeCurrent(g_dpy, w->draw, w->read, w->ctx);
+    pthread_mutex_unlock(&g_util_lock);
+}
+static EGLImageKHR tex_image_new(int w, int h) {
+    static const EGLint keep[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
+    EGLImageKHR img = EGL_NO_IMAGE_KHR;
+    struct was was;
+    GLuint tex = 0;
+    if (!util_enter(&was)) return img;
+    while (glGetError() != GL_NO_ERROR) { }
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+    if (glGetError() == GL_NO_ERROR) img = eglCreateImageKHR(g_dpy, g_util, EGL_GL_TEXTURE_2D_KHR, (EGLClientBuffer)(uintptr_t)tex, keep);
+    glDeleteTextures(1, &tex);
+    glFinish();
+    util_leave(&was);
+    return img;
+}
+/* tightly packed RGBA rows, the first row the first texel row (as in a hardware buffer) */
+static void tex_image_write(EGLImageKHR img, int w, int h, const void *px) {
+    struct was was;
+    GLuint tex = 0;
+    if (!util_enter(&was)) return;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, img);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glDeleteTextures(1, &tex);
+    glFinish();
+    util_leave(&was);
+}
+static int tex_image_read(EGLImageKHR img, int w, int h, void *px) {
+    struct was was;
+    GLuint tex = 0, fbo = 0;
+    int ok = 0;
+    if (!util_enter(&was)) return 0;
+    while (glGetError() != GL_NO_ERROR) { }
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, img);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        ok = glGetError() == GL_NO_ERROR;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+    util_leave(&was);
+    return ok;
+}
+/* A hardware buffer orders its writers and readers by itself; a texture shared by two contexts does not. */
+static void buf_wait(struct hbuf *b) {
+    if (!g_use_ahb && b->sync != EGL_NO_SYNC_KHR) eglClientWaitSyncKHR(g_dpy, b->sync, 0, 200 * 1000000LL);
+}
 static void buf_drop(struct hbuf *b) {
     if (b->img != EGL_NO_IMAGE_KHR) eglDestroyImageKHR(g_dpy, b->img);
     if (b->sync != EGL_NO_SYNC_KHR) eglDestroySyncKHR(g_dpy, b->sync);
-    if (b->ahb) AHardwareBuffer_release(b->ahb);
+    if (b->ahb) g_ahb.release(b->ahb);
     memset(b, 0, sizeof(*b));
 }
 static struct hbuf *buf_get(uint64_t id, int w, int h, int make) {
@@ -492,11 +632,11 @@ static struct hbuf *buf_get(uint64_t id, int w, int h, int make) {
             AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
             AHARDWAREBUFFER_USAGE_CPU_READ_RARELY | AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, 0, 0, 0 };
         if (spare->id) buf_drop(spare);
-        if (AHardwareBuffer_allocate(&d, &spare->ahb) == 0) {
-            spare->img = eglCreateImageKHR(g_dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, eglGetNativeClientBufferANDROID(spare->ahb), keep);
-            if (spare->img != EGL_NO_IMAGE_KHR) { b = spare; b->id = id; b->w = w; b->h = h; b->serial = ++g_serial; }
-            else { LOG("no EGL image of a %dx%d buffer: 0x%x", w, h, eglGetError()); buf_drop(spare); }
-        } else LOG("the phone gave no %dx%d hardware buffer", w, h);
+        if (!g_use_ahb) spare->img = tex_image_new(w, h);
+        else if (g_ahb.allocate(&d, &spare->ahb) == 0) spare->img = eglCreateImageKHR(g_dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, g_ahb.client(spare->ahb), keep);
+        else LOG("the phone gave no %dx%d hardware buffer", w, h);
+        if (spare->img != EGL_NO_IMAGE_KHR) { b = spare; b->id = id; b->w = w; b->h = h; b->serial = ++g_serial; }
+        else { LOG("no EGL image of a %dx%d buffer: 0x%x", w, h, eglGetError()); buf_drop(spare); }
     }
     if (b) b->use = ++g_use;
     pthread_mutex_unlock(&g_lock);
@@ -512,11 +652,19 @@ static void buf_fill(struct hbuf *b, int w, int h, uint32_t stride, uint32_t for
     uint8_t *va = 0;
     uint32_t bpp = format == 1 || format == 2 ? 4 : format == 3 ? 3 : format == 4 ? 2 : 0;
     if (!bpp || stride < (uint32_t)w || (uint64_t)stride * (uint32_t)h * bpp > n) return;
-    AHardwareBuffer_describe(b->ahb, &d);
-    if (AHardwareBuffer_lock(b->ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, -1, 0, (void **)&va) != 0 || !va) return;
+    size_t row;                         /* in pixels */
+    if (g_use_ahb) {
+        g_ahb.describe(b->ahb, &d);
+        row = d.stride;
+        if (g_ahb.lock(b->ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY, -1, 0, (void **)&va) != 0 || !va) return;
+    } else {
+        row = (size_t)w;
+        va = malloc((size_t)w * (size_t)h * 4);
+        if (!va) return;
+    }
     for (int y = 0; y < h; y++) {
         const uint8_t *s = src + (size_t)y * stride * bpp;
-        uint32_t *o = (uint32_t *)(va + (size_t)y * d.stride * 4);
+        uint32_t *o = (uint32_t *)(va + (size_t)y * row * 4);
         if (format == 1) memcpy(o, s, (size_t)w * 4);
         else if (format == 2) for (int x = 0; x < w; x++) { uint32_t v; memcpy(&v, s + x * 4, 4); o[x] = v | 0xff000000u; }
         else if (format == 3) for (int x = 0; x < w; x++) o[x] = s[x * 3] | (uint32_t)s[x * 3 + 1] << 8 | (uint32_t)s[x * 3 + 2] << 16 | 0xff000000u;
@@ -526,7 +674,8 @@ static void buf_fill(struct hbuf *b, int w, int h, uint32_t stride, uint32_t for
             o[x] = (r << 3 | r >> 2) | (g << 2 | g >> 4) << 8 | (bl << 3 | bl >> 2) << 16 | 0xff000000u;
         }
     }
-    AHardwareBuffer_unlock(b->ahb, 0);
+    if (g_use_ahb) g_ahb.unlock(b->ahb, 0);
+    else { tex_image_write(b->img, w, h, va); free(va); }
 }
 
 /* ---- calls decoded by hand ---- */
@@ -535,7 +684,7 @@ NOT_SENT(glGetString) NOT_SENT(glGetStringi) NOT_SENT(glMapBufferRange) NOT_SENT
 NOT_SENT(glGetBufferPointerv) NOT_SENT(glGetVertexAttribPointerv) NOT_SENT(glGetUniformfv) NOT_SENT(glGetUniformiv)
 NOT_SENT(glGetUniformuiv) NOT_SENT(glDrawRangeElements)
 static void hd_glFlush(const uint8_t *p, uint32_t len) { (void)p; (void)len; glFlush(); }
-static void hd_glFinish(const uint8_t *p, uint32_t len) { (void)p; (void)len; glFinish(); reply32(1); }
+static void hd_glFinish(const uint8_t *p, uint32_t len) { (void)p; (void)len; long long t0 = now_us(); glFinish(); st_timed(ST_FINISH_N, ST_FINISH_US, ST_FINISH_MAX, t0); reply32(1); }
 static void hd_glVertexAttribPointer(const uint8_t *p, uint32_t len) {
     GLuint index = rd32(&p); GLint size = (GLint)rd32(&p); GLenum type = rd32(&p); GLboolean norm = (GLboolean)rd32(&p); GLsizei stride = (GLsizei)rd32(&p);
     (void)len;
@@ -599,10 +748,13 @@ static void hd_glDrawElementsInstanced(const uint8_t *p, uint32_t len) {
  * a program may draw after an external texture went to a unit whose 2D texture it still counts on (Skia's text
  * after the app icons of Launcher3, which are hardware bitmaps: the labels sampled the last icon). */
 static struct { uint32_t root; GLuint name; uint8_t prog; } g_extobj[1024];
+/* slots ever used: every glUseProgram asks, so only those are searched, and with none there is no lock to take */
+static int g_extobj_n;
 static int ext_has(uint32_t root, GLuint name, int prog) {
     int r = 0;
+    if (!__atomic_load_n(&g_extobj_n, __ATOMIC_ACQUIRE)) return 0;
     pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < 1024; i++) if (g_extobj[i].name == name && g_extobj[i].root == root && g_extobj[i].prog == prog) { r = 1; break; }
+    for (int i = 0; i < g_extobj_n; i++) if (g_extobj[i].name == name && g_extobj[i].root == root && g_extobj[i].prog == prog) { r = 1; break; }
     pthread_mutex_unlock(&g_lock);
     return r;
 }
@@ -614,7 +766,8 @@ static void ext_mark(uint32_t root, GLuint name, int prog, int on) {
         if (!g_extobj[i].name && spare < 0) spare = i;
     }
     if (!on && at >= 0) g_extobj[at].name = 0;
-    if (on && at < 0 && spare >= 0) { g_extobj[spare].root = root; g_extobj[spare].name = name; g_extobj[spare].prog = (uint8_t)prog; }
+    if (on && at < 0 && spare >= 0) { g_extobj[spare].root = root; g_extobj[spare].name = name; g_extobj[spare].prog = (uint8_t)prog;
+        if (spare >= g_extobj_n) __atomic_store_n(&g_extobj_n, spare + 1, __ATOMIC_RELEASE); }
     pthread_mutex_unlock(&g_lock);
 }
 static void h_glLinkProgram(GLuint program) {
@@ -777,6 +930,11 @@ static void ms_drop(struct surf *s) {
 /* When the renderer was last started (monotonic ms). */
 static long long g_start_ms;
 static long long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+static int es2_packed_ds(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = (const char *)glGetString(GL_EXTENSIONS); v = e && strstr(e, "GL_OES_packed_depth_stencil") != 0; }
+    return v;
+}
 static void surf_alloc(struct surf *s, int w, int h) {
     GLint rbo = 0;
     if (w < 1) w = 1;
@@ -786,13 +944,42 @@ static void surf_alloc(struct surf *s, int w, int h) {
      * (MIUI's camera binds its SurfaceTexture as 1), and a texture here could be one of them - the program's
      * glTexImage2D would then resize and overwrite the window itself. */
     if (!s->fbo) { glGenFramebuffers(1, &s->fbo); glGenRenderbuffers(1, &s->col); glGenRenderbuffers(1, &s->rbo); }
+    /* (ES 2 GPU without GL_OES_packed_depth_stencil: depth in rbo, stencil in msds, which a single-sampled window does not use; some drivers
+     * take the packed storage but have no packed attachment point, so the extension is what decides) */
+    int split = g_es2 && !es2_packed_ds();
+    if (g_es2) while (glGetError() != GL_NO_ERROR) { }
     glBindRenderbuffer(GL_RENDERBUFFER, s->col);
     glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
+    if (g_es2 && glGetError() != GL_NO_ERROR) {     /* (no GL_OES_rgb8_rgba8) */
+        LOG("this ES 2 GPU has no RGBA8 renderbuffer: the window's colour is RGBA4");
+        glRenderbufferStorage(GL_RENDERBUFFER, 0x8056 /* GL_RGBA4 */, w, h);
+    }
     glBindRenderbuffer(GL_RENDERBUFFER, s->rbo);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+    if (!split) {
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+        if (g_es2 && glGetError() != GL_NO_ERROR) split = 1;
+    }
+    if (split) {
+        glRenderbufferStorage(GL_RENDERBUFFER, 0x81A5 /* GL_DEPTH_COMPONENT16 */, w, h);
+        if (!s->msds) glGenRenderbuffers(1, &s->msds);
+        glBindRenderbuffer(GL_RENDERBUFFER, s->msds);
+        glRenderbufferStorage(GL_RENDERBUFFER, 0x8D48 /* GL_STENCIL_INDEX8 */, w, h);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s->col);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s->rbo);
+    if (split) {
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s->rbo);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s->msds);
+    } else if (g_es2) {
+        /* (GL_OES_packed_depth_stencil: the one renderbuffer on both points; ES 2 has no GL_DEPTH_STENCIL_ATTACHMENT) */
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s->rbo);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s->rbo);
+    } else glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s->rbo);
+    if (split && glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        /* (an ES 2 driver may refuse separate depth and stencil attachments: the window keeps its depth buffer and loses the stencil one) */
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+        LOG("this ES 2 GPU takes no separate depth and stencil buffers: a %dx%d window has depth only", w, h);
+    }
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) LOG("a %dx%d window's framebuffer is not complete", w, h);
     if (s->samples > 0) {
         GLint max = 0;
@@ -834,11 +1021,12 @@ static void surf_alloc(struct surf *s, int w, int h) {
     }
     glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)rbo);
     struct hctx *x = C->ctx;
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, x->draw_fb ? x->draw_fb : surf_fb(C->surf ? C->surf : s));
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, x->read_fb ? x->read_fb : surf_fb(C->surf ? C->surf : s));
+    glBindFramebuffer(FB_DRAW, x->draw_fb ? x->draw_fb : surf_fb(C->surf ? C->surf : s));
+    glBindFramebuffer(FB_READ, x->read_fb ? x->read_fb : surf_fb(C->surf ? C->surf : s));
 }
 static void surf_drop(struct surf *s) {
     if (s->fbo) { glDeleteFramebuffers(1, &s->fbo); glDeleteRenderbuffers(1, &s->col); glDeleteRenderbuffers(1, &s->rbo); }
+    if (!s->msfbo && s->msds) glDeleteRenderbuffers(1, &s->msds);       /* (an ES 2 window's stencil) */
     ms_drop(s);
     memset(s, 0, sizeof(*s));
 }
@@ -852,6 +1040,7 @@ static void release_current(void) {
 }
 static uint32_t make_current(uint32_t id, uint32_t key, int w, int h, int samples) {
     struct hctx *x = ctx_find(id);
+    if (g_es2) samples = 0;         /* (no multisampled window without glBlitFramebuffer) */
     if (!x) return 0;
     if (C->ctx != x) {
         if (x->busy) { LOG("context %u is current on another thread", id); return 0; }
@@ -874,8 +1063,8 @@ static uint32_t make_current(uint32_t id, uint32_t key, int w, int h, int sample
             surf_alloc(s, w, h);
         }
     }
-    if (!x->draw_fb) glBindFramebuffer(GL_DRAW_FRAMEBUFFER, real_fb(0));
-    if (!x->read_fb) glBindFramebuffer(GL_READ_FRAMEBUFFER, real_fb(0));
+    if (!x->draw_fb) glBindFramebuffer(FB_DRAW, real_fb(0));
+    if (!x->read_fb) glBindFramebuffer(FB_READ, real_fb(0));
     if (x->fresh && key) {
         x->fresh = 0;
         x->vp[0] = 0; x->vp[1] = 0; x->vp[2] = w; x->vp[3] = h; x->vp_set = 1;
@@ -887,8 +1076,8 @@ static uint32_t make_current(uint32_t id, uint32_t key, int w, int h, int sample
  * in-process GPU (Chromium's WebView) is allowed only with one. Every context gets the same, as sharing needs. */
 static int g_robust = -1;
 static uint32_t ctx_create(uint32_t share, int version) {
-    static const EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE }, pa[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
-    static const EGLint cr[] = { EGL_CONTEXT_CLIENT_VERSION, 3, 0x3138 /* RESET_NOTIFICATION_STRATEGY_EXT */, 0x31BF /* LOSE_CONTEXT_ON_RESET_EXT */, EGL_NONE };
+    EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, CTX_VER, EGL_NONE }, pa[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    EGLint cr[] = { EGL_CONTEXT_CLIENT_VERSION, CTX_VER, 0x3138 /* RESET_NOTIFICATION_STRATEGY_EXT */, 0x31BF /* LOSE_CONTEXT_ON_RESET_EXT */, EGL_NONE };
     struct hctx *sh = share ? ctx_find(share) : 0, *x = calloc(1, sizeof(*x));
     if (!x || (share && !sh)) { free(x); return 0; }
     if (g_robust < 0) { const char *e = eglQueryString(g_dpy, EGL_EXTENSIONS); g_robust = e && strstr(e, "EGL_EXT_create_context_robustness") ? 1 : 0; }
@@ -950,7 +1139,8 @@ static void ext_build(struct hctx *x) {
             if ((f == all || f[-1] == ' ') && (f[n] == ' ' || !f[n])) { strcat(x->ext, kExt[i]); strcat(x->ext, " "); x->extv[x->extn++] = (char *)kExt[i]; break; }
     }
     static const char *const ours[] = { "GL_OES_EGL_image", "GL_OES_EGL_image_external", "GL_OES_EGL_image_external_essl3" };
-    for (int i = 0; i < 3; i++) { strcat(x->ext, ours[i]); if (i < 2) strcat(x->ext, " "); x->extv[x->extn++] = (char *)ours[i]; }
+    int nours = g_es2 ? 2 : 3;      /* (the essl3 one names a GLSL ES 3 feature) */
+    for (int i = 0; i < nours; i++) { strcat(x->ext, ours[i]); if (i < nours - 1) strcat(x->ext, " "); x->extv[x->extn++] = (char *)ours[i]; }
     /* One name more by index than in the string. The guest's libEGL answers glGetStringi itself, from the string
      * with a name of its own put in front (GL_EXT_debug_marker), but leaves the count to the driver: with the
      * string's count a program that lists the extensions one by one (Skia) never reads the last of them. The
@@ -963,6 +1153,11 @@ static char g_id_vendor[96], g_id_renderer[96];
  * no context current gets when the VM names no GPU of its own. The spoofer's strings above win over these, as they do with a context. */
 static char g_real_vendor[160], g_real_renderer[160], g_real_version[200], *g_real_ext;
 static void real_keep(char *dst, size_t cap, const char *s) { if (s && !dst[0]) snprintf(dst, cap, "%s", s); }
+static const char *glsl_string(void) { return g_es2 ? "OpenGL ES GLSL ES 1.00" : g_minor ? "OpenGL ES GLSL ES 3.10" : "OpenGL ES GLSL ES 3.00"; }
+static void version_string(char *buf, size_t cap, const char *real) {
+    if (g_es2) snprintf(buf, cap, "OpenGL ES 2.0 (%.200s)", real ? real : "");
+    else snprintf(buf, cap, "OpenGL ES 3.%d (%.200s)", g_minor, real ? real : "");
+}
 static void get_string(GLenum name, uint32_t index) {
     struct hctx *x = C->ctx;
     char buf[256];
@@ -974,8 +1169,8 @@ static void get_string(GLenum name, uint32_t index) {
         if (index != NIL) s = 0;
         else if (name == GL_VENDOR) s = g_id_vendor[0] ? g_id_vendor : g_real_vendor[0] ? g_real_vendor : 0;
         else if (name == GL_RENDERER) s = g_id_renderer[0] ? g_id_renderer : g_real_renderer[0] ? g_real_renderer : 0;
-        else if (name == GL_VERSION && g_real_version[0]) { snprintf(buf, sizeof(buf), "OpenGL ES 3.%d (%.200s)", g_minor, g_real_version); s = buf; }
-        else if (name == GL_SHADING_LANGUAGE_VERSION) s = g_minor ? "OpenGL ES GLSL ES 3.10" : "OpenGL ES GLSL ES 3.00";
+        else if (name == GL_VERSION && g_real_version[0]) { version_string(buf, sizeof(buf), g_real_version); s = buf; }
+        else if (name == GL_SHADING_LANGUAGE_VERSION) s = glsl_string();
         else if (name == GL_EXTENSIONS) s = g_real_ext ? g_real_ext : "";
     }
     else if (index != NIL) s = name == GL_EXTENSIONS && (int)index < x->extn ? x->extv[index] : 0;
@@ -984,9 +1179,9 @@ static void get_string(GLenum name, uint32_t index) {
         const char *h = (const char *)glGetString(GL_VERSION);
         /* (the version of the context behind, whatever was asked for, as the phones' drivers answer: a program
          * that looks up its entry points once, by the first context, finds the same set in every other) */
-        snprintf(buf, sizeof(buf), "OpenGL ES 3.%d (%.200s)", g_minor, h ? h : "");
+        version_string(buf, sizeof(buf), h);
         s = buf;
-    } else if (name == GL_SHADING_LANGUAGE_VERSION) s = g_minor ? "OpenGL ES GLSL ES 3.10" : "OpenGL ES GLSL ES 3.00";
+    } else if (name == GL_SHADING_LANGUAGE_VERSION) s = glsl_string();
     else if (name == GL_VENDOR && g_id_vendor[0]) s = g_id_vendor;
     else if (name == GL_RENDERER && g_id_renderer[0]) s = g_id_renderer;
     else s = (const char *)glGetString(name);
@@ -1001,32 +1196,41 @@ static void get_string(GLenum name, uint32_t index) {
     reply32(n); reply(s, n); reply("\0\0\0", pad);
 }
 
+/* The window's pixels (RGBA, bottom row first) into dst. The guest's pack state and pack buffer are put aside and back (an ES 2 context has
+ * only the alignment), and its framebuffer bindings too. */
+static void read_window(struct hctx *x, struct surf *s, int w, int h, void *dst) {
+    GLint align = 4, row = 0, rows = 0, pix = 0, pbo = 0;
+    glGetIntegerv(GL_PACK_ALIGNMENT, &align);
+    if (!g_es2) {
+        glGetIntegerv(GL_PACK_ROW_LENGTH, &row); glGetIntegerv(GL_PACK_SKIP_ROWS, &rows); glGetIntegerv(GL_PACK_SKIP_PIXELS, &pix);
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pbo);
+    }
+    if (pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    if (row) glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    if (rows) glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    if (pix) glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    if (align != 4) glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    resolve(s);
+    glBindFramebuffer(FB_READ, s->fbo);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
+    glBindFramebuffer(FB_READ, real_fb(x->read_fb));
+    if (align != 4) glPixelStorei(GL_PACK_ALIGNMENT, align);
+    if (pix) glPixelStorei(GL_PACK_SKIP_PIXELS, pix);
+    if (rows) glPixelStorei(GL_PACK_SKIP_ROWS, rows);
+    if (row) glPixelStorei(GL_PACK_ROW_LENGTH, row);
+    if (pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)pbo);
+}
+
 static void swap(int w, int h) {
     struct hctx *x = C->ctx;
     struct surf *s = C->surf;
-    size_t need = (size_t)(w > 0 ? w : 0) * (size_t)(h > 0 ? h : 0) * 4;
+    size_t need = (size_t)(w > 0 && w <= 16384 ? w : 0) * (size_t)(h > 0 && h <= 16384 ? h : 0) * 4;
+    if (w > 16384 || h > 16384) { C->dead = 1; return; }
     if (C->px_cap < need) { free(C->px); C->px = malloc(need); C->px_cap = C->px ? need : 0; }
     if (!C->px) { C->dead = 1; return; }
     if (!x || !s || s->w != w || s->h != h) memset(C->px, 0, need);
     else {
-        GLint align = 4, row = 0, rows = 0, pix = 0, pbo = 0;
-        glGetIntegerv(GL_PACK_ALIGNMENT, &align); glGetIntegerv(GL_PACK_ROW_LENGTH, &row);
-        glGetIntegerv(GL_PACK_SKIP_ROWS, &rows); glGetIntegerv(GL_PACK_SKIP_PIXELS, &pix);
-        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pbo);
-        if (pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-        if (row) glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-        if (rows) glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-        if (pix) glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-        if (align != 4) glPixelStorei(GL_PACK_ALIGNMENT, 4);
-        resolve(s);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
-        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, C->px);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, real_fb(x->read_fb));
-        if (align != 4) glPixelStorei(GL_PACK_ALIGNMENT, align);
-        if (pix) glPixelStorei(GL_PACK_SKIP_PIXELS, pix);
-        if (rows) glPixelStorei(GL_PACK_SKIP_ROWS, rows);
-        if (row) glPixelStorei(GL_PACK_ROW_LENGTH, row);
-        if (pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)pbo);
+        read_window(x, s, w, h, C->px);
     }
     reply_flush();
     wr_all(C->px, need);
@@ -1121,24 +1325,7 @@ static void swap_fmt(const uint8_t *p) {
     if (!C->px || (!packed_rgba && !C->out)) { C->dead = 1; return; }
     if (!x || !s || s->w != w || s->h != h) memset(C->px, 0, need);
     else {
-        GLint align = 4, row = 0, rows = 0, pix = 0, pbo = 0;
-        glGetIntegerv(GL_PACK_ALIGNMENT, &align); glGetIntegerv(GL_PACK_ROW_LENGTH, &row);
-        glGetIntegerv(GL_PACK_SKIP_ROWS, &rows); glGetIntegerv(GL_PACK_SKIP_PIXELS, &pix);
-        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pbo);
-        if (pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-        if (row) glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-        if (rows) glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-        if (pix) glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-        if (align != 4) glPixelStorei(GL_PACK_ALIGNMENT, 4);
-        resolve(s);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, s->fbo);
-        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, C->px);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, real_fb(x->read_fb));
-        if (align != 4) glPixelStorei(GL_PACK_ALIGNMENT, align);
-        if (pix) glPixelStorei(GL_PACK_SKIP_PIXELS, pix);
-        if (rows) glPixelStorei(GL_PACK_SKIP_ROWS, rows);
-        if (row) glPixelStorei(GL_PACK_ROW_LENGTH, row);
-        if (pbo) glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)pbo);
+        read_window(x, s, w, h, C->px);
     }
     reply_flush();
     if (packed_rgba) {
@@ -1150,6 +1337,19 @@ static void swap_fmt(const uint8_t *p) {
     C->frames++;
 }
 
+/* An ES 2 context cannot blit one framebuffer into another, and the window's colour is a renderbuffer, which nothing can sample. The frame is
+ * read back and written, the other way up, into the host's buffer by the CPU (the hardware buffer is locked, or the shared texture is written).
+ * It is the price of a GPU without GLES 3; the guest's compositor still finds the frame by the buffer's number as before. */
+static void copy_window_es2(struct hbuf *b, struct hctx *x, struct surf *s, int w, int h) {
+    size_t row = (size_t)w * 4, need = row * (size_t)h;
+    uint8_t *up = malloc(need);
+    if (C->px_cap < need) { free(C->px); C->px = malloc(need); C->px_cap = C->px ? need : 0; }
+    if (!up || !C->px) { free(up); return; }
+    read_window(x, s, w, h, C->px);
+    for (int y = 0; y < h; y++) memcpy(up + (size_t)y * row, C->px + (size_t)(h - 1 - y) * row, row);
+    buf_fill(b, w, h, (uint32_t)w, 1 /* RGBA_8888 */, up, (uint32_t)need);
+    free(up);
+}
 /* The finished frame of a window whose buffer has a number: copied, the other way up, into the host's buffer of
  * that number, where the compositor's context finds it; the guest's memory gets it only if something reads it. */
 static void swap_buf(int w, int h, uint64_t id, uint64_t gen, uint64_t frame) {
@@ -1157,6 +1357,9 @@ static void swap_buf(int w, int h, uint64_t id, uint64_t gen, uint64_t frame) {
     struct surf *s = C->surf;
     struct hbuf *b = x && s && s->w == w && s->h == h ? buf_get(id, w, h, 1) : 0;
     if (b) {
+        EGLSyncKHR done = EGL_NO_SYNC_KHR;
+        if (g_es2) copy_window_es2(b, x, s, w, h);     /* (the bytes are in the buffer when it returns: no fence) */
+        else {
         int k = -1, old = 0;
         for (int i = 0; i < 6; i++) {
             if (x->blit[i].id == id && x->blit[i].serial == b->serial) { k = i; break; }
@@ -1182,8 +1385,9 @@ static void swap_buf(int w, int h, uint64_t id, uint64_t gen, uint64_t frame) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, real_fb(x->draw_fb));
         glBindFramebuffer(GL_READ_FRAMEBUFFER, real_fb(x->read_fb));
         if (scissor) glEnable(GL_SCISSOR_TEST);
-        EGLSyncKHR done = eglCreateSyncKHR(g_dpy, EGL_SYNC_FENCE_KHR, 0);
+        done = eglCreateSyncKHR(g_dpy, EGL_SYNC_FENCE_KHR, 0);
         glFlush();
+        }
         int vpx = 0, vpy = 0, vpw = 0, vph = 0, vp_ok = 0;
         if (x->frame_vp_valid) {
             for (int k = 0; k < 4; k++) x->last_vp[k] = x->frame_vp[k];
@@ -1224,7 +1428,8 @@ static void swap_buf(int w, int h, uint64_t id, uint64_t gen, uint64_t frame) {
 static void buf_read(uint64_t id, uint64_t frame, int w, int h) {
     struct hbuf *b = 0;
     struct timespec until;
-    size_t need = (size_t)(w > 0 ? w : 0) * (size_t)(h > 0 ? h : 0) * 4;
+    size_t need = (size_t)(w > 0 && w <= 16384 ? w : 0) * (size_t)(h > 0 && h <= 16384 ? h : 0) * 4;
+    if (w > 16384 || h > 16384) { C->dead = 1; return; }
     int ok = 0;
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_nsec += 250 * 1000000L;
@@ -1241,13 +1446,16 @@ static void buf_read(uint64_t id, uint64_t frame, int w, int h) {
         AHardwareBuffer_Desc d;
         uint8_t *va = 0;
         if (b->sync != EGL_NO_SYNC_KHR) eglClientWaitSyncKHR(g_dpy, b->sync, 0, 200 * 1000000LL);
-        AHardwareBuffer_describe(b->ahb, &d);
-        if (AHardwareBuffer_lock(b->ahb, AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, -1, 0, (void **)&va) == 0 && va) {
-            for (int y = 0; y < h; y++) memcpy(C->px + (size_t)y * w * 4, va + (size_t)y * d.stride * 4, (size_t)w * 4);
-            AHardwareBuffer_unlock(b->ahb, 0);
-            b->gpu = 0;
-            ok = 1;
+        if (!g_use_ahb) ok = tex_image_read(b->img, w, h, C->px);
+        else {
+            g_ahb.describe(b->ahb, &d);
+            if (g_ahb.lock(b->ahb, AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, -1, 0, (void **)&va) == 0 && va) {
+                for (int y = 0; y < h; y++) memcpy(C->px + (size_t)y * w * 4, va + (size_t)y * d.stride * 4, (size_t)w * 4);
+                g_ahb.unlock(b->ahb, 0);
+                ok = 1;
+            }
         }
+        if (ok) b->gpu = 0;
     }
     pthread_mutex_unlock(&g_lock);
     reply32((uint32_t)ok);
@@ -1279,7 +1487,7 @@ static GLuint present_program(void) {
     return pr;
 }
 static uint32_t present(uint64_t id, int w, int h) {
-    static const EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+    EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, CTX_VER, EGL_NONE };
     static const GLfloat quad[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
     uint32_t known = 0;
     int bvx = 0, bvy = 0, bvw = 0, bvh = 0, bvok = 0;
@@ -1309,6 +1517,7 @@ static uint32_t present(uint64_t id, int w, int h) {
         pthread_mutex_lock(&g_lock);
         for (int i = 0; i < 512; i++) if (g_buf[i].id == id && g_buf[i].w == w && g_buf[i].h == h) {
             struct hbuf *b = &g_buf[i];
+            buf_wait(b);
             for (int j = 0; j < 4; j++) {
                 if (C->ptex[j].id == id && C->ptex[j].serial == b->serial) { k = j; tex = C->ptex[j].tex; break; }
                 if (C->ptex[j].use < C->ptex[k].use) k = j;
@@ -1426,6 +1635,7 @@ static uint32_t present_framebuffer(int width, int height) {
     EGLBoolean shown = EGL_FALSE;
     GLboolean scissor;
 
+    if (g_es2) return 0;        /* (a scaled glBlitFramebuffer to the screen: the guest is not told AEMU_CAP_PRESENT_FRAMEBUFFER) */
     if (!ctx || !surf || !surf->fbo || surf->w != width || surf->h != height) {
         __atomic_store_n(&g_presented, 0, __ATOMIC_RELAXED);
         return 0;
@@ -1554,7 +1764,7 @@ static long ring_take(struct hctx *x, long n, uint8_t **to, int *upload) {
             if (x->pfence[cur]) glDeleteSync(x->pfence[cur]);
             x->pfence[cur] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             at = (long)next * PSEG;
-            if (x->pfence[next]) { glClientWaitSync(x->pfence[next], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull); glDeleteSync(x->pfence[next]); x->pfence[next] = 0; }
+            if (x->pfence[next]) { long long t0 = now_us(); glClientWaitSync(x->pfence[next], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull); st_add(ST_RINGWAIT_N, 1); st_add(ST_RINGWAIT_US, (uint64_t)(now_us() - t0)); glDeleteSync(x->pfence[next]); x->pfence[next] = 0; }
         }
         x->poff = at + ((n + 63) & ~63L);
         glBindBuffer(GL_ARRAY_BUFFER, x->pring);
@@ -1697,7 +1907,7 @@ static void hd_other(unsigned op, const uint8_t *p, uint32_t len) {
         GLint row = 0, pbo = 0;
         if (!C->ctx || (target != GL_TEXTURE_2D && target != TEX_EXT) || !d) break;
         xt(target);
-        glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row); glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pbo);
+        if (!g_es2) { glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row); glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pbo); }
         if (pbo) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         if (row) glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, d);
@@ -1707,10 +1917,12 @@ static void hd_other(unsigned op, const uint8_t *p, uint32_t len) {
     }
     case OP_PING:
         if (len >= 4 && rd32(&p) == AEMU_CAPS_PROBE) {
-            reply32(1u | (AEMU_CAP_SWAP_FMT | AEMU_CAP_IMAGE_TEX2 | AEMU_CAP_PRESENT_FRAMEBUFFER) << 1);
+            reply32(1u | (g_es2 ? (AEMU_CAP_SWAP_FMT | AEMU_CAP_IMAGE_TEX2 | AEMU_CAP_ES2_HOST)
+                                : (AEMU_CAP_SWAP_FMT | AEMU_CAP_IMAGE_TEX2 | AEMU_CAP_PRESENT_FRAMEBUFFER)) << 1);
             break;
         }
-        glFinish(); reply32(1); break;
+        { long long t0 = now_us(); glFinish(); st_timed(ST_FINISH_N, ST_FINISH_US, ST_FINISH_MAX, t0); }
+        reply32(1); break;
     case OP_SWAP_FMT: swap_fmt(p); break;
     case OP_PRESENT_FRAMEBUFFER: {
         int width;
@@ -1719,7 +1931,7 @@ static void hd_other(unsigned op, const uint8_t *p, uint32_t len) {
         if (len != 8) { reply32(0); break; }
         width = (int)rd32(&p);
         height = (int)rd32(&p);
-        reply32(present_framebuffer(width, height));
+        { long long t0 = now_us(); uint32_t shown = present_framebuffer(width, height); st_timed(ST_PRESENT_N, ST_PRESENT_US, ST_PRESENT_MAX, t0); reply32(shown); }
         break;
     }
     case OP_IMAGE_TEX2: {
@@ -1730,23 +1942,37 @@ static void hd_other(unsigned op, const uint8_t *p, uint32_t len) {
         if (!C->ctx || (target != GL_TEXTURE_2D && target != TEX_EXT) || !d || !bpp || w <= 0 || h <= 0 || pitch < (uint32_t)w ||
             (uint64_t)n < ((uint64_t)(h - 1) * pitch + (uint32_t)w) * bpp) break;
         xt(target);
-        glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row); glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
-        glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &sp); glGetIntegerv(GL_UNPACK_SKIP_ROWS, &sr);
-        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pbo);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
+        if (!g_es2) {
+            glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row); glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &sp); glGetIntegerv(GL_UNPACK_SKIP_ROWS, &sr);
+            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pbo);
+        }
         if (pbo) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)pitch); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        uint8_t *tight = 0;
+        if (g_es2) {
+            /* (no GL_UNPACK_ROW_LENGTH: the rows are packed here) */
+            if (pitch != (uint32_t)w) {
+                tight = malloc((size_t)w * (size_t)h * bpp);
+                if (!tight) break;
+                for (int y = 0; y < h; y++) memcpy(tight + (size_t)y * (size_t)w * bpp, (const uint8_t *)d + (size_t)y * pitch * bpp, (size_t)w * bpp);
+                d = tight;
+            }
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        } else { glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)pitch); glPixelStorei(GL_UNPACK_ALIGNMENT, 1); }
         if (sp) glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
         if (sr) glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
         if (bpp == 4) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, d);
         else if (bpp == 3) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, d);
         else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, d);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, row); glPixelStorei(GL_UNPACK_ALIGNMENT, align);
+        free(tight);
+        if (!g_es2) glPixelStorei(GL_UNPACK_ROW_LENGTH, row);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, align);
         if (sp) glPixelStorei(GL_UNPACK_SKIP_PIXELS, sp);
         if (sr) glPixelStorei(GL_UNPACK_SKIP_ROWS, sr);
         if (pbo) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)pbo);
         break;
     }
-    case OP_PRESENT: { uint64_t id = rd64(&p); int w = (int)rd32(&p), h = (int)rd32(&p); reply32(present(id, w, h)); break; }
+    case OP_PRESENT: { uint64_t id = rd64(&p); int w = (int)rd32(&p), h = (int)rd32(&p); long long t0 = now_us(); uint32_t known = present(id, w, h); st_timed(ST_PRESENT_N, ST_PRESENT_US, ST_PRESENT_MAX, t0); reply32(known); break; }
     case OP_SWAP_BUF: {
         int w, h;
         uint64_t id, gen, frame;
@@ -1757,12 +1983,12 @@ static void hd_other(unsigned op, const uint8_t *p, uint32_t len) {
         id = rd64(&p);
         gen = rd64(&p);
         frame = rd64(&p);
-        swap_buf(w, h, id, gen, frame);
+        { long long t0 = now_us(); swap_buf(w, h, id, gen, frame); st_timed(ST_SWAPBUF_N, ST_SWAPBUF_US, ST_SWAPBUF_MAX, t0); }
         break;
     }
     case OP_BUF_READ: {
         uint64_t id = rd64(&p), frame = rd64(&p); int w = (int)rd32(&p), h = (int)rd32(&p);
-        buf_read(id, frame, w, h);
+        { long long t0 = now_us(); buf_read(id, frame, w, h); st_timed(ST_BUFREAD_N, ST_BUFREAD_US, ST_BUFREAD_MAX, t0); }
         break;
     }
     case OP_IMAGE_BIND: {
@@ -1770,6 +1996,9 @@ static void hd_other(unsigned op, const uint8_t *p, uint32_t len) {
         struct hbuf *b = C->ctx && (target == GL_TEXTURE_2D || target == TEX_EXT) ? buf_get(id, w, h, 1) : 0;
         if (!b) { reply32(0); break; }
         xt(target);
+        pthread_mutex_lock(&g_lock);
+        buf_wait(b);
+        pthread_mutex_unlock(&g_lock);
         glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, b->img);
         if (target == GL_TEXTURE_2D) tb_set(C->ctx, C->ctx->g2d[C->ctx->unit], id);
         if (!b->frame) b->frame = 1;
@@ -1863,6 +2092,10 @@ static void *serve(void *arg) {
     memset(&c, 0, sizeof(c));
     c.fd = (int)(intptr_t)arg;
     C = &c;
+    /* Added 2026-12-27: this thread is a link in every frame (a guest call that waits for its answer waits for this thread to be
+     * scheduled), and the emulator's own threads keep every core busy. Ordinary nice 0 let it queue behind them for milliseconds
+     * a call; -8 is what the app already gives its input thread (a failure to lower it is not an error: the thread stays at 0). */
+    setpriority(PRIO_PROCESS, 0, -8);
     struct ucred cr; socklen_t cl = sizeof(cr);
     c.pid = getsockopt(c.fd, SOL_SOCKET, SO_PEERCRED, &cr, &cl) == 0 ? cr.pid : 0;
     int big = 4 << 20;
@@ -1896,6 +2129,7 @@ static void *serve(void *arg) {
                 for (uint32_t k = 0; k < len && k < 4096; k++) te->nz += c.in[c.in_a + 8 + k] != 0;
             }
             dispatch(op, c.in + c.in_a + 8, len);
+            st_add(ST_OPS, 1);
             c.last_op = op;
             if (te && c.ctx && is_draw_op(op)) { te->draw = 1; tring_state(te); }
             if (trace_on && c.ctx) {
@@ -1933,16 +2167,25 @@ static void *acceptor(void *arg) {
 }
 
 JNIEXPORT jstring JNICALL Java_app_aemu_core_GlHost_nativeStart(JNIEnv *env, jclass cls, jstring jpath) {
-    static const EGLint want[] = { EGL_RENDERABLE_TYPE, 0x40 /* EGL_OPENGL_ES3_BIT */, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_WINDOW_BIT,
-                                   EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
+    EGLint want[] = { EGL_RENDERABLE_TYPE, 0x40 /* EGL_OPENGL_ES3_BIT */, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_WINDOW_BIT,
+                      EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
     (void)cls;
     g_start_ms = now_ms();
     if (!g_dpy) {
         EGLint n = 0;
         EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (d == EGL_NO_DISPLAY || !eglInitialize(d, 0, 0)) return (*env)->NewStringUTF(env, "no EGL display");
-        if (!eglChooseConfig(d, want, &g_cfg, 1, &n) || n < 1) return (*env)->NewStringUTF(env, "the phone's GPU has no GLES 3 config");
+        if (!eglChooseConfig(d, want, &g_cfg, 1, &n) || n < 1) {
+            /* no GLES 3: an ES 2 phone (the bridge runs on 2.0 contexts, see g_es2) */
+            want[1] = 0x4 /* EGL_OPENGL_ES2_BIT */;
+            if (!eglChooseConfig(d, want, &g_cfg, 1, &n) || n < 1) return (*env)->NewStringUTF(env, "the phone's GPU has no GLES 2 or GLES 3 config");
+            g_es2 = 1;
+        }
         g_dpy = d;
+        ahb_init();
+        const char *ext = eglQueryString(d, EGL_EXTENSIONS);
+        if (!g_use_ahb && !(ext && strstr(ext, "EGL_KHR_gl_texture_2D_image")))
+            LOG("this GPU driver does not list EGL_KHR_gl_texture_2D_image: window buffers may not work");
     }
     const char *path = (*env)->GetStringUTFChars(env, jpath, 0);
     struct sockaddr_un a = { .sun_family = AF_UNIX };
@@ -1974,20 +2217,31 @@ JNIEXPORT jstring JNICALL Java_app_aemu_core_GlHost_nativeStart(JNIEnv *env, jcl
     /* what the renderer is: asked in a context of its own */
     static char info[200];
     if (!info[0]) {
-        static const EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE }, pa[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+        EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, CTX_VER, EGL_NONE }, pa[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
         EGLContext x = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, ca);
+        if (x == EGL_NO_CONTEXT && !g_es2) {
+            /* (a GPU that lists an ES 3 config and then refuses the context: ES 2 all the same) */
+            EGLint want2[] = { EGL_RENDERABLE_TYPE, 0x4, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_WINDOW_BIT,
+                               EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
+            EGLConfig c2; EGLint n2 = 0;
+            if (eglChooseConfig(g_dpy, want2, &c2, 1, &n2) && n2 >= 1) {
+                g_cfg = c2; g_es2 = 1; ca[1] = 2;
+                x = eglCreateContext(g_dpy, g_cfg, EGL_NO_CONTEXT, ca);
+            }
+        }
         EGLSurface s = eglCreatePbufferSurface(g_dpy, g_cfg, pa);
         if (x != EGL_NO_CONTEXT && eglMakeCurrent(g_dpy, s, s, x)) {
             GLint major = 0, minor = 0;
-            glGetIntegerv(GL_MAJOR_VERSION, &major); glGetIntegerv(GL_MINOR_VERSION, &minor);
+            if (!g_es2) { glGetIntegerv(GL_MAJOR_VERSION, &major); glGetIntegerv(GL_MINOR_VERSION, &minor); }
             g_minor = major > 3 || (major == 3 && minor >= 1) ? 1 : 0;
             /* (GuestVm reads "ES 3.<n> to the guest") */
             real_keep(g_real_vendor, sizeof g_real_vendor, (const char *)glGetString(GL_VENDOR));
             real_keep(g_real_renderer, sizeof g_real_renderer, (const char *)glGetString(GL_RENDERER));
             real_keep(g_real_version, sizeof g_real_version, (const char *)glGetString(GL_VERSION));
-            snprintf(info, sizeof(info), "ok %s, %s; ES 3.%d to the guest", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION), g_minor);
+            if (g_es2) snprintf(info, sizeof(info), "ok %s, %s; ES 2.0 to the guest", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
+            else snprintf(info, sizeof(info), "ok %s, %s; ES 3.%d to the guest", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION), g_minor);
             eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        } else snprintf(info, sizeof(info), "no GLES 3 context: 0x%x", eglGetError());
+        } else snprintf(info, sizeof(info), "no GLES %d context: 0x%x", g_es2 ? 2 : 3, eglGetError());
         if (s != EGL_NO_SURFACE) eglDestroySurface(g_dpy, s);
         if (x != EGL_NO_CONTEXT) eglDestroyContext(g_dpy, x);
         eglReleaseThread();
@@ -2010,6 +2264,18 @@ JNIEXPORT void JNICALL Java_app_aemu_core_GlHost_nativeSurface(JNIEnv *env, jcla
     if (g_win) ANativeWindow_release(g_win);
     g_win = w; g_win_gen++;
     pthread_mutex_unlock(&g_win_lock);
+}
+/* Added 2026-12-27: the counters of g_st (cumulative; the three maxima are since the last call), see GuestScreen.frameTiming() */
+JNIEXPORT jlongArray JNICALL Java_app_aemu_core_GlHost_nativeStats(JNIEnv *env, jclass cls) {
+    (void)cls;
+    jlong v[ST_N];
+    for (int i = 0; i < ST_N; i++) {
+        int is_max = i == ST_FINISH_MAX || i == ST_PRESENT_MAX || i == ST_SWAPBUF_MAX || i == ST_BUFREAD_MAX;
+        v[i] = (jlong)(is_max ? __atomic_exchange_n(&g_st[i], 0, __ATOMIC_RELAXED) : __atomic_load_n(&g_st[i], __ATOMIC_RELAXED));
+    }
+    jlongArray a = (*env)->NewLongArray(env, ST_N);
+    if (a) (*env)->SetLongArrayRegion(env, a, 0, ST_N, v);
+    return a;
 }
 JNIEXPORT jlong JNICALL Java_app_aemu_core_GlHost_nativePresented(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;

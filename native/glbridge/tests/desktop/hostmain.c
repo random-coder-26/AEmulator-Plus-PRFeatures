@@ -1,16 +1,5 @@
 /* Desktop host for the bridge test: host.c as it is, on Mesa's llvmpipe (surfaceless EGL). */
-#include "hostshim.h"
-#include "host.c"
-
-/* Mesa's libEGL / libGLESv2 hand these out through eglGetProcAddress only; Android's export them */
-#define FWD(ret, name, params, args) ret name params { static ret (*fp_) params; if (!fp_) fp_ = (void *)eglGetProcAddress(#name); return fp_ ? fp_ args : (ret)0; }
-FWD(EGLImageKHR, eglCreateImageKHR, (EGLDisplay d, EGLContext c, EGLenum t, EGLClientBuffer b, const EGLint *a), (d, c, t, b, a))
-FWD(EGLBoolean, eglDestroyImageKHR, (EGLDisplay d, EGLImageKHR i), (d, i))
-FWD(EGLSyncKHR, eglCreateSyncKHR, (EGLDisplay d, EGLenum t, const EGLint *a), (d, t, a))
-FWD(EGLBoolean, eglDestroySyncKHR, (EGLDisplay d, EGLSyncKHR s), (d, s))
-FWD(EGLint, eglClientWaitSyncKHR, (EGLDisplay d, EGLSyncKHR s, EGLint f, EGLTimeKHR t), (d, s, f, t))
-void glEGLImageTargetTexture2DOES(GLenum t, GLeglImageOES i) { static void (*f)(GLenum, GLeglImageOES); if (!f) f = (void *)eglGetProcAddress("glEGLImageTargetTexture2DOES"); if (f) f(t, i); }
-EGLClientBuffer eglGetNativeClientBufferANDROID(const struct AHardwareBuffer *b) { (void)b; return 0; }
+#include "hostmain_shim.h"
 #include <signal.h>
 static jstring fake_new(JNIEnv *e, const char *s) { (void)e; if (strlen(s) < 200) fprintf(stderr, "[host] start: %s\n", s); return (jstring)strdup(s); }
 static JNIEnv *g_env;
@@ -32,8 +21,13 @@ int main(int argc, char **argv) {
     EGLint n = 0;
     if (!eglInitialize(g_dpy, 0, 0)) { fprintf(stderr, "no egl\n"); return 1; }
     eglBindAPI(EGL_OPENGL_ES_API);
-    static const EGLint want[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
-    if (!eglChooseConfig(g_dpy, want, &g_cfg, 1, &n) || n < 1) { fprintf(stderr, "no config\n"); return 1; }
+    EGLint want[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
+    /* as GlHost.nativeStart does on a phone: an ES 3 config, else an ES 2 one (the bridge then runs on GLES 2.0, g_es2) */
+    if (!eglChooseConfig(g_dpy, want, &g_cfg, 1, &n) || n < 1) {
+        want[1] = EGL_OPENGL_ES2_BIT;
+        if (!eglChooseConfig(g_dpy, want, &g_cfg, 1, &n) || n < 1) { fprintf(stderr, "no config\n"); return 1; }
+        g_es2 = 1;
+    }
     struct JNINativeInterface_ tbl; memset(&tbl, 0, sizeof tbl);
     tbl.NewStringUTF = (void *)fake_new; tbl.GetStringUTFChars = (void *)fake_get; tbl.ReleaseStringUTFChars = (void *)fake_rel;
     const struct JNINativeInterface_ *envp = &tbl;

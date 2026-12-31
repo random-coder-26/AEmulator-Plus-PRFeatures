@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">Telepítés…</string>
     <string name="vs_recovery_failed">Nem recovery képfájl</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Delta OTA képfájl telepítése a rendszerkép tetejére</string>
-    <string name="vs_ota_sub">Inkrementális frissítési zip. A metaadatait a művelet előtt összeveti a rendszer build.prop fájljával.</string>
     <string name="vs_ota_button">Telepítés…</string>
     <string name="vs_ota_checking">Az OTA ellenőrzése…</string>
     <string name="vs_ota_confirm_title">Telepíti ezt az OTA-t?</string>

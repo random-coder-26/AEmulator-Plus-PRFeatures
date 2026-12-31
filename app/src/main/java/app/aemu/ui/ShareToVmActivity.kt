@@ -235,7 +235,7 @@ class ShareToVmActivity : ComponentActivity() {
                     )?.let(out::addAll)
             }
             if (out.isEmpty()) intent.clipData?.let { clip -> for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(out::add) }
-            val priv = listOfNotNull(ctx.dataDir, runCatching { ctx.createDeviceProtectedStorageContext().dataDir }.getOrNull())
+            val priv = listOfNotNull(java.io.File(ctx.applicationInfo.dataDir), runCatching { ctx.createDeviceProtectedStorageContext().dataDir }.getOrNull())
             return out.filter { SdcardShare.acceptable(it.scheme, it.authority, it.path, ctx.packageName, priv) }
         }
 

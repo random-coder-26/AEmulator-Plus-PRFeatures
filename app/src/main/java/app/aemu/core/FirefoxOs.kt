@@ -1,4 +1,4 @@
-/* Added for AEmulator Plus, 2026-12-13: Firefox OS (B2G on Gonk) firmware. GPL-3.0; see LICENSE and NOTICE.md. Modified 2026-12-15: engmoded and its stand-in, see engmoded(); fakeperm, see fakeperm(). */
+/* Added for AEmulator Plus, 2026-12-13: Firefox OS (B2G on Gonk) firmware. GPL-3.0; see LICENSE and NOTICE.md. Modified 2026-12-28: libhardware_legacy.so and libmedia.so stand-ins for blob-free trees, see installStandIns(); Gecko's content sandbox is switched off, see sandboxEnv(); fb0 reports four screens to Gecko 32 and later, see fbPages(). Modified 2026-12-15: engmoded and its stand-in, see engmoded(); fakeperm, see fakeperm(). */
 package app.aemu.core
 
 import java.io.File
@@ -55,6 +55,89 @@ object FirefoxOs {
         "GUEST_FB_MM_H" to millimetres(height, density).toString(),
     )
 
+    /**
+     * Added for AEmulator Plus (2026-12-28). Gecko 44 (Firefox OS 2.5, the T2Mobile Flame build, log 2ns77z) stops in its first seconds:
+     * the last guest log lines are "Sandboxing support is required on this platform.  Recompile kernel with CONFIG_SECCOMP_FILTER=y"
+     * and then nothing, fb0 stays all zero and no home screen is ever drawn.
+     * That text is the MOZ_CRASH of `ContentParent::StartUp` (dom/ipc/ContentParent.cpp, libxul.so at 0xf1ef12 in this build): the parent
+     * process asks libmozsandbox's `SandboxInfo` and crashes when the content sandbox is enabled (flag 1<<1) but the kernel has no
+     * seccomp-bpf (flag 1<<0). `SandboxInfo` probes it with `prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, NULL)`, which must fail with EFAULT;
+     * qemu-user answers every PR_SET_SECCOMP with EINVAL on purpose (the guest must not filter the translator's own system calls), so
+     * the probe says "no seccomp" however new the host kernel is. The earlier Gecko 18 to 28 builds have no such check, which is why only
+     * this one stalls. `pinPrefs` does not help: the check runs before any pref is read and whether or not content processes are used.
+     *
+     * libmozsandbox's `SandboxInfo` reads MOZ_DISABLE_CONTENT_SANDBOX when it is loaded and then leaves the enabled flag clear, so the
+     * crash is skipped. Nothing is lost: apps run in the main process here (see [pinPrefs]), and a content process would be killed by
+     * the seccomp filter at once anyway, since the system calls it filters under qemu-user are the translator's. KaiOS 3 gets the same
+     * variables (GuestVm.startService). The other variables are the switches of the later Gecko versions for their other sandboxed
+     * processes; Gecko 44 does not read them and an unread variable is harmless.
+     *
+     * [plain] is for the native engine, which hands variables on to the guest as they are; the 32-bit engines take them in the
+     * guest-only `DHD_ENV_<X>` form (GuestRunner), as Tizen and Ubuntu Touch do.
+     */
+    fun sandboxEnv(plain: Boolean): Map<String, String> =
+        listOf("MOZ_DISABLE_CONTENT_SANDBOX", "MOZ_DISABLE_GMP_SANDBOX", "MOZ_DISABLE_MEDIA_SANDBOX").associate { (if (plain) it else "DHD_ENV_$it") to "1" }
+
+    /**
+     * Added for AEmulator Plus (2026-12-29, log 2gpx3r). Whether this tree's Gecko draws through the BufferQueue display (the
+     * firmware's gralloc hands its FramebufferSurface buffers out of fb0), read from the executable itself: the display code
+     * (libdisplay) is linked into /system/b2g/b2g, and a build with that backend has `mozilla::GonkDisplayJB` and
+     * `android::FramebufferSurface` in it (a Gecko 44 b2g does; its libxul has neither). A build without them draws on fb0 itself
+     * (Gecko's own framebuffer backend, or the ICS display) and keeps the two 16 bpp screens it was run with. This replaces the rule
+     * used a day earlier, "Gecko 32 and later", which was a judgement about where the display code changes, not something read from
+     * the tree. A tree whose b2g cannot be read counts as not having it. Only a Gecko 44 tree could be looked at; the marker is the
+     * class name, which does not change with the version.
+     */
+    fun bufferQueueDisplay(root: File): Boolean {
+        val b2g = File(root, "$B2G_DIR/b2g")
+        if (!b2g.isFile) return false
+        val key = b2g.path
+        val stamp = b2g.lastModified() xor b2g.length()
+        displayCache?.let { (k, st, v) -> if (k == key && st == stamp) return v }
+        val found = runCatching {
+            val n = minOf(b2g.length(), 8L shl 20).toInt()
+            val bytes = ByteArray(n)
+            b2g.inputStream().use { var off = 0; while (off < n) { val r = it.read(bytes, off, n - off); if (r <= 0) break; off += r } }
+            val text = String(bytes, Charsets.ISO_8859_1)
+            text.contains("GonkDisplayJB") || text.contains("FramebufferSurface")
+        }.getOrDefault(false)
+        displayCache = Triple(key, stamp, found)
+        return found
+    }
+
+    @Volatile private var displayCache: Triple<String, Long, Boolean>? = null
+
+    /**
+     * Added for AEmulator Plus (2026-12-28, log 2ns77z; rule changed 2026-12-29). How many screens fb0 reports (`yres_virtual / yres`,
+     * GUEST_FB_PAGES) and the host view watches. A Gecko that draws on fb0 itself uses two. One with the BufferQueue display
+     * ([bufferQueueDisplay]) allocates its FramebufferSurface buffers from fb0 through the firmware's gralloc, which hands out one
+     * buffer per screen of `yres_virtual / yres` and answers ENOMEM after that. With two screens the Gecko 44 log reads
+     * `GraphicBufferAllocator: alloc(320, 480, 2, 0x1b33) failed -12 (Out of memory)` and `FramebufferSurface dequeueBuffer:
+     * createGraphicBuffer failed`, and not one frame is drawn (fb0 all zero). A real Flame has three; the stand's fb0 file holds
+     * four, so that is what such a tree gets.
+     */
+    fun fbPages(root: File): Int = if (bufferQueueDisplay(root)) 4 else 2
+
+    /**
+     * Added for AEmulator Plus (2026-12-29, log 2gpx3r). Whether fb0 is a 32 bpp framebuffer (GUEST_FB_DEEP, with [fbPages] screens).
+     * Gecko 44 draws through a FramebufferSurface whose buffers are RGBX_8888 (`alloc(320, 480, 2, 0x1b33)`) however deep fb0 is
+     * declared, and the firmware's gralloc cuts each of them out of fb0 in units of `line_length * yres`. Declared as 16 bpp, a
+     * 614400-byte buffer gets a 307200-byte slot: the buffers overlap and the screen is garbage (fb0 reads `000000ff 000000ff ...`,
+     * opaque black 32 bit pixels, over three screens: the boot animation's clear). At 32 bpp they fit exactly. Decided by
+     * [bufferQueueDisplay], as [fbPages]; a Gecko that draws on fb0 itself keeps 16 bpp. The host view then decodes fb0 as format 1
+     * (bytes R,G,B,A) and the stand's fb0 file holds [fbPages] 32 bpp screens (TreeFixer.makeFb). Needs a translator with
+     * GUEST_FB_DEEP (guest_fb.c, 2026-12-29); an older one ignores the variable and keeps answering 16 bpp, which is the garbage
+     * described above and no worse than before.
+     */
+    fun fbDeep(root: File): Boolean = bufferQueueDisplay(root)
+
+    /**
+     * Added for AEmulator Plus (2026-12-30). The record the translator keeps of the screen the guest last posted (GUEST_FB_FLIP; 16 bytes,
+     * little endian: "FLIP", screen, count, screens), which the host view reads. A host path: the translator opens it itself. Reset at
+     * every boot by TreeFixer.makeFb.
+     */
+    fun fbFlipFile(root: File): File = File(root, "dhd.fbflip")
+
     private const val PREF_BEGIN = "// aemu-begin"
     private const val PREF_END = "// aemu-end"
 
@@ -85,6 +168,95 @@ object FirefoxOs {
         if (next == old) return true
         f.writeText(next, Charsets.UTF_8)
         return true
+    }
+
+    /**
+     * Modified 2026-12-28: executables of the GRE that lost their execute bit. A build that was packed from the build's output
+     * folder (a zip without Unix modes, a tar of /system made by a tool that drops them) has /system/b2g/b2g at 0644, and the guest's
+     * shell then stops at "can't execute: Permission denied" (exit code 126) before Gecko starts. Every ELF program or script under
+     * the GRE that is not a library or a data file (no .so, .ja, .ini, ...) gets 0755; nothing that is executable already is touched.
+     * Returns the names that were changed.
+     */
+    fun fixExecutableModes(root: File): List<String> {
+        val base = File(root, B2G_DIR)
+        val changed = ArrayList<String>()
+        if (!base.isDirectory) return changed
+        val skipExt = setOf("so", "ja", "ini", "js", "json", "xml", "png", "gif", "jpg", "dic", "aff", "list", "txt", "manifest", "properties", "html", "css", "dat", "bin")
+        base.walkTopDown().maxDepth(4).filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }.forEach { f ->
+            val ext = f.name.substringAfterLast('.', "").lowercase()
+            if (ext in skipExt || f.name.contains(".so.") || f.canExecute()) return@forEach
+            val head = ByteArray(4)
+            val n = runCatching { f.inputStream().use { it.read(head) } }.getOrDefault(-1)
+            val elf = n == 4 && head[0] == 0x7f.toByte() && head[1] == 'E'.code.toByte() && head[2] == 'L'.code.toByte() && head[3] == 'F'.code.toByte()
+            val script = n >= 2 && head[0] == '#'.code.toByte() && head[1] == '!'.code.toByte()
+            if (!elf && !script) return@forEach
+            val ok = runCatching { android.system.Os.chmod(f.path, 0x1ed /* 0755 */); true }.getOrDefault(false) ||
+                f.setExecutable(true, false)
+            if (ok) changed.add(f.relativeTo(base).path)
+        }
+        return changed
+    }
+
+    /**
+     * Added 2026-12-28: libraries a blob-free build leaves out. aries_blobfree (Xperia Z3 Compact, Gecko 44) was built without
+     * the vendor-modified AOSP libraries (blobs-toinject.txt): there is no libhardware_legacy.so and no libmedia.so (nor
+     * libaudioflinger.so, mediaserver or fakeperm). b2g links against libhardware_legacy.so, so the linker stops with
+     * "could not load library libhardware_legacy.so" and Gecko never starts; libxul.so, libstagefright.so and
+     * libstagefright_omx.so need libmedia.so next. Real ones would not help here (libmedia waits for AudioFlinger without end),
+     * so the stand-ins in assets/engines/ffos-fill/ (source and build: native/ffos-stubs) are put into system/lib. A library
+     * is installed only when no copy of it exists anywhere in the tree, and only for a 32-bit ARM Gecko. Audio output reports
+     * "no device" (AudioTrack::initCheck fails), AudioSystem calls succeed at once, vibration goes to the timed_output node.
+     * Returns the names that were installed.
+     */
+    val STAND_INS = listOf("libhardware_legacy.so", "libmedia.so")
+
+    /**
+     * Modified 2026-12-30 (log 2gpx3r, third run): a stand-in left by an earlier build of the app is replaced. The first version only
+     * installed a library that was not there, so the libhardware_legacy.so without the Wi-Fi functions (4380 bytes) stayed in the
+     * tree and Gecko kept ending in `MOZ_CRASH(Symbol not found in shared library : wifi_load_driver)`. A copy counts as ours when
+     * it contains the string `aemu-ffos-standin` (every build since 2026-12-30) or is byte for byte one of the builds shipped before
+     * that ([LEGACY_STAND_IN_SHA256]); any other library with that name is the firmware's and is never touched.
+     */
+    private val LEGACY_STAND_IN_SHA256 = setOf(
+        "23252be42a1fbd715101dc755e5df7cccc962f14a67111e7cc6b5e32d6240e3b",   // libhardware_legacy.so, first version (no wifi_*)
+        "d5938a7ac47d2ebe2e7bb253154740f82652c9f1995a0649e9356591c269c596",   // libhardware_legacy.so, with wifi_*, no marker
+        "4bfe756ad2d958ce23191f78fbbc293f3b101045e8b4fa2cf78e22bfcd2b4457"    // libmedia.so, first version
+    )
+
+    private fun sha256(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun isStandIn(file: File): Boolean = runCatching {
+        if (file.length() > (4L shl 20)) return@runCatching false
+        val bytes = file.readBytes()
+        String(bytes, Charsets.ISO_8859_1).contains("aemu-ffos-standin") || sha256(bytes) in LEGACY_STAND_IN_SHA256
+    }.getOrDefault(false)
+
+    /** Returns what was done, e.g. "libmedia.so (installed)", "libhardware_legacy.so (updated)". */
+    fun installStandIns(root: File, open: (String) -> java.io.InputStream): List<String> {
+        val done = ArrayList<String>()
+        val b2g = File(root, "$B2G_DIR/b2g")
+        val libDir = File(root, "system/lib")
+        if (!b2g.isFile || !libDir.isDirectory) return done
+        // ELF header: e_machine (offset 18, little endian) 40 = ARM, and 32-bit (EI_CLASS 1)
+        val head = ByteArray(20)
+        val n = runCatching { b2g.inputStream().use { it.read(head) } }.getOrDefault(-1)
+        if (n < 20 || head[4].toInt() != 1 || (head[18].toInt() and 0xff) != 40) return done
+        for (name in STAND_INS) {
+            val existing = listOf("system/lib", "vendor/lib", "system/vendor/lib", "system/b2g").map { File(root, "$it/$name") }.firstOrNull { it.exists() }
+            val wanted = runCatching { open("engines/ffos-fill/$name").use { it.readBytes() } }.getOrNull() ?: continue
+            val target = when {
+                existing == null -> File(libDir, name)
+                isStandIn(existing) && !existing.readBytes().contentEquals(wanted) -> existing
+                else -> continue          // the firmware's own, or already this build
+            }
+            runCatching {
+                target.writeBytes(wanted)
+                runCatching { android.system.Os.chmod(target.path, 0x1a4 /* 0644 */) }
+                done.add("$name (${if (existing == null) "installed" else "updated"})")
+            }.onFailure { if (existing == null) target.delete() }
+        }
+        return done
     }
 
     /**

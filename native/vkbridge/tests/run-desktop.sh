@@ -2,7 +2,9 @@
 # The Vulkan bridge on a desktop, end to end: shaders -> SPIR-V (glslang), host.c as a program (hostmain), the guest driver as a
 # shared library, tests/e2e.c as the application. The machine's Vulkan does the drawing (Mesa's lavapipe in CI: sudo apt-get
 # install glslang-tools mesa-vulkan-drivers libvulkan-dev).
-#   bash run-desktop.sh [--asan] [--m32]
+#   bash run-desktop.sh [--asan] [--m32] [--m32host]
+#                                      --m32host (added 2026-12-30): the HOST is a 32-bit program too (gcc -m32 + the i386 Vulkan
+#                                      driver), as on an armeabi-v7a phone: handles are uint64_t there and size_t is 32 bits
 #                                      --asan: host and driver built with AddressSanitizer + UBSan (the host is the part that
 #                                      reads what an untrusted guest sends)
 #                                      --m32 (added 2026-12-03): the guest driver and the application are built as 32-bit programs (gcc -m32:
@@ -13,17 +15,23 @@ set -eu
 cd "$(dirname "$0")/.."
 CC=${CC:-gcc}
 GLSLANG=${GLSLANG:-glslangValidator}
-SAN=; M32=
+SAN=; M32=; M32H=
 for a in "$@"; do case "$a" in
     --asan) SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer";;
     --m32) M32=-m32;;
+    --m32host) M32H=-m32;;
 esac; done
-[ -z "$SAN" ] || [ -z "$M32" ] || { echo "--asan and --m32 do not go together (no 32-bit sanitizer runtime)"; exit 1; }
+[ -z "$SAN" ] || [ -z "$M32$M32H" ] || { echo "--asan and --m32 do not go together (no 32-bit sanitizer runtime)"; exit 1; }
 OUT=$(mktemp -d); trap 'kill $HOST_PID 2>/dev/null || true; rm -rf "$OUT"' EXIT
 SOCK="$OUT/aemu_vk"
 HOST_PID=
 
-if [ -z "${VK_ICD_FILENAMES:-}" ] && [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json; fi
+if [ -z "${VK_ICD_FILENAMES:-}" ]; then
+    for f in /usr/share/vulkan/icd.d/lvp_icd.json /usr/share/vulkan/icd.d/lvp_icd.x86_64.json; do
+        [ -z "$M32H" ] || f=/usr/share/vulkan/icd.d/lvp_icd.i686.json
+        [ ! -f "$f" ] || { export VK_ICD_FILENAMES=$f; break; }
+    done
+fi
 export LVP_POISON_MEMORY=${LVP_POISON_MEMORY:-}
 
 echo "== shaders"
@@ -35,7 +43,7 @@ $GLSLANG -V --quiet --target-env vulkan1.3 -S comp -o "$OUT/bda.spv" tests/bda.c
 
 echo "== build"
 CFLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-missing-field-initializers $SAN"
-$CC $CFLAGS -DAEMU_VK_SOCKET="\"$SOCK\"" -o "$OUT/hostmain" tests/hostmain.c -ldl -lpthread
+$CC $M32H $CFLAGS -DAEMU_VK_SOCKET="\"$SOCK\"" -o "$OUT/hostmain" tests/hostmain.c -ldl -lpthread
 $CC $M32 $CFLAGS -shared -fPIC -fvisibility=hidden -DAEMU_VK_ENV_SOCKET -DAEMU_VK_SOCKET="\"$SOCK\"" -DAEMU_GL_SOCKET="\"$OUT/aemu_gl\"" -o "$OUT/libvulkan_aemu.so" guest.c -lpthread
 $CC $M32 -std=gnu11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers $SAN -o "$OUT/e2e" tests/e2e.c -ldl -lpthread
 $CC -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-missing-field-initializers $SAN -DAEMU_VK_SOCKET="\"$SOCK\"" -o "$OUT/robust" tests/robust.c

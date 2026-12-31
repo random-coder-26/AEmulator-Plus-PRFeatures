@@ -93,6 +93,7 @@ struct wrap_fb {
 
 #define HARDWARE_MODULE_TAG 0x484d4f44
 #define MAGIC 0x3141592
+#define NOTE_TAG 0x424d4541     /* note.h SEC_NOTE_TAG */
 
 /* the default gralloc's handle, the same bytes for 32- and 64-bit programs */
 struct rom_handle {
@@ -109,16 +110,23 @@ enum {
     W_FD1, W_FD2,       /* Exynos keeps two more fds here; ints here, -1 */
     W_MAGIC,            /* 0x18 */
     W_FLAGS, W_SIZE, W_OFFSET, W_FORMAT, W_WIDTH, W_HEIGHT, W_STRIDE, W_VSTRIDE,
+    W_TAG = 24,         /* says that W_ROM / W_ROM_PID are there (grallocwrap/note.h): the GPU bridge finds the buffer's note by them */
     W_ROM = 28,         /* 0x70: the default gralloc's handle in this process (8 bytes) */
     W_ROM_PID = 30,     /* the process W_ROM is good in */
     W_REG_PID = 31,     /* the process that made W_ROM in registerBuffer and owes its release */
     W_SAMSUNG = 36,     /* 0x90: eight bytes libgui writes */
-    W_INTS = 40
-};
+    W_INTS_MIN = 40     /* header (3) + 37: the shortest handle this build is for; handle_ints() says the real length */};
 
 static const struct gralloc_module *real;
 
-static int mine(const int *w) { return w && w[W_VERSION] == 12 && w[W_NUMFDS] + w[W_NUMINTS] == W_INTS - 3 && w[W_MAGIC] == MAGIC; }
+/* Added for AEmulator Plus (2026-12-29): how long the handle is. Samsung's libgui compares numFds + numInts with one number, and the
+ * number is the release's: 37 for 5.x/6.0. The tree fixer reads it out of the firmware's libgui (ExynosHandleProbe.handleWordsWanted) and writes it into the
+ * word below in the copy it installs, found by the two marker words in front of it (ExynosHandleProbe.withHandleWords). The same words,
+ * only longer: nothing else depends on the length. W_INTS_MIN is the length this build was written for; a shorter one is refused. */
+static volatile int cfg_words[4] = { 0x55455841, 0x4e495453, 37, 0 };      /* marker "AXEU" "STIN", numFds + numInts, spare */
+static int handle_ints(void) { int n = cfg_words[2]; return n + 3 < W_INTS_MIN || n > 123 ? W_INTS_MIN : n + 3; }
+
+static int mine(const int *w) { return w && w[W_VERSION] == 12 && w[W_NUMFDS] + w[W_NUMINTS] == handle_ints() - 3 && w[W_MAGIC] == MAGIC; }
 static struct rom_handle *rom_of(const int *w) { return (struct rom_handle *)(uintptr_t)*(const uint64_t *)&w[W_ROM]; }
 static void set_rom(int *w, struct rom_handle *r) { *(uint64_t *)&w[W_ROM] = (uintptr_t)r; }
 
@@ -134,6 +142,7 @@ static int w_register(const struct gralloc_module *m, const void *h) {
     int e = real->registerBuffer(real, r);
     if (e) { free(r); return e; }
     set_rom(w, r);
+    w[W_TAG] = NOTE_TAG;
     w[W_ROM_PID] = w[W_REG_PID] = getpid();
     return 0;
 }
@@ -166,13 +175,14 @@ static int d_alloc(struct alloc_device *d, int w, int h, int format, int usage, 
     int e = r->alloc(r, w, h, format, usage, &rh, stride);
     if (e) return e;
     const struct rom_handle *q = rh;
-    int *o = calloc(W_INTS, sizeof(int));
+    int *o = calloc(handle_ints(), sizeof(int));
     if (!o) { r->free(r, rh); return -12; }
-    o[W_VERSION] = 12; o[W_NUMFDS] = 1; o[W_NUMINTS] = W_INTS - 4;
+    o[W_VERSION] = 12; o[W_NUMFDS] = 1; o[W_NUMINTS] = handle_ints() - 4;
     o[W_FD] = q->fd; o[W_FD1] = o[W_FD2] = -1;
     o[W_MAGIC] = MAGIC; o[W_FLAGS] = q->flags; o[W_SIZE] = q->size; o[W_OFFSET] = q->offset;
     o[W_FORMAT] = format; o[W_WIDTH] = w; o[W_HEIGHT] = h; o[W_STRIDE] = stride ? *stride : w; o[W_VSTRIDE] = h;
     set_rom(o, (struct rom_handle *)q);
+    o[W_TAG] = NOTE_TAG;
     o[W_ROM_PID] = getpid();
     *handle = o;
     return 0;

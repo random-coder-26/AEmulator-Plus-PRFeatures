@@ -202,8 +202,6 @@
     <string name="vs_recovery_install">Gurna…</string>
     <string name="vs_recovery_failed">Bu dikeldiş obrazy däl</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Bu ulgam obrazynyň üstünden delta OTA obrazyny gurna</string>
-    <string name="vs_ota_sub">Basgançakly täzelenme zip faýly. Haýsydyr bir zat üýtgedilmänkä onuň meta maglumatlary bu ulgamyň build.prop faýly bilen deňeşdirilip barlanýar.</string>
     <string name="vs_ota_button">Gurna…</string>
     <string name="vs_ota_checking">OTA barlanýar…</string>
     <string name="vs_ota_confirm_title">Bu OTA gurnalsynmy?</string>

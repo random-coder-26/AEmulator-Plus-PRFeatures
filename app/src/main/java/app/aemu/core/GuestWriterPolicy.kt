@@ -3,6 +3,6 @@ package app.aemu.core
 
 internal object GuestWriterPolicy {
     fun matches(command: String, packageName: String, imagesPath: String): Boolean =
-        (command.contains("$imagesPath/") && listOf("libqemu", "libbinderd", "libdhdrun", "libglserverd").any(command::contains)) ||
+        (command.contains("$imagesPath/") && listOf("libwp8nt.so", "wp8nt --", "libqemu", "libbinderd", "libdhdrun", "libglserverd").any(command::contains)) ||
             command.startsWith("$packageName:binder") || command.startsWith("$packageName:gl")
 }

@@ -1,5 +1,7 @@
 package app.aemu.catalog
 
+import app.aemu.core.contentLengthCompat
+
 import app.aemu.core.localizedError
 import app.aemu.R
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +33,7 @@ object CatalogLoader {
                     url = next
                 } else {
                     require(code == 200) { "HTTP $code" }
-                    if (connection.contentLengthLong > MAX_BYTES) localizedError("Catalog exceeds 1 MiB", R.string.catalog_err_too_large)
+                    if (connection.contentLengthCompat > MAX_BYTES) localizedError("Catalog exceeds 1 MiB", R.string.catalog_err_too_large)
                     val bytes = ByteArrayOutputStream()
                     connection.inputStream.use { input ->
                         val buffer = ByteArray(8192)

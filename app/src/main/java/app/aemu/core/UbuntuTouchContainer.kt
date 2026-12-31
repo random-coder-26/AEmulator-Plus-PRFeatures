@@ -27,7 +27,7 @@ object UbuntuTouchContainer {
                     node.isLink -> {
                         f.parentFile?.mkdirs()
                         Files.deleteIfExists(f.toPath())
-                        Files.createSymbolicLink(f.toPath(), Paths.get(fs.linkTarget(node)))
+                        FsLinks.symlink(f.toPath(), Paths.get(fs.linkTarget(node)))
                     }
                     node.isFile -> files.add(f to node)
                 }

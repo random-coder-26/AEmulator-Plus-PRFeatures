@@ -190,8 +190,6 @@
     <string name="vs_recovery_install">Instalo…</string>
     <string name="vs_recovery_failed">Nuk është imazh recovery</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Instalo një imazh OTA delta mbi këtë imazh sistemi</string>
-    <string name="vs_ota_sub">Një ZIP përditësimi inkremental. Metadatat e tij kontrollohen me build.prop të këtij sistemi përpara se të ndryshohet ndonjë gjë.</string>
     <string name="vs_ota_button">Instalo…</string>
     <string name="vs_ota_checking">Po kontrollohet OTA…</string>
     <string name="vs_ota_confirm_title">Të instalohet kjo OTA?</string>

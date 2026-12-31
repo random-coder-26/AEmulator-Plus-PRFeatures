@@ -2,7 +2,7 @@
 # The host renderer libaemugl.so (host.c) without the NDK: zig cc (LLVM), aarch64-linux-musl, the same idea as build64-zig.sh:
 # the libc imports resolve against a stand-in libc.so that carries the LIBC version tag bionic's linker expects (it is not
 # shipped), errno is bionic's __errno(), thread-locals run on pthread keys (emutls.c), and libEGL / libGLESv3 / liblog /
-# libnativewindow / libandroid are empty stand-ins that only put their names into DT_NEEDED (their symbols are the phone's).
+# libandroid are empty stand-ins that only put their names into DT_NEEDED (their symbols are the phone's).
 # Needs the Khronos EGL / GLES headers (apt: libegl-dev libgles-dev) and jni.h (tests/desktop).
 #   sh build-host-zig.sh [output]     (default: ../../app/src/main/jniLibs/arm64-v8a/libaemugl.so)
 set -eu
@@ -42,17 +42,19 @@ typedef struct ANativeWindow ANativeWindow;
 ANativeWindow *ANativeWindow_fromSurface(JNIEnv *e, jobject s);
 void ANativeWindow_release(ANativeWindow *w);
 EOT
-LIBC="__cxa_finalize __cxa_atexit accept4 access bind calloc clock_gettime close free getsockopt listen malloc memcpy memmove memset pthread_attr_destroy pthread_attr_init pthread_attr_setdetachstate pthread_cond_broadcast pthread_cond_timedwait pthread_create pthread_detach pthread_mutex_lock pthread_mutex_unlock pthread_once pthread_setspecific pthread_getspecific pthread_key_create read realloc send sendmsg setsockopt shutdown snprintf socket strcat strchr strdup strerror strlen strncmp strncpy strnlen strstr unlink abort"
+LIBC="__cxa_finalize __cxa_atexit accept4 access bind calloc clock_gettime close free getsockopt listen malloc memcpy memmove memset pthread_attr_destroy pthread_attr_init pthread_attr_setdetachstate pthread_cond_broadcast pthread_cond_timedwait pthread_create pthread_detach pthread_mutex_lock pthread_mutex_unlock pthread_once pthread_setspecific pthread_getspecific setpriority pthread_key_create read realloc send sendmsg setsockopt shutdown snprintf socket strcat strchr strdup strerror strlen strncmp strncpy strnlen strstr unlink abort"
 { echo "#define S(n) void n(void) {}"; for s in $LIBC; do echo "S($s)"; done; echo 'int *__errno(void) { return 0; }'; } > "$W/libc.c"
 { printf 'LIBC { global:'; for s in $LIBC; do printf ' %s;' "$s"; done; echo ' __errno; };'; } > "$W/libc.map"
 echo 'extern int *__errno(void); int *__errno_location(void) { return __errno(); }' > "$W/errno.c"
 T="--target=aarch64-linux-musl -fPIC -shared -nostdlib"
 $ZIG cc $T -Os -fno-builtin -Wl,--version-script,"$W/libc.map" -Wl,-soname,libc.so -o "$W/libc_stub.so" "$W/libc.c"
-for n in EGL GLESv3 log nativewindow android; do echo "" > "$W/s_$n.c"; $ZIG cc $T -Os -Wl,-soname,lib$n.so -o "$W/lib${n}_stub.so" "$W/s_$n.c"; done
+printf '%s\n' "void *dlopen(void) { return 0; }" "void *dlsym(void) { return 0; }" > "$W/dl.c"
+$ZIG cc $T -Os -fno-builtin -Wl,-soname,libdl.so -o "$W/libdl_stub.so" "$W/dl.c"
+for n in EGL GLESv3 log android; do echo "" > "$W/s_$n.c"; $ZIG cc $T -Os -Wl,-soname,lib$n.so -o "$W/lib${n}_stub.so" "$W/s_$n.c"; done
 $ZIG cc --target=aarch64-linux-musl -DANDROID -fPIC -shared -O2 -fvisibility=hidden -mno-outline-atomics \
   -I "$W/inc" -I tests/desktop -I "$W/khr" -I . \
   -Wall -Wno-unused-function -fno-stack-protector -femulated-tls -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables \
   -Wl,-z,lazy -Wl,-z,norelro -Wl,-z,max-page-size=16384 -Wl,--build-id=none -Wl,--hash-style=both -Wl,-s -Wl,-soname,libaemugl.so \
   -L"$W" -o "$W/out.so" host.c "$W/errno.c" emutls.c \
-  -Wl,--no-as-needed -lc_stub -lEGL_stub -lGLESv3_stub -llog_stub -lnativewindow_stub -landroid_stub
+  -Wl,--no-as-needed -lc_stub -lEGL_stub -lGLESv3_stub -llog_stub -ldl_stub -landroid_stub
 cp "$W/out.so" "$OUT"; ls -l "$OUT"

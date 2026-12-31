@@ -455,7 +455,42 @@ static uint32_t d_devices(const struct audio_hw_device *d) { (void)d; return DEV
 static int d_zero(void) { return 0; }
 static int d_float_nosys(struct audio_hw_device *d, float v) { (void)d; (void)v; return -ENOSYS; }
 static int d_get_master_volume(struct audio_hw_device *d, float *v) { (void)d; (void)v; return -ENOSYS; }
-static int d_set_mode(struct audio_hw_device *d, int m) { (void)d; (void)m; return 0; }
+/*
+ * Added for AEmulator Plus (2026-12-29): the guest's voice-call state goes to the app on /dev/aemu_voice_ctl (a FIFO the app
+ * holds open), one line per event: "mode <n>\n" (AudioSystem's audio_mode_t: 2 = IN_CALL, 3 = IN_COMMUNICATION) and
+ * "voice <hex>\n" (the IEEE bits of the float volume 0..1 that set_voice_volume got; hex so that no float code is needed here).
+ * A phone's call audio does not travel through the RIL: the modem hands it to the codec, and the audio HAL routes it when the
+ * framework puts it in IN_CALL. This is that moment, so the app plays the fake caller's audio exactly while the guest says "in call".
+ * No reader (old app, or the FIFO is gone) = open fails with ENXIO and nothing happens.
+ */
+#ifndef AEMU_VOICE_CTL
+#define AEMU_VOICE_CTL "/dev/aemu_voice_ctl"
+#endif
+static void voice_ctl(const char *tag, uint32_t val, int hex) {
+    char line[32];
+    int n = 0;
+    for (const char *t = tag; *t && n < 8; t++) line[n++] = *t;
+    line[n++] = ' ';
+    if (hex) {
+        for (int sh = 28; sh >= 0; sh -= 4) { uint32_t x = (val >> sh) & 0xf; line[n++] = (char)(x < 10 ? '0' + x : 'a' + (x - 10)); }
+    } else {
+        char tmp[10]; int k = 0;
+        do { tmp[k++] = (char)('0' + val % 10); val /= 10; } while (val && k < 10);
+        while (k) line[n++] = tmp[--k];
+    }
+    line[n++] = '\n';
+    int fd = open(AEMU_VOICE_CTL, 1 /* O_WRONLY */ | O_NONBLOCK);
+    if (fd < 0) return;
+    (void)write(fd, line, (unsigned long)n);
+    close(fd);
+}
+static int d_set_mode(struct audio_hw_device *d, int m) { (void)d; voice_ctl("mode", (uint32_t)m, 0); return 0; }
+static int d_set_voice_volume(struct audio_hw_device *d, float v) {
+    (void)d;
+    union { float f; uint32_t u; } b; b.f = v;
+    voice_ctl("voice", b.u, 1);
+    return 0;
+}
 static int d_set_mic_mute(struct audio_hw_device *d, int s) { (void)d; g_mic_mute = s != 0; return 0; }
 /* bool *state in audio.h: a 4-byte store clobbers the caller's stack (MediaTek AudioFlinger keeps its hardware-lock
    Autolock right after the flag and then never unlocks it; the next setParameters hangs system_server) */
@@ -687,7 +722,7 @@ static int hal_open(const struct hw_module *m, const char *id, struct hw_device 
     d->common.close = d_close;
     d->get_supported_devices = d_devices;
     d->init_check = (int (*)(const struct audio_hw_device *))d_zero;
-    d->set_voice_volume = d_float_nosys;
+    d->set_voice_volume = d_set_voice_volume;
     d->set_master_volume = d_float_nosys;
 #ifdef AEMU_QCOM
     d->set_fm_volume = d_float_nosys;

@@ -109,7 +109,7 @@ object ProductOverlay {
         if (!Files.exists(source, NOFOLLOW_LINKS)) return false
         if (Files.isSymbolicLink(copy) || Files.isSymbolicLink(source))
             return Files.isSymbolicLink(copy) && Files.isSymbolicLink(source) &&
-                Files.readSymbolicLink(copy) == Files.readSymbolicLink(source)
+                FsLinks.read(copy) == FsLinks.read(source)
         if (Files.isSameFile(copy, source)) return true
         return Files.size(copy) == Files.size(source) &&
             Files.getLastModifiedTime(copy) == Files.getLastModifiedTime(source)
@@ -227,12 +227,12 @@ object ProductOverlay {
     private fun place(f: Path, a: BasicFileAttributes, target: Path): Placed {
         val exists = Files.exists(target, NOFOLLOW_LINKS)
         if (a.isSymbolicLink) {
-            val want = Files.readSymbolicLink(f)
+            val want = FsLinks.read(f)
             if (exists) {
-                if (Files.isSymbolicLink(target) && Files.readSymbolicLink(target) == want) return Placed.SAME
+                if (Files.isSymbolicLink(target) && FsLinks.read(target) == want) return Placed.SAME
                 deleteTarget(target)
             }
-            Files.createSymbolicLink(target, want)
+            FsLinks.symlink(target, want)
             return if (exists) Placed.REPLACED else Placed.NEW
         }
         if (!a.isRegularFile) return Placed.SAME
@@ -248,9 +248,10 @@ object ProductOverlay {
         Files.deleteIfExists(tmp)
         try {
             try {
-                Files.createLink(tmp, f)
+                FsLinks.hardlink(tmp, f)
             } catch (e: Exception) {
-                Files.copy(f, tmp, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS)
+                if (Files.isSymbolicLink(f)) FsLinks.symlink(tmp, FsLinks.read(f))   // (the old-host copy cannot make links)
+                else Files.copy(f, tmp, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS)
             }
             if (exists && Files.isDirectory(target, NOFOLLOW_LINKS)) deleteTarget(target)
             else if (exists && Files.isSymbolicLink(target)) Files.delete(target)

@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">Инсталиране…</string>
     <string name="vs_recovery_failed">Не е образ на recovery</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Инсталиране на делта OTA образ върху този образ на системата</string>
-    <string name="vs_ota_sub">Инкрементален ъпдейт във формат zip. Метаданните му се сверяват с build.prop на тази система, преди нещо да бъде променено.</string>
     <string name="vs_ota_button">Инсталиране…</string>
     <string name="vs_ota_checking">OTA се проверява…</string>
     <string name="vs_ota_confirm_title">Да се инсталира ли тази OTA?</string>

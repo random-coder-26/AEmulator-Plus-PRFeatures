@@ -26,10 +26,13 @@ class CscImportTest {
         File(root, "system/csc").mkdirs()
         File(root, "system/csc/customer.xml").writeText("<CustomerData/>")
         assertFalse(CscImport.present(root))
+        val src = File(root, "src").apply { mkdirs() }
+        fun f(n: String, c: String) = File(src, n).apply { writeText(c) }
         val n = CscImport.apply(root, mapOf(
-            "system/csc/customer.xml" to "real".toByteArray(),
-            "system/csc/sales_code.dat" to "SER\n".toByteArray(),
-            "system/csc/../escape.txt" to "x".toByteArray(),
+            "system/csc/customer.xml" to f("a", "real"),
+            "system/csc/sales_code.dat" to f("b", "SER\n"),
+            "system/csc/../escape.txt" to f("c", "x"),
+            "system/app/Evil.apk" to f("d", "x"),
         ))
         assertEquals(2, n)
         assertEquals("real", File(root, "system/csc/customer.xml").readText())

@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Տեղադրել…</string>
     <string name="vs_recovery_failed">Սա recovery-ի պատկեր չէ</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Տեղադրել դելտա OTA պատկեր այս համակարգի պատկերի վրա</string>
-    <string name="vs_ota_sub">Աստիճանական թարմացման zip։ Նրա մետատվյալները ստուգվում են այս համակարգի build.prop-ի հետ՝ ցանկացած փոփոխությունից առաջ։</string>
     <string name="vs_ota_button">Տեղադրել…</string>
     <string name="vs_ota_checking">OTA-ն ստուգվում է…</string>
     <string name="vs_ota_confirm_title">Տեղադրե՞լ այս OTA-ն</string>

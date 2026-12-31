@@ -15,10 +15,10 @@ internal object GuestRootAliases {
         if (!File(root, "system/etc").isDirectory) return false
         val alias = File(root, "etc").toPath()
         if (Files.exists(alias, NOFOLLOW_LINKS)) {
-            if (!Files.isSymbolicLink(alias) || Files.readSymbolicLink(alias).toString() != "/system/etc") return false
+            if (!Files.isSymbolicLink(alias) || FsLinks.read(alias).toString() != "/system/etc") return false
             Files.delete(alias) // only this exact known init symlink; never its target
         }
-        Files.createSymbolicLink(alias, Paths.get("system/etc"))
+        FsLinks.symlink(alias, Paths.get("system/etc"))
         return true
     }
 }

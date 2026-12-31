@@ -31,6 +31,8 @@ build() {
     arm64) T="--target=aarch64-linux-musl"; X="-mno-outline-atomics -Wl,-z,max-page-size=16384" ;;
     arm32) T="--target=thumb-linux-musleabi -mcpu=cortex_a8 -mfloat-abi=softfp -mfpu=neon"; X="-Wl,-z,max-page-size=4096"; RT=rt32.c ;;
     x64)   T="--target=x86_64-linux-musl"; X="-Wl,-z,max-page-size=4096" ;;
+    # (-mstackrealign: old 32-bit x86 firmware calls in with a stack aligned to 4 bytes, see ../glbridge/build-x86-zig.sh)
+    x86)   T="--target=x86-linux-musl -mstackrealign"; X="-Wl,-z,max-page-size=4096" ;;
   esac
   S="$STUB/$arch"
   if [ ! -d "$S" ]; then
@@ -70,4 +72,18 @@ sel 33 && build arm32 n64-33/arm32 'vendor#lib#hw#gralloc.default.so'
 # x86-64 guests
 sel common-x86_64 && build x64 common-x86_64 'vendor#lib64#hw#gralloc.default.so'
 sel 30/x86_64 && build x64 n64-30/x86_64 'vendor#lib64#hw#gralloc.default.so'
+# 32-bit x86 guests
+sel common-x86 && build x86 common-x86 'vendor#lib#hw#gralloc.default.so'
+sel 30/x86 && build x86 n64-30/x86 'vendor#lib#hw#gralloc.default.so'
+
+# engines/fill/<api>/<abi>/gralloc carries copies of the same wrapper (for firmware with no gralloc HAL of its own)
+for d in "$E"/fill/*/arm32/gralloc "$E"/fill/*/x86/gralloc "$E"/fill/*/x86_64/gralloc; do
+  [ -d "$d" ] || continue
+  case $d in
+    */arm32/gralloc)  src="$E/n64-26/vendor#lib#hw#gralloc.default.so"; dst="$d/vendor#lib#hw#gralloc.default.so" ;;
+    */x86/gralloc)    src="$E/common-x86/vendor#lib#hw#gralloc.default.so"; dst="$d/vendor#lib#hw#gralloc.default.so" ;;
+    */x86_64/gralloc) src="$E/common-x86_64/vendor#lib64#hw#gralloc.default.so"; dst="$d/vendor#lib64#hw#gralloc.default.so" ;;
+  esac
+  cp "$src" "$dst"
+done
 exit 0

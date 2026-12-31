@@ -258,8 +258,10 @@ class UbuntuTouchTest {
 
     @Test fun servicesStartInDependencyOrder() {
         val names = UbuntuTouch.unity8Services().map { it.name }
-        assertEquals(listOf("ut_sysbus", "ut_sessionbus", "ut_accounts", UbuntuTouch.UNITY8_SERVICE), names)
-        assertEquals(listOf("/usr/bin/unity8", "--mode=full-shell"), UbuntuTouch.unity8Services().last().argv)
+        assertEquals(listOf("ut_sysbus", "ut_sessionbus", "ut_accounts", UbuntuTouch.APPS_SERVICE, UbuntuTouch.UNITY8_SERVICE), names)
+        val shell = UbuntuTouch.unity8Services().last().argv
+        assertEquals(listOf("/usr/bin/unity8", "--mode=full-shell"), shell.takeLast(2))
+        assertTrue("MIR_SERVER_ENABLE_MIRCLIENT=1" in shell)
     }
 
     @Test fun touchScreenIsDescribedForUdevWithRelativeLinks() {
@@ -288,12 +290,16 @@ class UbuntuTouchTest {
         assertTrue(!UbuntuTouch.disableBatteryPanel(r))
     }
 
-    @Test fun homeFoldersExistAndOnlyTheEmptyWizardMarkerGoes() {
+    @Test fun homeFoldersExistAndAnEmptyWizardMarkerGetsTheFrameworkFile() {
         val r = tmp.newFolder()
+        File(r, "usr/share/click/frameworks").mkdirs()
+        File(r, "usr/share/click/frameworks/ubuntu-sdk-16.04.1.framework").writeText("Base-Name: ubuntu-sdk\nBase-Version: 16.04\n")
+        java.nio.file.Files.createSymbolicLink(File(r, "usr/share/click/frameworks/current").toPath(), java.nio.file.Paths.get("ubuntu-sdk-16.04.1.framework"))
         val empty = File(r, "tmp/.config/ubuntu-system-settings/wizard-has-run").apply { parentFile?.mkdirs(); createNewFile() }
         val real = File(r, "data/.config/ubuntu-system-settings/wizard-has-run").apply { parentFile?.mkdirs(); writeText("16.04") }
         UbuntuTouch.prepareHomes(r)
-        assertTrue(!empty.exists() && real.isFile)
+        assertEquals("Base-Name: ubuntu-sdk\nBase-Version: 16.04\n", empty.readText())
+        assertEquals("16.04", real.readText())
         for (d in listOf("data/.config/dconf", "data/.cache", "data/.local/share")) assertTrue(d, File(r, d).isDirectory)
     }
 
@@ -340,4 +346,18 @@ class UbuntuTouchTest {
         assertTrue(File(r, "android/data/.config/ubuntu-system-settings").isDirectory)
         assertTrue(File(r, "data/.config/dconf").isDirectory)
     }
+
+    @Test fun appJobsRecordTheirProcessAndCarryTheirEnvironment() {
+        val r = tmp.newFolder()
+        File(r, "usr/share/upstart/sessions").mkdirs()
+        File(r, "usr/share/upstart/sessions/application.conf").writeText("cgroup freezer\napparmor switch x\ntask\n")
+        UbuntuTouch.writeAppLauncher(r, "stub".byteInputStream(), 540, 0)
+        assertEquals("stub", File(r, "opt/aemu-ut/cgstub.py").readText())
+        assertEquals("task\nenv XDG_DATA_DIRS=/usr/share\nconsole none\n", File(r, "opt/aemu-ut/jobs/application.conf").readText())
+        val job = File(r, "opt/aemu-ut/jobs/application-legacy.conf").readText()
+        assertTrue(job.contains("echo \$\$ > \"/tmp/aemu-cg/application-legacy-\$APP_ID-\$INSTANCE_ID\""))
+        assertTrue(job.contains("AEMU_GL_APP_WINDOW=1") && job.contains("GRID_UNIT_PX=10"))
+        assertTrue(File(r, "opt/aemu-ut/apps.sh").readText().contains("notify-dbus-address"))
+    }
 }
+

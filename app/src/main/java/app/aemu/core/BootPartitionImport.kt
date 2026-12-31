@@ -74,7 +74,7 @@ internal object BootPartitionImport {
                             val target = if (raw.startsWith('/')) File(paths.root, raw.drop(1)).toPath()
                                 else file.toPath().parent.resolve(raw)
                             require(target.normalize().startsWith(paths.root.toPath())) { "Ramdisk link escapes VM" }
-                            Files.createSymbolicLink(file.toPath(), file.toPath().parent.relativize(target.normalize()))
+                            FsLinks.symlink(file.toPath(), file.toPath().parent.relativize(target.normalize()))
                             created += file
                         }
                     }

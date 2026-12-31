@@ -123,6 +123,27 @@ object AppPrefs {
     }
 
     /**
+     * Added for AEmulator Plus, 2026-12-25: the performance overlay of every system left on "default"; off unless chosen.
+     * Read by the machine processes, so an atomic file, like [hostUiOptions].
+     */
+    fun perfOverlay(ctx: Context): app.aemu.core.PerfConfig = runCatching {
+        val file = android.util.AtomicFile(java.io.File(ctx.filesDir, "perf-overlay.json"))
+        val json = org.json.JSONObject(file.openRead().bufferedReader().use { it.readText() })
+        app.aemu.core.PerfConfig(app.aemu.core.PerfMode.parse(json.optString("mode")) ?: app.aemu.core.PerfMode.OFF,
+            app.aemu.core.PerfItem.parse(if (json.has("items")) json.getString("items") else null))
+    }.getOrDefault(app.aemu.core.PerfConfig())
+
+    fun setPerfOverlay(ctx: Context, config: app.aemu.core.PerfConfig) {
+        val file = android.util.AtomicFile(java.io.File(ctx.filesDir, "perf-overlay.json"))
+        val stream = file.startWrite()
+        try {
+            stream.write(org.json.JSONObject().put("mode", config.mode.id).put("items", app.aemu.core.PerfItem.encode(config.items))
+                .toString().toByteArray(Charsets.UTF_8))
+            file.finishWrite(stream)
+        } catch (error: Throwable) { file.failWrite(stream); throw error }
+    }
+
+    /**
      * Added for AEmulator Plus, 2026-11-12: the machine windows' tab bar is hidden (full screen, under the camera cut-out).
      * Each machine runs in a process of its own, so this is an atomic file read on resume, like [hostUiOptions].
      */

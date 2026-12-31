@@ -122,6 +122,8 @@ internal fun HoloNavButton(button: NavButton, label: String, onClick: () -> Unit
             NavButton.SOFT_LEFT -> Icons.Rounded.KeyboardDoubleArrowLeft
             NavButton.SOFT_RIGHT -> Icons.Rounded.KeyboardDoubleArrowRight
             NavButton.LOCK -> Icons.Rounded.Lock
+            NavButton.BEZEL_CCW -> Icons.Rounded.RotateLeft
+            NavButton.BEZEL_CW -> Icons.Rounded.RotateRight
         }, null, Modifier.size(24.dp * theme.iconScale * compact).graphicsLayer { rotationZ = iconRotation },
             tint = theme.iconColor?.let { Color(it) } ?: androidx.compose.material3.LocalContentColor.current)
         else Canvas(Modifier.size(30.dp * theme.iconScale * compact).graphicsLayer { rotationZ = iconRotation }) {
@@ -222,6 +224,13 @@ internal object NavGlyphs {
             NavButton.CENTER -> ring(16f, 16f, 7f)
             NavButton.SOFT_LEFT -> lines(5f to 12f, 5f to 22f, 20f to 22f)
             NavButton.SOFT_RIGHT -> lines(27f to 12f, 27f to 22f, 12f to 22f)
+            NavButton.BEZEL_CCW, NavButton.BEZEL_CW -> {
+                // an open ring with an arrowhead at its end: clockwise, or its mirror image
+                val cw = button == NavButton.BEZEL_CW
+                fun mx(x: Float) = if (cw) x else 32f - x
+                stroke(Path().apply { arcTo(androidx.compose.ui.geometry.Rect(7f * s, 7f * s, 25f * s, 25f * s), if (cw) -120f else -60f, if (cw) 240f else -240f, true) })
+                lines(mx(7f) to 20f, mx(11.5f) to 24.5f, mx(16.5f) to 22.5f)
+            }
             NavButton.LOCK -> {
                 lines(8f to 15f, 24f to 15f, 24f to 26f, 8f to 26f, close = true)
                 lines(11.5f to 15f, 11.5f to 9f, 14f to 6f, 18f to 6f, 20.5f to 9f, 20.5f to 15f)

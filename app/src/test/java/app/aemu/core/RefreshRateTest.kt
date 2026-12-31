@@ -36,8 +36,22 @@ class RefreshRateTest {
 
     @Test fun anUnusableStoredValueMeansSixty() {
         for (bad in listOf(0, -2, 5, 5000)) assertEquals(RefreshRate.Resolved(60, 60), RefreshRate.resolve(bad, 120, true))
-        assertEquals(60, RefreshRate.legacyHz(RefreshRate.HOST))
-        assertEquals(45, RefreshRate.legacyHz(45))
+    }
+
+    // the gralloc works the rate back out of the pixel clock
+    @Test fun thePixelClockGivesTheRateBack() {
+        for (hz in listOf(30, 60, 90, 120, 165)) {
+            val back = 1e12 / (1080.0 * 1920 * RefreshRate.fbPixelClock(1080, 1920, hz))
+            assertEquals(hz.toDouble(), back, hz * 0.001)
+        }
+    }
+
+    @Test fun framebufferGuestsFollowTheHostAndKeepChosenRatesWithoutTheGpu() {
+        assertEquals(144, RefreshRate.framebufferHz(RefreshRate.HOST, 144, true))
+        assertEquals(60, RefreshRate.framebufferHz(RefreshRate.HOST, 144, false))
+        assertEquals(45, RefreshRate.framebufferHz(45, 120, false))
+        assertEquals(120, RefreshRate.framebufferHz(240, 120, true))
+        assertEquals(60, RefreshRate.framebufferHz(0, 120, true))
     }
 
     @Test fun customRatesAreKeptWithinTheRange() {

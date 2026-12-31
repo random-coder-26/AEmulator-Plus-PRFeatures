@@ -107,7 +107,7 @@ final class Lz4LegacyInputStream extends InputStream {
             }
             byte[] out;
             try (BlockLZ4CompressorInputStream s = new BlockLZ4CompressorInputStream(new ByteArrayInputStream(block))) {
-                out = s.readNBytes(BLOCK_MAX + 1);
+                out = app.aemu.core.Streams.readUpTo(s, BLOCK_MAX + 1);
             } catch (IOException | RuntimeException e) {
                 throw new IOException("Corrupt compressed data", e);
             }

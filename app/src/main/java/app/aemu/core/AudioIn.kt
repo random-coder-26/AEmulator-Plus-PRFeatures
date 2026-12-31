@@ -44,7 +44,7 @@ class AudioIn(private val ctx: Context, private val root: File, private val log:
     fun permissionGranted() { want?.let { (r, c) -> record(r, c) } }
 
     private fun control() {
-        val fd = Os.open(ctl.absolutePath, OsConstants.O_RDWR or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(ctl.absolutePath, OsConstants.O_RDWR or Compat.O_CLOEXEC, 0)
         FileInputStream(fd).bufferedReader().use { r ->
             while (running) {
                 val p = (runCatching { r.readLine() }.getOrNull() ?: break).trim().split(' ')
@@ -63,7 +63,7 @@ class AudioIn(private val ctx: Context, private val root: File, private val log:
 
     @SuppressLint("MissingPermission")
     private fun record(rate: Int, channels: Int) {
-        if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             log("mic: the guest wants the microphone, asking for permission")
             onPermissionNeeded?.invoke()
             return
@@ -77,7 +77,7 @@ class AudioIn(private val ctx: Context, private val root: File, private val log:
             var out: FileDescriptor? = null
             try {
                 // O_NONBLOCK: when the guest stops reading the samples are dropped, never queued up as delay
-                out = Os.open(pcm.absolutePath, OsConstants.O_RDWR or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC, 0)
+                out = Os.open(pcm.absolutePath, OsConstants.O_RDWR or OsConstants.O_NONBLOCK or Compat.O_CLOEXEC, 0)
                 ar.startRecording()
                 log("mic: recording $rate Hz × $channels for the guest")
                 val buf = ByteArray(rate / 50 * channels * 2)

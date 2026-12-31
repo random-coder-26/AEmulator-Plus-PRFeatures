@@ -14,7 +14,7 @@ import java.io.File
 /** Real natural-device axes when enabled; explicit synthetic gravity for manual rotation otherwise. */
 internal class MotionBridge(ctx: Context, paths: VmPaths, private val enabled: () -> Boolean,
     private val hostSensors: () -> Boolean, private val gyroLock: () -> Int, private val log: (String) -> Unit) : SensorEventListener {
-    private val manager = ctx.getSystemService(SensorManager::class.java)
+    private val manager = ctx.service(SensorManager::class.java)
     private val sensors = MotionProtocol.types.map { manager?.getDefaultSensor(it) }
     private val hostAvailable = sensors.mapIndexed { i, s -> if (s != null) 1 shl i else 0 }.fold(0, Int::or)
     private val lockTurns get() = if (hostSensors()) GyroLock.turns(gyroLock()) else null

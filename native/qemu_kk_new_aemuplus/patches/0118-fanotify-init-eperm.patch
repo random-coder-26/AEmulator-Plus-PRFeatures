@@ -1,0 +1,30 @@
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -15120,6 +15120,27 @@
+ #endif
+ #endif
+ 
++#if defined(TARGET_NR_fanotify_init)
++    case TARGET_NR_fanotify_init:
++        /*
++         * The guest asks for a kernel feature this translator does not provide
++         * (the host kernel's fanotify is not reachable from an Android app, and
++         * an app's seccomp filter kills the whole process on the attempt).
++         * Answer what a real kernel answers a caller without CAP_SYS_ADMIN:
++         * EPERM. Do not leave it to the default, ENOSYS, which means "this
++         * kernel was built without fanotify", and which programs treat as a
++         * fatal configuration error: Gecko 44 (Firefox OS 2.5) aborts with
++         * MOZ_CRASH("Fanotify support must be enabled in the kernel.") on
++         * ENOSYS, and only logs "Error calling fanotify_init()" on EPERM.
++         */
++        return -TARGET_EPERM;
++#endif
++#if defined(TARGET_NR_fanotify_mark)
++    case TARGET_NR_fanotify_mark:
++        /* no fanotify_init() ever returned a descriptor, so none is valid */
++        return -TARGET_EBADF;
++#endif
++
+ #if defined(TARGET_NR_mq_open) && defined(__NR_mq_open)
+     case TARGET_NR_mq_open:
+         {

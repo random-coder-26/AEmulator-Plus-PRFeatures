@@ -52,6 +52,15 @@ object GlHost {
     fun setDisplayCrop(left: Int, top: Int, width: Int, height: Int): Boolean =
         ok && runCatching { nativeSetDisplayCrop(left, top, width, height); true }.getOrDefault(false)
 
+    /**
+     * Added for AEmulator Plus (2026-12-27): the host renderer's cumulative counters (see g_st in native/glbridge/host.c), or null when
+     * libaemugl.so predates them. Order: ops, sync replies, glFinish count / total us / max us, present count / total us / max us,
+     * swap-buffer count / total us / max us, buffer read-back count / total us / max us, stream-buffer waits count / total us.
+     * The three "max" values are since the previous call (reading resets them).
+     */
+    fun stats(): LongArray? = if (ok) runCatching { nativeStats() }.getOrNull() else null
+
+    @JvmStatic private external fun nativeStats(): LongArray?
     @JvmStatic private external fun nativeStart(socket: String): String
     @JvmStatic private external fun nativeStop()
     @JvmStatic private external fun nativeIdentity(vendor: String, renderer: String)

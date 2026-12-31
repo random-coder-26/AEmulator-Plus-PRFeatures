@@ -257,7 +257,7 @@ class ScreenRecorder(
                 if (frame(px)) {
                     bmp.setPixels(px, 0, srcW, 0, 0, srcW, srcH)
                     if (firstDrawUs < 0) firstDrawUs = System.nanoTime() / 1000 - t0Us
-                    val c = surface.lockHardwareCanvas()
+                    val c = if (android.os.Build.VERSION.SDK_INT >= 23) surface.lockHardwareCanvas() else surface.lockCanvas(null)
                     try { c.drawBitmap(bmp, null, dst, null) } finally { surface.unlockCanvasAndPost(c) }
                     frames++
                 }

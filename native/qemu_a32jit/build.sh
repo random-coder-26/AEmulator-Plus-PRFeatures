@@ -37,6 +37,10 @@ meson install -C _b
 cd ../qemu-8.2.7
 patch -p1 -N < "$HERE/qemu-8.2.7-a32jit.patch"
 patch -p1 -N < "$HERE/qemu-8.2.7-proc-stat-threads.patch"
+patch -p1 -N < "$HERE/qemu-8.2.7-low-address.patch"
+patch -p1 -N < "$HERE/qemu-8.2.7-fork-clone-lock.patch"
+patch -p1 -N < "$HERE/qemu-8.2.7-lifeline.patch"
+cp "$HERE"/../qemu_kk_new_aemuplus/src/guest_lifeline.[ch] linux-user/
 mkdir -p linux-user/arm/a32jit
 cp "$HERE"/jit/a32jit.c "$HERE"/jit/a32jit.h "$HERE"/jit/a64.h "$HERE"/jit/*.inc linux-user/arm/a32jit/
 printf '#!/bin/sh\nPKG_CONFIG_LIBDIR=%s/lib/pkgconfig exec pkg-config --static "$@"\n' "$P" > ../aarch64-pkg-config

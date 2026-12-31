@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">ログを保存しました：%1$s</string>
     <string name="m_save_logs_fail">ログを保存できませんでした：%1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">このシステムイメージに差分OTAイメージをインストール</string>
-    <string name="vs_ota_sub">増分アップデートのzipです。変更を加える前に、メタデータがこのシステムのbuild.propと照合されます。</string>
     <string name="vs_ota_button">インストール…</string>
     <string name="vs_ota_checking">OTAを確認中…</string>
     <string name="vs_ota_confirm_title">このOTAをインストールしますか？</string>

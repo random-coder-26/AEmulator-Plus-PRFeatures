@@ -190,8 +190,6 @@
     <string name="vs_recovery_install">Instaliraj…</string>
     <string name="vs_recovery_failed">Nije recovery image</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Instaliraj delta OTA image povrh ovog system imagea</string>
-    <string name="vs_ota_sub">Inkrementalni ZIP ažuriranja. Njegovi se metapodaci provjeravaju prema build.prop ovog sustava prije bilo kakve promjene.</string>
     <string name="vs_ota_button">Instaliraj…</string>
     <string name="vs_ota_checking">Provjera OTA-e…</string>
     <string name="vs_ota_confirm_title">Instalirati ovu OTA-u?</string>

@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">ထည့်သွင်းရန်…</string>
     <string name="vs_recovery_failed">recovery ပုံရိပ် မဟုတ်ပါ</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">ဤစနစ်ပုံရိပ်ပေါ်တွင် delta OTA ပုံရိပ်ကို ထည့်သွင်းရန်</string>
-    <string name="vs_ota_sub">တိုးပွားအပ်ဒိတ် zip။ မည်သည့်အရာကိုမျှ မပြောင်းမီ ၎င်း၏ မက်တာဒေတာကို ဤစနစ်၏ build.prop နှင့် စစ်ဆေးသည်။</string>
     <string name="vs_ota_button">ထည့်သွင်းရန်…</string>
     <string name="vs_ota_checking">OTA ကို စစ်ဆေးနေသည်…</string>
     <string name="vs_ota_confirm_title">ဤ OTA ကို ထည့်သွင်းမလား။</string>

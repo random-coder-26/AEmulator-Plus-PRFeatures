@@ -140,6 +140,13 @@ publishing notices or hashes does not remedy missing required source.
   their own over the whole screen (`ui/TabDialogActivity.kt`, `Theme.AEmulator.TabDialog`) instead of a dialog of one half,
   which the other half covered. The close button of a tab of two machines now asks to split it back into two tabs (nothing is
   closed), and the dialog goes away by itself when its tab changes.
+- **2026-12-26**: compressed system files (test feature) for every Android release and both 32-bit and 64-bit firmware.
+  All 64-bit runners (`native/guest64/21`..`36`, as 37 already did; rebuilt `libaemu64_*.so`) fill a packed file on open,
+  which also covers the 32-bit translators they start (qemu-arm, the A32 JIT, qemu-i386). `libqemu_aemuplus_*` does the same
+  (`patches/0116-zpack-on-open.patch`, `src/guest_zpack.c`, `src/guest_script.c`; rebuilt). `SystemPackFiles` restores apps,
+  APEX packages, compiled code and ZIPs before boot, because the app reads them itself.
+- **2026-12-27**: a deflated tar inside a zip (Samsung Odin `AP_*.tar.md5`) is now streamed when the images in it would not
+  fit next to its unpacked copy; before, only the size of the tar was checked and the import failed (`importer/TarSpace.kt`).
 
 ## 2026-11-15: HTTP debugger
 
@@ -796,3 +803,188 @@ effect configuration"), `system_server` is watchdog-killed and zygote restarts i
   `libaemu64_<tag>.so` rebuilt (24 with ziglang 0.13.0, the others with 0.17.1, as each shipped library was built).
   The rebuilt 30, 31, 35, 36 and 37 also carry the 2026-12-23 `/dev/binder` descriptor change that was in their
   source but not in their shipped libraries. Not run on a device.
+
+## 2026-12-25: VSync setting, host refresh rate by default, custom rates on old firmware
+
+- `core/GuestImage.kt`: new `vsync` setting (on); `fbHz` now defaults to "host". `importer/Analyzer.kt` no longer forces 60.
+- `native/guestshim/aemushim.c`: fb0's pixel clock is rewritten to the chosen rate (`AEMU_FB_HZ`), and on Android 4.0 and
+  older `eglSwapBuffers` is paced to it (`AEMU_VSYNC_HZ`). `libaemushim.so` rebuilt with `build-zig.sh`, ziglang 0.17.1
+  (the unchanged source rebuilt byte-identical to the previously shipped library).
+- `core/RefreshRate.kt`, `core/GuestRunner.kt`, `core/GuestVm.kt`, `ui/SettingsSheet.kt`, `ui/VmActivity.kt`: the above wired up.
+- Pacing and timing code tested on the build host. Not run on a device; the APK was not built.
+
+- **2026-12-25**: faster open GPU bridge on ARM. `native/glbridge/build32-zig.sh` and `build64-zig.sh` now build the guest driver
+  with `native/glbridge/emutls.c` (thread-local lookup without a lock, already used by the x86 build) instead of their own copy,
+  which locked a mutex on every lookup. `host.c`: `glUseProgram` / `glLinkProgram` search only the used slots of the
+  external-texture table. Rebuilt `engines/kk/libGLES_aemu.so`, `engines/n64-*/system#lib64#egl#libGLES_aemu.so` and
+  `jniLibs/arm64-v8a/libaemugl.so`. Desktop end-to-end tests pass; not run on a device.
+- **2026-12-25**: gralloc wrappers rebuilt from `native/grallocwrap` for every engine that carries one (before, only the 32-bit
+  Android 6.0 one was current): buffer ids now include the process id. `build-zig.sh` gained a 32-bit x86 target and copies the
+  wrappers into `engines/fill/*/gralloc`. `engines/n64-23/system#lib64#libgralloc_exynos.so` rebuilt from its source. Not run
+  on a device.
+
+## 2026-12-26: library search order by program (engines 21 - 27)
+
+- `native/guest64/{21..27}/run64.c`: programs in /vendor, /odm and /system/vendor search /vendor first, all others /system first.
+  Before, every program searched /vendor first, so copies under /vendor/lib replaced the platform's libraries in SurfaceFlinger.
+- `libaemu64_{21..27}.so` rebuilt with `build-zig.sh` (the unchanged sources rebuild byte-identical). 28+ drop the variable already.
+- Checked under qemu-aarch64 with 64-bit test programs and the seccomp filter skipped. Not run with a firmware or on a device.
+## 2026-12-26: netd restarts together with zygote (Android 10+)
+
+- `app/src/main/java/app/aemu/core/GuestVm.kt` (`restartZygote`): netd is started again before the zygote, as init does it.
+  The netd left running refused the new system_server's `getUnstableInterface` ("Already called by AID_SYSTEM"), so
+  ConnectivityService failed on every restart (Samsung SM-S948B, API 37 log).
+- Not compiled, not run on a device.
+
+## 2026-12-26: guest screen timeout on Android 12+, ANR traces in the log export
+
+- `GuestVm.kt` (`afterBoot`): `screen_off_timeout` is set through the guest's `settings` tool (the XML files are binary).
+- `DiagExport.kt`: the newest six `data/anr` traces are added to the log bundle under `guest-anr/`.
+- Not compiled, not run on a device.
+
+## 2026-12-26: stand-ins for two Samsung security HALs (Android 12+)
+
+- `Kernel64.kt`: empty stand-ins for `ISehRealTimeToken/default` and `ISehWidevineKeyProv/default`, only for firmware that
+  ships their interface libraries, so clients stop waiting for services that nothing registers.
+- Not compiled, not run on a device.
+
+
+## 2026-12-26: Android 14 audio HAL 7.0 (boot failure, black screen)
+
+- Boot failure on a generic Android 14 image (Google TrebleDroid vanilla, AP2A.240805.005.A1, Treble GSI). `audioserver` exited
+  with code 139 at every start (12 restarts), `system_server`'s main thread blocked on it ("Blocked in handler on main thread
+  (main) for 65s"), the watchdog killed `system_server`, zygote exited with 137, the framebuffer stayed black. Cause: the
+  image's `libaudiohal` has wrappers for 2.0, 5.0, 6.0, 7.0, 7.1 and AIDL, with no `libaudiohal@4.0.so`, and the engine's
+  `n64-34-own` audio host registered `android.hardware.audio@4.0` and nothing else ("Found no HAL version" in logcat, then a
+  null dereference in AudioFlinger). The 2026-11-07 entry above describes a 2.0 fix for the same crash, but `n64-34-own` and
+  `n64-34-gsi` carried the 4.0 files and declarations again, so the failure was back.
+- `n64-34-own` now ships the HIDL 7.0 audio service of `n64-35-own` (`android.hardware.audio.service`, its rc, the
+  `aemu-audio` library directory, `android.hardware.audio@7.0-impl.so` and `android.hardware.audio.effect@7.0-impl.so`) in place of
+  the 4.0 host (`android.hardware.audio@2.0-service`, its rc, the two 4.0 implementations). The manifests of `n64-34-own` and
+  `n64-34-gsi` declare audio and audio.effect 7.0. `Kernel64.A14.ownLibDirs` names the audio service's library directories as
+  on 15. Every Android 12+ `libaudiohal` has a 7.0 wrapper, so this also serves the firmware of 14 that asks for 4.0 first.
+  The base layer's 2.0 host still lands in the tree and is set aside at every start by
+  `parkEngineAudioHostOfFirmwareWithOwnAudio()`, as on 12; `useAudioModuleWithRoomForHidl7()` swaps in the 7.x-ready primary module.
+- Not compiled and not run on a device. An image that already booted with the old files keeps the 4.0 implementations in
+  `vendor/lib64/hw` (nothing runs them); the old host's rc is parked at the next start.
+
+## 2026-12-27: Fire OS 4.x (Fire Phone) system_server dies in PackageManagerService
+
+- `core/AmazonResources.kt` (new), `core/GuestRunner.kt`: Fire OS's `PackageManagerService.<init>` reads the environment variable
+  `AMAZON_EXTRA_RESOURCE_LIST` (exported by the firmware's init.rc, which a system-only update package does not carry) and splits it
+  without a null check. With the variable unset, the constructor ended in a NullPointerException ("amazonResourceList: null" in
+  the log), every service after it failed with BOOT FAILURE, system_server ended itself and the zygote killed itself after it
+  (exit 137). The guest environment now gets the variable, naming `amazon-res.apk` and `amazon-b-res.apk` of `/system/framework`
+  (the two resource packages the firmware lists in `api_versions.conf`), but only when the firmware reads the variable (its name is in
+  `libandroidfw.so` or `services.odex`) and unless the firmware's own exports set it.
+- `core/GuestVm.kt`: a 137 whose guest log has "amazonResourceList: null" is reported as that failure.
+- `AmazonResourcesTest` (new).
+- Not compiled and not run on a device.
+
+## 2026-12-27: Fire OS 4.x (Fire Phone) system_server dies in BatteryService.<init>
+
+- `core/GuestVm.kt`: with `AMAZON_EXTRA_RESOURCE_LIST` set, Fire OS 4.4.4 gets past PackageManagerService and then fails in
+  `BatteryService.<init>` (BatteryService.java:173): the constructor looks up the "batteryproperties" binder service (published by
+  healthd) and calls `registerListener` on the null result. A system-only update package carries no boot image, hence no init.rc and
+  no /sbin/healthd. The NullPointerException ends the whole core-services block of SystemServer (vibrator, alarm, input, window
+  manager), so "making display ready" and `ActivityManagerService.showBootMessage` then fail on a null window manager, system_server
+  ends itself and zygote exits with 137. The battery stand-in (`BatteryStub` in aemu-stubs.jar, until now N64 only) is now also
+  started for the universal (KK) engine on 4.4+ when no healthd is running. A 137 whose guest log has the
+  `BatteryService.<init>` NPE is reported as that failure.
+- Read from the firmware's services.odex: line 173 is `const-string "batteryproperties"`, `ServiceManager.getService`,
+  `IBatteryPropertiesRegistrar.Stub.asInterface`, `registerListener(new BatteryListener())`.
+- Not compiled and not run on a device.
+
+
+## 2026-12-27: Fire OS 4.x BatteryStub never delivered BatteryProperties (system_server NPE in BatteryService.isPoweredLocked)
+
+- `native/gueststubs/src/app/aemu/stub/BatteryStub.java`: with the stub running, `BatteryService.<init>` got its listener
+  registered, but `isPoweredLocked` (BatteryService.java:199) still threw a NullPointerException on the first wake lock
+  (GpsLocationProvider -> LocationManagerService -> PowerManagerService), system_server ended and zygote exited with 137.
+  Cause: Fire OS 4.4's `android.os.BatteryProperties` has no no-arg constructor (guest log: `dalvikvm: newInstance failed:
+  no <init>()`), so `Class.newInstance()` in `snapshot()` threw, every `catch (Throwable)` swallowed it, nothing was pushed and
+  `mBatteryProps` stayed null. The class also differs from AOSP: services.odex references `batteryChargeCounter`,
+  `batteryCurrentNow` and a `temperatureProperties` field (`android.os.TemperatureProperties`).
+- The object is now made by `make()`: declared no-arg constructor, else `Parcelable.CREATOR` over a zero-filled parcel, else any
+  declared constructor with default arguments. `temperatureProperties` is filled the same way when the class has it. The extra
+  fields are set when present. `describe()` ignores object fields (the change key no longer differs on every snapshot). The first
+  few failures are printed to the stub's output (run/aemu-battery.log) instead of being swallowed.
+- `app/src/main/assets/engines/kk/aemu-stubs.jar` is rebuilt from `native/gueststubs` (same steps as `build.sh`: javac `--release 8`
+  against android-36 `android.jar`, dexed with `dx --min-sdk-version=17` instead of d8; same 17 classes, dex 035). The new
+  `make()`/`snapshot()`/`push()` were run on a desktop JVM against a fake `BatteryProperties` shaped like the Fire OS class (private
+  Parcel constructor, `temperatureProperties` dereferenced in `writeToParcel`): the old stub throws, the new one delivers a parcel.
+- Not run on a device.
+
+## 2026-12-28: Spreadtrum Mocor 2.3.5 (HTM GT-N9300): SurfaceFlinger SIGSEGV at 0x40, zygote exits ("system server has terminated")
+
+- This firmware's `FramebufferNativeWindow` is AOSP 2.3's `ANativeWindow` with one extra word at +0x20: its constructor stores `flags` at
+  +0x24, `setSwapInterval` at +0x48 ... `perform` at +0x5c, and `common.version` is 0x6c. 0x6c is also the size of a 4.2+ window, so
+  the bridge's `win_new_abi()` said "new table" and every slot was read 4 bytes early: `query(w, 0, &v)` called libui's
+  `queueBuffer(w, NULL)`, which read `buffer->handle` (SIGSEGV, address 0x40, pc libui+0x1ab32) in SurfaceFlinger's first
+  `eglCreateWindowSurface`. The log's `setreuid() failed. errno: 2` and "SwiftShader is not there" are harmless; the zygote line is
+  only the consequence of system_server dying.
+- `core/GrallocProbe.kt` `windowSlotShift()`: reads the firmware's `libui.so` (below API 17, ARM): finds
+  `FramebufferNativeWindow::FramebufferNativeWindow()` in .dynsym, takes the first `mov rD,#imm` / `str rD,[rN,#4]` pair in it (Thumb or ARM, the
+  immediate must be 0x60..0x80: that is `common.version`, sizeof(ANativeWindow) of the header the libui was built with) and returns
+  `version - 0x68` (0x68 is the size before 4.2) when that is 4, 8, 12 or 16, else 0.
+- `core/GuestVm.kt`: a non-zero result is set as `ro.aemu.win_shift` (and logged: "GL: this libui's ANativeWindow has its call slots 4 bytes
+  later than AOSP"). Nothing is set for a standard libui.
+- `native/glbridge/guest.c`: `win_shift()` reads that property; `win_slots()` reads query, perform, setSwapInterval, dequeueBuffer /
+  lockBuffer / queueBuffer through it, for windows that report version `0x68 + shift`. The window stays the first argument of every call.
+  `cancelBuffer` is not called on such a window (the framebuffer window never sets that slot). 64-bit builds and other windows are unchanged.
+- Found by disassembling the firmware's `libui.so` (system.img is a spare-less YAFFS2 image). `WindowSlotShiftTest` (new) builds
+  minimal ELF files with Thumb and ARM constructors. The parser was also run on the real libui (shift 4; 0 with the version patched to
+  0x68 or 0x90; 0 for API 17+). `libGLES_aemu.so` rebuilt with `native/glbridge/build32-zig.sh` (ziglang 0.17.1).
+- Not compiled as a whole (the Kotlin was not built, the test not run) and not run on a device.
+
+## 2026-12-28 — "Import from clipboard"; "New folder" in the top bar (AEmulator Plus)
+
+- `app/src/main/java/app/aemu/ui/MainActivity.kt`, `Home.kt`: the "New folder" button moved from the "+" menu to the top bar (leftmost, next to the
+  catalog button); the "+" menu (both the expressive and the classic one) has "Import from clipboard" in its place.
+- The link on the clipboard goes through `catalog/RomDownloadService.kt` like a catalog download (`RomDownloader`: a file is downloaded and imported, a page
+  opens in the browser), unless it is a git repository (`catalog/GitUrls.kt`: `.git` addresses, `…/tree/<branch>`, `…/-/tree/<branch>`, cgit's `…/tree/?h=<branch>`,
+  Gitea's `…/src/branch/<branch>`, the repository page of GitHub / GitLab / Codeberg / dumps.tadiphone.dev).
+- `catalog/GitImport.kt` (new): asks the server for its branches, fetches only the branch of the link into a bare repository in the app's private storage
+  (Eclipse JGit; no checkout), and streams the partitions out of its objects: image files (`boot`, `vendor_boot`, `recovery`, `system`, `vendor`, `product`, `super` …
+  by the importer's own name rules, `catalog/GitPartitions.kt`) as they are, and each partition folder (`system/`, `vendor/`, `product/`, `system_ext/`, `odm/` …)
+  as `<partition>.tar` with the file modes and symbolic links kept. The files are imported as one machine; the repository is deleted. Git LFS is not supported.
+- `RomDownloadService`: result of several files, `Running.label`, and the "a screen is showing the result" flag is now kept per screen (`setUiVisible`) so the
+  library and the catalog can both host a download. `LibraryModel` removes the folder of a git import with its files.
+- New dependencies: `org.eclipse.jgit:5.13.3.202401111512-r`, `org.slf4j:slf4j-nop:1.7.36` (see `docs/license-audit.md`). New strings are in
+  `res/values/strings_clipboard_import.xml` (English; other languages fall back to it).
+- Tests: `GitUrlsTest` (new). The git code was run against JGit 5.13.3 built from source with a local repository laid out like a device dump (tar contents, modes,
+  symlinks, long and non-ASCII paths, system-as-root layout, LFS pointers, missing system, unknown branch, cancelling); the Android app as a whole was not built or run.
+
+
+## 2026-12-30: ARMv7-A phone libraries
+
+Added `native/arm32/` and the armeabi-v7a builds of the GL and Vulkan bridge hosts, host helper, archive library, SELinux daemon and VPN hub.
+Modified for 32-bit hosts: `native/glbridge/host.c`, `native/vkbridge/{host.c,wire.h,gen.py,g_host.h,tests/run-desktop.sh}`, `OpenGl.kt`, `GuestVm.kt`.
+
+## 2026-12-30: Android 5.0 hosts, x86 guests on 32-bit phones
+
+minSdk 26 -> 21 (core/Compat.kt, desugared java.nio, material3 1.4.0-alpha18); libqemu_aemuplus_x86.so built for ARMv7-A
+from native/qemu_kk_new_aemuplus; static arm64 _compat builds of binderd and dhdrun for Android 5.x. JITs unchanged.
+
+## 2026-12-30: open GPU bridge on Android 5.0 - 7.1 phones
+
+The host renderer no longer links `libnativewindow.so`: `AHardwareBuffer` is looked up at run time, and where it is
+missing the guest's shared window buffers are textures of a private context, shared through `EGLImage`
+(`EGL_KHR_gl_texture_2D_image`). Modified: `native/glbridge/{host.c,build.sh,build-host-zig.sh}`, `native/arm32/build.sh`
+(libaemugl at API 21), `core/HostAbi.kt`, `core/GuestVm.kt`, `README.md`; rebuilt `jniLibs/*/libaemugl.so`. The Vulkan
+bridge and the closed GL servers stay off there. Tested on a PC with Mesa only, not on a device.
+
+## 2026-12-30: 32-bit libraries load on Android 5.x - 6.0
+
+`libaemuarc.so`, `libaemugl.so` and `libaemuvk.so` (armeabi-v7a) imported `__aeabi_mem*` as `LIBC_N` symbols and did not load before
+Android 7.0. Added `native/arm32/aeabi.c` (hidden copies), modified `native/arm32/{build.sh,stubs.py}`, rebuilt the three libraries.
+Not run on a device.
+
+## Android 17 x86_64 boot: netd and vendor APEX HALs (2026-12-31)
+
+`native/qemu_x86jit/qemu-8.2.7-drop-reason.patch` passes the guest's option length for SO_ANDROID_DROP_REASON to the loader
+(netd's self test aborted on the 4 bytes of the int path); `libqemu_i386_jit.so` and `libqemu_x86_64_jit.so` rebuilt.
+`ApexVintf.kt` copies the VINTF fragments of vendor APEXes into the vendor manifest directory (API 34+, x86), and
+`GuestVm.startService` no longer skips a software KeyMint that `TreeFixer` keeps declared. Not yet run successfully on a device.
+
+`InitPlan` also starts `system_ext`'s example audio parameter parser (IHalAdapterVendorExtension), which audioserver waited for. Not yet built or run.

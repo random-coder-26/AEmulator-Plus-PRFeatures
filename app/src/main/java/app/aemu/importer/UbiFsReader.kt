@@ -60,47 +60,61 @@ class UbiFsReader(private val src: RandomSource, private val checkCancelled: () 
     val summary: String
 
     init {
-        val head = ByteBuffer.allocate(64); src.read(0, head)
-        if (head.getInt(0) != UBI_EC_MAGIC) throw IOException("not a UBI image")
-        val vidOff = head.getInt(16)
-        dataOffset = head.getInt(20)
-        pebSize = detectPebSize(vidOff, dataOffset)
-        lebSize = pebSize - dataOffset
-        val pebCount = (src.size / pebSize).toInt()
+        val bareLeb = bareLebSize(src)
+        if (bareLeb > 0) {
+            // Modified for AEmulator Plus (2026-12-31): a bare UBIFS image (mkfs.ubifs output with no UBI layer: no "UBI#" / "UBI!"
+            // headers). Spreadtrum .pac files carry /system like this ("system_b256k_p4k.img"). LEB n sits at n * leb_size.
+            pebSize = bareLeb
+            lebSize = bareLeb
+            dataOffset = 0
+            volumeId = 0
+            val map = HashMap<Int, Leb>()
+            for (n in 0 until (src.size / bareLeb).toInt()) map[n] = Leb(0, n)
+            lebs = map
+        } else {
+            val head = ByteBuffer.allocate(64); src.read(0, head)
+            if (head.getInt(0) != UBI_EC_MAGIC) throw IOException("not a UBI image")
+            val vidOff = head.getInt(16)
+            dataOffset = head.getInt(20)
+            pebSize = detectPebSize(vidOff, dataOffset)
+            lebSize = pebSize - dataOffset
+            val pebCount = (src.size / pebSize).toInt()
 
-        // UBI: (volume, LEB) -> physical erase block, newest copy wins
-        val volumes = TreeMap<Int, HashMap<Int, Leb>>()
-        val hdr = ByteBuffer.allocate(64)
-        for (peb in 0 until pebCount) {
-            if (peb % 64 == 0) checkCancelled()
-            val base = peb.toLong() * pebSize
-            hdr.clear(); src.read(base, hdr)
-            if (hdr.getInt(0) != UBI_EC_MAGIC) continue
-            hdr.clear(); src.read(base + vidOff, hdr)
-            if (hdr.getInt(0) != UBI_VID_MAGIC) continue
-            val volId = hdr.getInt(8).toLong() and 0xffffffffL
-            if (volId >= UBI_INTERNAL_VOL_START) continue
-            val lnum = hdr.getInt(12)
-            val sqnum = hdr.getLong(40)
-            if (lnum < 0 || lnum > 1_000_000) continue
-            val map = volumes.getOrPut(volId.toInt()) { HashMap() }
-            val old = map[lnum]
-            if (old == null) map[lnum] = Leb(sqnum, peb)
-            else if (sqnum > old.sqnum) { old.sqnum = sqnum; old.peb = peb }
-        }
-        if (volumes.isEmpty()) throw IOException("UBI image has no data volumes")
+            // UBI: (volume, LEB) -> physical erase block, newest copy wins
+            val volumes = TreeMap<Int, HashMap<Int, Leb>>()
+            val hdr = ByteBuffer.allocate(64)
+            for (peb in 0 until pebCount) {
+                if (peb % 64 == 0) checkCancelled()
+                val base = peb.toLong() * pebSize
+                hdr.clear(); src.read(base, hdr)
+                if (hdr.getInt(0) != UBI_EC_MAGIC) continue
+                hdr.clear(); src.read(base + vidOff, hdr)
+                if (hdr.getInt(0) != UBI_VID_MAGIC) continue
+                val volId = hdr.getInt(8).toLong() and 0xffffffffL
+                if (volId >= UBI_INTERNAL_VOL_START) continue
+                val lnum = hdr.getInt(12)
+                val sqnum = hdr.getLong(40)
+                if (lnum < 0 || lnum > 1_000_000) continue
+                val map = volumes.getOrPut(volId.toInt()) { HashMap() }
+                val old = map[lnum]
+                if (old == null) map[lnum] = Leb(sqnum, peb)
+                else if (sqnum > old.sqnum) { old.sqnum = sqnum; old.peb = peb }
+            }
+            if (volumes.isEmpty()) throw IOException("UBI image has no data volumes")
 
-        // the UBIFS volume: LEB 0 holds the superblock node
-        var chosen = -1
-        for ((id, map) in volumes) {
-            val l0 = map[0] ?: continue
-            val b = ByteBuffer.allocate(24); src.read(l0.peb.toLong() * pebSize + dataOffset, b)
-            b.order(ByteOrder.LITTLE_ENDIAN)
-            if (b.getInt(0) == UBIFS_MAGIC && b.get(20).toInt() == NODE_SB) { chosen = id; break }
+            // the UBIFS volume: LEB 0 holds the superblock node
+            var chosen = -1
+            for ((id, map) in volumes) {
+                val l0 = map[0] ?: continue
+                val b = ByteBuffer.allocate(24); src.read(l0.peb.toLong() * pebSize + dataOffset, b)
+                b.order(ByteOrder.LITTLE_ENDIAN)
+                if (b.getInt(0) == UBIFS_MAGIC && b.get(20).toInt() == NODE_SB) { chosen = id; break }
+            }
+            if (chosen < 0) throw IOException("UBI image has no UBIFS volume")
+            volumeId = chosen
+            lebs = volumes.getValue(chosen)
+
         }
-        if (chosen < 0) throw IOException("UBI image has no UBIFS volume")
-        volumeId = chosen
-        lebs = volumes.getValue(chosen)
 
         val sb = readLeb(0)
         val sbb = ByteBuffer.wrap(sb).order(ByteOrder.LITTLE_ENDIAN)
@@ -112,7 +126,7 @@ class UbiFsReader(private val src: RandomSource, private val checkCancelled: () 
 
         scan()
         if (inodes[ROOT_INO] == null) throw IOException("UBIFS volume has no root directory (damaged image?)")
-        summary = "UBI erase block ${pebSize shr 10} KB, LEB $lebSize, volume $chosen (${lebs.size} LEBs), " +
+        summary = (if (bareLeb > 0) "bare UBIFS (no UBI layer), LEB $lebSize (${lebs.size} LEBs), " else "UBI erase block ${pebSize shr 10} KB, LEB $lebSize, volume $volumeId (${lebs.size} LEBs), ") +
             "UBIFS ${inodes.size} inodes, ${dents.size} entries, ${data.size} data nodes, compression types $comprSeen"
     }
 
@@ -331,9 +345,24 @@ class UbiFsReader(private val src: RandomSource, private val checkCancelled: () 
         private const val S_IFREG = 0x8000
         private const val S_IFLNK = 0xA000
 
+        /**
+         * Modified for AEmulator Plus (2026-12-31): the LEB size of a bare UBIFS image (it starts with the superblock node, no UBI
+         * headers), or 0 if [src] is not one. The file must be a whole number of LEBs.
+         */
+        fun bareLebSize(src: RandomSource): Int {
+            if (src.size < 0x8000) return 0
+            val b = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN); src.read(0, b)
+            if (b.getInt(0) != UBIFS_MAGIC || b.get(20).toInt() != NODE_SB) return 0
+            val leb = b.getInt(36)
+            if (leb < 0x1000 || leb > 0x1000000 || leb and 7 != 0) return 0
+            if (src.size < 2L * leb || src.size % leb != 0L) return 0
+            return leb
+        }
+
         /** Cheap check on the first erase-counter header; the constructor does the real validation. */
         fun probe(src: RandomSource): Boolean {
             if (src.size < 0x8000) return false
+            if (bareLebSize(src) > 0) return true
             val b = ByteBuffer.allocate(64); src.read(0, b)
             if (b.getInt(0) != UBI_EC_MAGIC || b.get(4).toInt() != 1) return false
             val vid = b.getInt(16); val dat = b.getInt(20)

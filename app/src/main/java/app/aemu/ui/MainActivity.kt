@@ -1,6 +1,7 @@
 /* Modified for AEmulator Sunset through 2026-10-02: catalog, experimental
  * unlock, active-guest Open and temporary long-press LPM boot.
- * Modified for AEmulator Plus, 2026-11-01: press-and-hold reordering and folders in the library. GPL-3.0; see NOTICE.md. */
+ * Modified for AEmulator Plus, 2026-11-01: press-and-hold reordering and folders in the library. GPL-3.0; see NOTICE.md.
+ * Modified for AEmulator Plus, 2026-12-28: "New folder" moved to the top bar; "Import from clipboard" (download link or git repository) in the "+" menu. */
 package app.aemu.ui
 
 import app.aemu.core.userMessageOrNull
@@ -126,6 +127,11 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import app.aemu.catalog.DownloadStatus
+import app.aemu.catalog.GitUrls
+import app.aemu.catalog.RomDownloadService
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -135,6 +141,15 @@ const val ACTION_BOOT = "app.aemu.BOOT"
 /** Intent extras: path of a file to import right away (the catalog download), and whether to delete it afterwards. */
 const val EXTRA_IMPORT = "import"
 const val EXTRA_IMPORT_DELETE = "import_delete"
+/** Several files that make one machine (the partitions of a git import): their paths, as a string array. */
+const val EXTRA_IMPORT_MANY = "import_many"
+
+/** Opens the library and imports [files] (one machine) from it, deleting them afterwards: the result of a download or a git import. */
+fun importIntent(ctx: Context, files: List<java.io.File>): Intent =
+    Intent(ctx, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        .apply { if (files.size == 1) putExtra(EXTRA_IMPORT, files[0].absolutePath) else putExtra(EXTRA_IMPORT_MANY, files.map { it.absolutePath }.toTypedArray()) }
+        .putExtra(EXTRA_IMPORT_DELETE, true)
 
 class MainActivity : ComponentActivity() {
     private val model: LibraryModel by viewModels()
@@ -161,6 +176,22 @@ class MainActivity : ComponentActivity() {
             }
         })
         setContent { AemuTheme { HomeWithTabs(model) } }
+        // A machine closing its tab is the moment its decompressed system files can be emptied again; the library may well be
+        // behind the machine's window then, so onResume alone would never run (compressed systems kept both copies on disk).
+        val rx = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) { model.refreshSizes() }
+        }
+        val filter = android.content.IntentFilter(app.aemu.core.TabRegistry.ACTION_CHANGED)
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(rx, filter, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(rx, filter)
+        tabsReceiver = rx
+    }
+
+    private var tabsReceiver: android.content.BroadcastReceiver? = null
+
+    override fun onDestroy() {
+        tabsReceiver?.let { runCatching { unregisterReceiver(it) } }
+        tabsReceiver = null
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -173,6 +204,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (styleOf(applicationContext) != style) { recreate(); return }
         model.refresh()
+        model.refreshSizes()
     }
 
     private fun handleView(i: Intent?) {
@@ -193,6 +225,13 @@ class MainActivity : ComponentActivity() {
             i.removeExtra(EXTRA_IMPORT_DELETE)
             model.import(android.net.Uri.fromFile(java.io.File(importPath)), delete)
         }
+        val importMany = i?.getStringArrayExtra(EXTRA_IMPORT_MANY)
+        if (importMany != null) {
+            val delete = i.getBooleanExtra(EXTRA_IMPORT_DELETE, false)
+            i.removeExtra(EXTRA_IMPORT_MANY)
+            i.removeExtra(EXTRA_IMPORT_DELETE)
+            model.import(importMany.map { android.net.Uri.fromFile(java.io.File(it)) }, delete)
+        }
         // ярлыки и автоматизация: am start -a app.aemu.BOOT --es id <образ>
         if (i?.action == ACTION_BOOT) i.getStringExtra("id")?.let { VmActivity.start(this, it, i.getBooleanExtra("recovery", false)) }
     }
@@ -201,8 +240,8 @@ class MainActivity : ComponentActivity() {
         val want = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33) want += Manifest.permission.POST_NOTIFICATIONS
         if (Build.VERSION.SDK_INT <= 32) want += Manifest.permission.WRITE_EXTERNAL_STORAGE
-        val need = want.filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
-        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
+        val need = want.filter { androidx.core.content.ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (need.isNotEmpty()) androidx.core.app.ActivityCompat.requestPermissions(this, need.toTypedArray(), 1)
     }
 }
 
@@ -278,6 +317,44 @@ fun Library(model: LibraryModel) {
     }
     fun deleteFolder(id: String) { arranger.update(arranger.layout().deleteFolder(id)); arranger.commit() }
 
+    // "Import from clipboard": the link on the clipboard is a firmware download (checked and fetched the way the catalog does it) or
+    // a git repository (cloned, its partitions taken). RomDownloadService does the work, so it goes on with the screen off.
+    val dl by RomDownloadService.status.collectAsState()
+    var dlHidden by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_START) RomDownloadService.setUiVisible(lifecycleOwner, true)
+            else if (e == Lifecycle.Event.ON_STOP) RomDownloadService.setUiVisible(lifecycleOwner, false)
+        }
+        RomDownloadService.setUiVisible(lifecycleOwner, lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs); RomDownloadService.setUiVisible(lifecycleOwner, false) }
+    }
+    LaunchedEffect(dl, imp.active) {
+        when (val s = dl) {
+            // an import that is already running first finishes; this runs again when it has
+            is DownloadStatus.Finished -> if (!imp.active && RomDownloadService.take(s)) model.import(s.files.map { android.net.Uri.fromFile(it) }, true)
+            is DownloadStatus.OpenInBrowser -> if (RomDownloadService.take(s)) {
+                android.widget.Toast.makeText(ctx, R.string.clip_not_firmware, android.widget.Toast.LENGTH_LONG).show()
+                openBrowser(ctx, s.url)
+            }
+            is DownloadStatus.Failed -> if (RomDownloadService.take(s))
+                android.widget.Toast.makeText(ctx, ctx.getString(R.string.catalog_download_failed, s.message), android.widget.Toast.LENGTH_LONG).show()
+            is DownloadStatus.Idle -> dlHidden = false
+            else -> {}
+        }
+    }
+    fun importFromClipboard() {
+        fun say(id: Int) = android.widget.Toast.makeText(ctx, id, android.widget.Toast.LENGTH_SHORT).show()
+        val url = GitUrls.firstUrl(readClipboardText(ctx))
+        when {
+            url == null -> say(R.string.clip_no_link)
+            imp.active -> say(R.string.clip_import_busy)
+            !RomDownloadService.start(ctx, url) -> say(R.string.rom_dl_busy)
+            else -> dlHidden = false
+        }
+    }
+
     val scope = rememberCoroutineScope()
     var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
     var downloadJob by remember { mutableStateOf<Job?>(null) }
@@ -320,6 +397,7 @@ fun Library(model: LibraryModel) {
             LargeFlexibleTopAppBar(
                 title = { SunsetTitle() },
                 actions = {
+                    IconButton(onClick = { openNewFolder() }) { Icon(Icons.Rounded.CreateNewFolder, stringResource(R.string.folder_new)) }
                     IconButton(onClick = { ctx.startActivity(Intent(ctx, RomCatalogActivity::class.java)) }) {
                         Icon(Icons.Rounded.List, stringResource(R.string.catalog_title))
                     }
@@ -332,7 +410,7 @@ fun Library(model: LibraryModel) {
             if (newHome) HomeFab(expanded = addMenu, onToggle = { addMenu = it },
                 onImport = { pick.launch(arrayOf("*/*")) },
                 onCatalog = { ctx.startActivity(Intent(ctx, RomCatalogActivity::class.java)) },
-                onLibrary = { library = true }, onNewFolder = { openNewFolder() })
+                onLibrary = { library = true }, onClipboard = { importFromClipboard() })
             else ExtendedFloatingActionButton(
                 onClick = { if (images.isEmpty()) pick.launch(arrayOf("*/*")) else addMenu = true },
                 icon = { Icon(Icons.Rounded.Add, null) },
@@ -564,6 +642,9 @@ fun Library(model: LibraryModel) {
             },
             onNew = { openNewFolder(img.id); moveFor = null })
     }
+    (dl as? DownloadStatus.Running)?.takeIf { !dlHidden }?.let { d ->
+        DownloadProgressDialog(d, onHide = { dlHidden = true }, onCancel = { RomDownloadService.cancel() })
+    }
     if (help) HelpDialog(onDismiss = { help = false })
     // the note of an imported VM archive: shown once, when the import is done (it is cleared from the saved VM at that point)
     romNote?.let { note ->
@@ -578,7 +659,7 @@ fun Library(model: LibraryModel) {
         onImport = { addMenu = false; pick.launch(arrayOf("*/*")) },
         onCatalog = { addMenu = false; ctx.startActivity(Intent(ctx, RomCatalogActivity::class.java)) },
         onContainer = { addMenu = false; containerFrom = it },
-        onNewFolder = { addMenu = false; openNewFolder() })
+        onClipboard = { addMenu = false; importFromClipboard() })
     if (newHome && library) LibrarySheet(images.filter { it.baseId.isEmpty() }, onDismiss = { library = false },
         onImportFile = { library = false; pick.launch(arrayOf("*/*")) },
         onImportFolder = { f -> library = false; model.import(android.net.Uri.fromFile(f)) },
@@ -604,10 +685,10 @@ fun Library(model: LibraryModel) {
     )
 }
 
-/** The classic "+" menu: a firmware file, or a new container of a firmware already here. */
+/** The classic "+" menu: a firmware file, the catalog, a new container of a firmware already here, or a link from the clipboard. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddSheet(images: List<GuestImage>, onDismiss: () -> Unit, onImport: () -> Unit, onCatalog: () -> Unit, onContainer: (GuestImage) -> Unit, onNewFolder: (() -> Unit)? = null) {
+private fun AddSheet(images: List<GuestImage>, onDismiss: () -> Unit, onImport: () -> Unit, onCatalog: () -> Unit, onContainer: (GuestImage) -> Unit, onClipboard: () -> Unit) {
     // Modified for AEmulator Plus (2026-11-04): "New container" always took images.first(), so a container of any
     // other VM could not be made from this menu. With more than one VM the menu now asks which one to copy.
     var choosing by remember { mutableStateOf(false) }
@@ -639,9 +720,10 @@ private fun AddSheet(images: List<GuestImage>, onDismiss: () -> Unit, onImport: 
                 modifier = Modifier.clip(MaterialTheme.shapes.large).clickable {
                     if (images.size <= 1) images.firstOrNull()?.let(onContainer) else choosing = true
                 })
-            if (onNewFolder != null) ListItem(headlineContent = { Text(stringResource(R.string.folder_new)) },
-                leadingContent = { Icon(Icons.Rounded.FolderOpen, null) },
-                modifier = Modifier.clip(MaterialTheme.shapes.large).clickable(onClick = onNewFolder))
+            ListItem(headlineContent = { Text(stringResource(R.string.clip_import)) },
+                supportingContent = { Text(stringResource(R.string.clip_import_sub)) },
+                leadingContent = { Icon(Icons.Rounded.ContentPaste, null) },
+                modifier = Modifier.clip(MaterialTheme.shapes.large).clickable(onClick = onClipboard))
         }
     }
 }

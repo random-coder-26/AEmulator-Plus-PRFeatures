@@ -1,6 +1,8 @@
 /* AEmulator Plus, 2026-12-05: where the host camera works, and which HAL build each firmware gets. GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.core
 
+import java.io.File
+
 /**
  * The host camera (CAM2 passthrough, see native/camerahal/README.md) per engine and Android version.
  *  - universal engine (qemu): HAL1 `camera.oem.so` (built as camera.aemu_host.so, installed under HalNames.CAMERA), Android 4.0 - 7.1 (API 14-25)
@@ -108,6 +110,25 @@ object CameraSupport {
         api >= GINGERBREAD_MIN_API -> "engines/common/libcamera.aemu.so"
         api == FROYO_API -> "engines/common/libcamera.aemu22.so"
         else -> "engines/common/libcamera.aemu21.so"
+    }
+
+    /**
+     * The symbols the firmware's camera libraries in [libDir] import from its own libcamera.so [stock] that [replacement]
+     * does not export: with any of them missing, the replacement makes mediaserver and system_server die at link time
+     * (Samsung GT-P1000 2.3: android::getCamSensorBackType() from libseccameraadaptor.so). A symbol that another
+     * DT_NEEDED library of the importer provides is not missing. Empty when [stock] cannot be read.
+     */
+    fun missingSymbols(libDir: File, stock: File, replacement: File): Set<String> {
+        val had = ElfPatch.dynSyms32(stock)?.defined ?: return emptySet()
+        val has = ElfPatch.dynSyms32(replacement)?.defined.orEmpty()
+        return listOf("libcameraservice.so", "libseccameraadaptor.so").flatMapTo(sortedSetOf<String>()) { name ->
+            val lib = File(libDir, name)
+            val wanted = ElfPatch.dynSyms32(lib)?.undefined.orEmpty().filter { it in had && it !in has }
+            if (wanted.isEmpty()) return@flatMapTo emptyList()
+            val elsewhere = ElfPatch.needed32(lib).orEmpty().filter { it != "libcamera.so" }
+                .flatMapTo(HashSet()) { ElfPatch.dynSyms32(File(libDir, it))?.defined.orEmpty() }
+            wanted.filter { it !in elsewhere }
+        }
     }
 
     /** 2.0 - 2.2: the firmware's CameraService must call the C symbol openCameraHardware; 2.3: it must not (HAL_openCameraHardware) */

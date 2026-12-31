@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">დაყენება…</string>
     <string name="vs_recovery_failed">ეს recovery-ს გამოსახულება არ არის</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">დელტა OTA გამოსახულების დაყენება ამ სისტემურ გამოსახულებაზე</string>
-    <string name="vs_ota_sub">ინკრემენტული განახლების zip. მისი მეტამონაცემები მოწმდება ამ სისტემის build.prop-თან ყველაფრის შეცვლამდე.</string>
     <string name="vs_ota_button">დაყენება…</string>
     <string name="vs_ota_checking">OTA მოწმდება…</string>
     <string name="vs_ota_confirm_title">დაყენდეს ეს OTA?</string>

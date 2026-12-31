@@ -172,8 +172,6 @@
     <string name="vs_recovery_install">Установить…</string>
     <string name="vs_recovery_failed">Это не образ recovery</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Установить дельта-OTA поверх этого образа системы</string>
-    <string name="vs_ota_sub">Инкрементальный zip-архив обновления. Перед любыми изменениями его метаданные сверяются с build.prop этой системы.</string>
     <string name="vs_ota_button">Установить…</string>
     <string name="vs_ota_checking">Проверка OTA…</string>
     <string name="vs_ota_confirm_title">Установить это OTA?</string>

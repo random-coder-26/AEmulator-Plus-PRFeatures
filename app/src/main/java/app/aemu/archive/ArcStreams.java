@@ -121,7 +121,7 @@ public final class ArcStreams {
             } catch (UnsatisfiedLinkError e) { /* fall through to Java */ }
         }
         try (InputStream s = javaStream(codec, new ByteArrayInputStream(data, off, len))) {
-            return s.readAllBytes();
+            return app.aemu.core.Streams.readAll(s);
         }
     }
 
@@ -135,7 +135,7 @@ public final class ArcStreams {
             } catch (UnsatisfiedLinkError e) { /* fall through to Java */ }
         }
         try (InputStream s = new BlockLZ4CompressorInputStream(new ByteArrayInputStream(data, off, len))) {
-            return s.readAllBytes();
+            return app.aemu.core.Streams.readAll(s);
         }
     }
 

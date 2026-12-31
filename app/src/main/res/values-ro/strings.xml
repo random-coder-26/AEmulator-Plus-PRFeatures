@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">Instalează…</string>
     <string name="vs_recovery_failed">Nu este o imagine de recovery</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Instalează o imagine OTA delta peste această imagine de sistem</string>
-    <string name="vs_ota_sub">Un zip de actualizare incrementală. Metadatele sale sunt verificate cu build.prop al acestui sistem înainte de orice modificare.</string>
     <string name="vs_ota_button">Instalează…</string>
     <string name="vs_ota_checking">Se verifică OTA…</string>
     <string name="vs_ota_confirm_title">Instalezi acest OTA?</string>

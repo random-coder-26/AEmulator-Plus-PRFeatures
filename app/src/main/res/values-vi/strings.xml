@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">Đã lưu nhật ký: %1$s</string>
     <string name="m_save_logs_fail">Không thể lưu nhật ký: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Cài ảnh OTA delta lên ảnh hệ thống này</string>
-    <string name="vs_ota_sub">Một tệp zip cập nhật gia tăng. Siêu dữ liệu của nó được đối chiếu với build.prop của hệ thống này trước khi thay đổi bất cứ thứ gì.</string>
     <string name="vs_ota_button">Cài đặt…</string>
     <string name="vs_ota_checking">Đang kiểm tra OTA…</string>
     <string name="vs_ota_confirm_title">Cài OTA này?</string>

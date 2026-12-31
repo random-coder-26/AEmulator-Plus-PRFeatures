@@ -1,0 +1,41 @@
+# AEmulator Plus: setsockopt(SOL_SOCKET, SO_MARK) is accepted instead of answering ENOPROTOOPT (Android 5.0+ netd: no TCP connection without it)
+diff --git a/linux-user/generic/sockbits.h b/linux-user/generic/sockbits.h
+--- a/linux-user/generic/sockbits.h
++++ b/linux-user/generic/sockbits.h
+@@ -56,6 +56,12 @@
+ 
+ #define TARGET_SO_PEERSEC              31
+ 
++/*
++ * Network mark. Defined only for sparc, alpha and hppa in the tree (a different
++ * number there); the generic list, which ARM takes, has none.
++ */
++#define TARGET_SO_MARK                 36
++
+ #define TARGET_SO_PROTOCOL             38
+ #define TARGET_SO_DOMAIN               39
+ #endif
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -2467,6 +2467,20 @@
+         case TARGET_SO_RCVLOWAT:
+ 		optname = SO_RCVLOWAT;
+ 		break;
++        case TARGET_SO_MARK:
++            /*
++             * AEmulator Plus: accept the network mark without asking the host.
++             * Android 5.0+ netd (fwmarkd) sets SO_MARK on every socket a program
++             * connects and passes the error back, so ENOPROTOOPT here meant that
++             * no TCP connection was ever made (DNS, which skips fwmarkd, still
++             * worked). The host would refuse as well (CAP_NET_ADMIN), and a mark
++             * it did accept would pick a routing table the guest's traffic does
++             * not use: all of it already leaves through the phone's one network.
++             */
++            if (optlen < sizeof(uint32_t)) {
++                return -TARGET_EINVAL;
++            }
++            return 0;
+         default:
+             goto unimplemented;
+         }

@@ -98,7 +98,11 @@ object DeltaOta {
         val partial: Boolean = false,
         /** Set for an A/B OTA (payload.bin): what it updates and what the VM lacks to apply it. */
         internal val payload: PayloadInfo? = null,
+        /** The person flashes another system over this one: no build, device or date check. */
+        internal val replace: Boolean = false,
     ) : AutoCloseable {
+        /** With [replace]: start with empty data instead of keeping the apps and data. */
+        @Volatile var wipeData = false
         /** The partitions of this VM whose old image has to come from the firmware the VM was imported from (see [base]). */
         val needsBase: List<String> get() = payload?.needsBase.orEmpty()
         /** The full firmware of the build the VM was imported from (an OTA zip, payload.bin or an image archive); set when [needsBase] is not empty. */
@@ -151,6 +155,18 @@ object DeltaOta {
             tmp.delete()
             throw t
         }
+    }
+
+    /**
+     * [file] is a whole system (custom ROM, stock firmware) to put in place of this VM's, whatever it holds now.
+     * The file is moved into the [Prepared], which deletes it on close.
+     */
+    fun prepareReplace(ctx: Context, id: String, file: File): Prepared {
+        val paths = VmPaths(ctx, id)
+        checkTree(paths)
+        val props = readBuildProp(paths)
+        val now = props["ro.build.fingerprint"] ?: props["ro.build.display.id"] ?: "unknown build"
+        return Prepared(file, OtaMetadata(emptyList(), null, emptyList(), null), now, file.name, replace = true)
     }
 
     /**
@@ -1935,6 +1951,9 @@ object DeltaOta {
     /** What a full OTA leaves as the VM has it: its data, the memory card, the device nodes (everything else in the tree is the firmware). */
     private val KEEP_IN_ROOT = setOf("data", "cache", "dev", "proc", "sys", "mnt", "storage", "sdcard", "dhd.owners", "dhd.owners.seeded")
 
+    /** What a clean flash takes from the new firmware instead of keeping: the data and the ownership records of its files. */
+    private val WIPED = setOf("data", "cache", "dhd.owners", "dhd.owners.seeded")
+
     /** The files of the VM folder that describe the firmware (kept settings flags such as "glmode" are not among them). */
     private fun firmwareFiles(): List<String> =
         listOf("boot.img", "recovery", "props.base", "boot-rootfs.sqfs", StockImage.NAME, SquashLayout.NAME) + SystemLayout.ALL_NAMES
@@ -1969,7 +1988,7 @@ object DeltaOta {
                 }
             }
             // the tree
-            val names = (paths.root.list().orEmpty().toSet() + scratch.root.list().orEmpty().toSet()) - KEEP_IN_ROOT
+            val names = (paths.root.list().orEmpty().toSet() + scratch.root.list().orEmpty().toSet()) - (if (prep.wipeData) KEEP_IN_ROOT - WIPED else KEEP_IN_ROOT)
             val treeAside = File(aside, "root").apply { mkdirs() }
             for (n in names.sorted()) swap(File(scratch.root, n), File(paths.root, n), File(treeAside, n))
             // the firmware files of the VM folder
@@ -2006,7 +2025,7 @@ object DeltaOta {
         val old = ImageStore.get(ctx, id) ?: throw OtaException("this VM no longer exists", R.string.ota_this_vm_no_longer_exists)
         val paths = VmPaths(ctx, id)
         checkTree(paths)
-        verifyBuild(readBuildProp(paths), prep.meta)
+        if (!prep.replace) verifyBuild(readBuildProp(paths), prep.meta)
         if (prep.meta.full) return installFull(ctx, id, prep, old, paths, progress)
 
         val staging = File(paths.dir, "ota-staging")

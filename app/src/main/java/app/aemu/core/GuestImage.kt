@@ -24,7 +24,9 @@ data class VmSettings(
     /** ART (5.0+): compile apps fully to machine code at install/first boot; off = interpret-only, fast first boot */
     val fullDexopt: Boolean = false,
     /** частота развёртки гостя, Гц */
-    val fbHz: Int = 60,
+    val fbHz: Int = RefreshRate.HOST,
+    /** VSync: hold the guest to one frame per refresh. Only Android 4.0 and older can be switched off; 4.1+ schedules its own. */
+    val vsync: Boolean = true,
     /** касаний в секунду, которые шлём гостю */
     val touchHz: Int = 60,
     /** HTTP/HTTPS-прокси с современным TLS для старых браузеров */
@@ -93,6 +95,10 @@ data class VmSettings(
     val keepScreenOn: Boolean = true,
     /** the guest phone's notification LED drawn above its screen (0.0.0.3) */
     val showLed: Boolean = true,
+    /** Performance overlay: a [PerfMode] id, or "default" to follow the app-wide setting. */
+    val perfOverlay: String = "default",
+    /** what [PerfMode.MANUAL] shows, see [PerfItem.encode] */
+    val perfItems: String = PerfItem.encode(PerfItem.ALL),
     val vibration: Boolean = true,
     val hostBattery: Boolean = true,
     val folderShare: Boolean = false,
@@ -201,6 +207,13 @@ data class VmSettings(
      * ([GuestArch.ARM_A32_JIT]) instead of libqemu_arm.so. On by default since 2026-12-22; applies at the next start.
      */
     val a32Jit: Boolean = true,
+    /**
+     * Added 2026-12-28: run the programs of an x86 / x86-64 firmware on the native engine with the experimental x86 JIT
+     * ([GuestArch.X86_JIT32] / [GuestArch.X86_JIT64]) instead of QEMU's translator. On by default since 2026-12-31; applies at the next start.
+     */
+    val x86Jit: Boolean = true,
+    /** the universal engine's translator with a32jit / x86jit as its CPU core (see [engineTranslator]); on by default since 2026-12-31 */
+    val engineJit: Boolean = true,
     /** IMEI reported by the fake modem; blank = default sample IMEI */
     val imei: String = "",
     /** ro.serialno / ro.boot.serialno reported to the guest; blank = default sample serial */
@@ -327,7 +340,7 @@ data class VmSettings(
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("width", width).put("height", height).put("density", density)
-        .put("gpu", gpu).put("hwui", hwui).put("jit", jit).put("fullDexopt", fullDexopt).put("fbHz", fbHz)
+        .put("gpu", gpu).put("hwui", hwui).put("jit", jit).put("fullDexopt", fullDexopt).put("fbHz", fbHz).put("vsync", vsync)
         .put("touchHz", touchHz).put("netProxy", netProxy).put("netDebug", netDebug).put("vpn", vpn).put("socks", socks).put("socksHost", socksHost).put("socksPort", socksPort).put("socksUser", socksUser).put("socksPass", socksPass).put("proxyType", proxyType).put("adbNet", adbNet).put("lowRam", lowRam).put("memoryMode", memoryMode).put("selinuxMode", selinuxMode)
         .put("showFrame", showFrame).put("showNavBar", showNavBar)
         .put("hideMenuButton", hideMenuButton)
@@ -338,7 +351,7 @@ data class VmSettings(
         .put("dexEmulation", dexEmulation).put("dexConnected", dexConnected).put("dexConnectionType", dexConnectionType)
         .put("desktopModeEmulation", desktopModeEmulation).put("desktopModeEnabled", desktopModeEnabled)
         .put("mouse", mouse).put("keyboard", keyboard).put("keypad", keypad).put("spen", spen).put("xperiaPlay", xperiaPlay).put("gamepad", gamepad)
-        .put("keepScreenOn", keepScreenOn).put("showLed", showLed).put("translate32", translate32).put("a32Jit", a32Jit).put("mtMode", mtMode).put("legacyEngine", legacyEngine)
+        .put("keepScreenOn", keepScreenOn).put("showLed", showLed).put("perfOverlay", perfOverlay).put("perfItems", perfItems).put("translate32", translate32).put("a32Jit", a32Jit).put("x86Jit", x86Jit).put("engineJit", engineJit).put("jitDefaultsOn", true).put("mtMode", mtMode).put("legacyEngine", legacyEngine)
         .put("vibration", vibration)
         .put("hostBattery", hostBattery)
         .put("folderShare", folderShare)
@@ -595,6 +608,7 @@ data class VmSettings(
                 jit = o.optBoolean("jit", d.jit),
                 fullDexopt = o.optBoolean("fullDexopt", d.fullDexopt),
                 fbHz = o.optInt("fbHz", d.fbHz),
+                vsync = o.optBoolean("vsync", d.vsync),
                 touchHz = o.optInt("touchHz", d.touchHz),
                 netProxy = o.optBoolean("netProxy", d.netProxy),
                 netDebug = o.optBoolean("netDebug", d.netDebug),
@@ -632,6 +646,8 @@ data class VmSettings(
                 gamepad = o.optBoolean("gamepad", false),
                 keepScreenOn = o.optBoolean("keepScreenOn", d.keepScreenOn),
                 showLed = o.optBoolean("showLed", d.showLed),
+                perfOverlay = o.optString("perfOverlay", d.perfOverlay),
+                perfItems = o.optString("perfItems", d.perfItems),
                 vibration = o.optBoolean("vibration", d.vibration),
                 hostBattery = o.optBoolean("hostBattery", d.hostBattery),
                 folderShare = o.optBoolean("folderShare", d.folderShare),
@@ -685,7 +701,11 @@ data class VmSettings(
                 hdr = HdrSupport.parse(o.optString("hdr", ""))?.id ?: "",
                 radio = o.optBoolean("radio", true),
                 translate32 = o.optBoolean("translate32", true),
-                a32Jit = o.optBoolean("a32Jit", true),
+                // a save from before the JITs became the default ("jitDefaultsOn" missing) is switched on once, whatever it stored;
+                // from then on the stored choice counts, so turning a JIT off sticks
+                a32Jit = !o.optBoolean("jitDefaultsOn") || o.optBoolean("a32Jit", true),
+                x86Jit = !o.optBoolean("jitDefaultsOn") || o.optBoolean("x86Jit", true),
+                engineJit = !o.optBoolean("jitDefaultsOn") || o.optBoolean("engineJit", true),
                 imei = o.optString("imei", ""),
                 serial = cleanSerial(o.optString("serial", "")),
                 bootProps = cleanBootProps(o.optString("bootProps", "")),
@@ -863,26 +883,40 @@ data class GuestImage(
     /** Export-author note: consumed only after a reported, stable normal boot. */
     val oneTimeNote: String = "",
 ) {
-    val displayVersion: String get() = (if (CastOs.isSkin(skin) || UbuntuTouch.isSkin(skin)) skin else "Android $release (API $api)") + if (buildId.isNotBlank()) " (Build $buildId)" else ""
+    val displayVersion: String get() = (if (WindowsPhone.isSkin(skin) || CastOs.isSkin(skin) || UbuntuTouch.isSkin(skin) || Tizen.isSkin(skin)) skin else "Android $release (API $api)") + if (buildId.isNotBlank()) " (Build $buildId)" else ""
 
     /** True when the guest runs without any sensors (the user's choice, else automatic; see [SensorHalApi.sensorsOff]). */
     val sensorsOff: Boolean get() = sensorsOff(settings)
     fun sensorsOff(s: VmSettings): Boolean = SensorHalApi.sensorsOff(s.disableSensors, api, skin, brand, model)
 
+    /**
+     * A 32-bit-only ARM firmware of 5.0 - 7.1 on the native engine. Translator, runner and binder are the native engine's; the guest
+     * HALs stay the pre-Treble 32-bit set (engines/kk), which this firmware's hw_get_module finds in system/lib/hw.
+     */
+    val preTrebleNative: Boolean get() = engine == Engine.N64 && arch == GuestArch.ARM && api in 21..25 && abi.startsWith("armeabi")
+
+    /** KaiOS, Firefox OS, CastOS, Ubuntu Touch: no Android framework, boot paths of their own that 5.0 - 7.1 leave on the universal engine */
+    private val ownBootPath: Boolean get() = KaiOs.isSkin(skin) || FirefoxOs.isSkin(skin) || CastOs.isSkin(skin) || UbuntuTouch.isSkin(skin) || Tizen.isSkin(skin)
+
+    /** whose guest files and HAL host services this image uses (not who translates it: see [engine]) */
+    val halEngine: Engine get() = if (preTrebleNative) Engine.KK else engine
+
     /** Движок с учётом выбора пользователя. */
-    fun effective(binder64: Boolean = false): GuestImage = copy(engine = when {
+    fun effective(binder64: Boolean = false): GuestImage = if (WindowsPhone.isSkin(skin)) copy(settings = WindowsPhone.settings(settings)) else HostAbi.adaptSettings(settings).let { st -> copy(settings = st, engine = when {
         // x86-32 up to 7.x: the universal engine has a translator for it (libqemu_aemuplus_x86.so); no 2.x fallback
         arch == GuestArch.X86 && api < GuestArch.X86.n64MinApi -> Engine.KK
         // Added for AEmulator Plus (2026-11-04): x86-32 from 8.0 and x86-64 (5.0+) run on the native engine, whose runner starts
         // libqemu_i386.so / libqemu_x86_64.so for the firmware's programs the way it starts libqemu_arm.so for a 32-bit ARM one
+        // (a 32-bit phone has neither: HostAbi.unsupported says so when the VM is started)
         arch.foreign -> Engine.N64
         abi == "arm64-v8a" -> Engine.N64
-        settings.legacyEngine && api < 14 -> Engine.GB
-        // a 32-bit firmware of 8.0+, or an older one built for the 64-bit binder structs (Android Things 1.0, ...): the
+        st.legacyEngine && api < 14 -> Engine.GB
+        // a 32-bit firmware of 5.0+ (5.0 - 7.1: see [preTrebleNative]), or an older one built for the 64-bit binder structs (Android Things 1.0, ...): the
         // universal engine's binder daemon speaks protocol 7 only
-        settings.translate32 && (api >= 26 || binder64) && abi.startsWith("armeabi") -> Engine.N64
+        // (Added 2026-12-30: on a 32-bit phone st.translate32 is always on: there is nothing to translate, the native engine runs the programs itself)
+        st.translate32 && (api >= 26 || binder64 || api >= 21 && !ownBootPath) && abi.startsWith("armeabi") -> Engine.N64
         else -> Engine.KK
-    })
+    }) }
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("name", name).put("release", release).put("api", api)

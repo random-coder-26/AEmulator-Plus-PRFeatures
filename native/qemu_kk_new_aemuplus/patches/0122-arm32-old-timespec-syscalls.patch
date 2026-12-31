@@ -1,0 +1,153 @@
+arm32: pass 32-bit timespecs to the old timed syscalls
+
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -802,6 +802,148 @@
+ safe_syscall5(int, mq_timedreceive, int, mqdes, char *, msg_ptr,
+               size_t, len, unsigned *, prio, const struct timespec *, timeout)
+ #endif
++#if HOST_LONG_BITS == 32 && defined(__NR_futex_time64)
++/*
++ * musl's struct timespec has a 64-bit tv_sec, but the syscalls above are the
++ * old ones, which read two 32-bit words: without conversion the nanoseconds
++ * are lost and sub-second waits return at once.
++ */
++struct host_timespec32 {
++    int32_t tv_sec;
++    int32_t tv_nsec;
++};
++
++static inline struct timespec *ts_to32(const struct timespec *in,
++                                       struct host_timespec32 *out)
++{
++    if (!in) {
++        return NULL;
++    }
++    out->tv_sec = in->tv_sec > INT32_MAX ? INT32_MAX : in->tv_sec;
++    out->tv_nsec = in->tv_nsec;
++    return (struct timespec *)out;
++}
++
++static inline void ts_from32(struct timespec *out,
++                             const struct host_timespec32 *in)
++{
++    out->tv_sec = in->tv_sec;
++    out->tv_nsec = in->tv_nsec;
++}
++
++#if defined(TARGET_NR_select) || defined(TARGET_NR__newselect) || \
++    defined(TARGET_NR_pselect6) || defined(TARGET_NR_pselect6_time64)
++static inline int pselect6_32(int n, fd_set *r, fd_set *w, fd_set *e,
++                              struct timespec *ts, void *sig)
++{
++    struct host_timespec32 t;
++    int ret = safe_pselect6(n, r, w, e, ts_to32(ts, &t), sig);
++
++    if (ts) {
++        ts_from32(ts, &t); /* the kernel stores the time left */
++    }
++    return ret;
++}
++#define safe_pselect6 pselect6_32
++#endif
++
++#if defined(TARGET_NR_ppoll) || defined(TARGET_NR_ppoll_time64)
++static inline int ppoll_32(struct pollfd *fds, unsigned int n,
++                           struct timespec *ts, const sigset_t *mask,
++                           size_t size)
++{
++    struct host_timespec32 t;
++    int ret = safe_ppoll(fds, n, ts_to32(ts, &t), mask, size);
++
++    if (ts) {
++        ts_from32(ts, &t);
++    }
++    return ret;
++}
++#define safe_ppoll ppoll_32
++#endif
++
++#if defined(TARGET_NR_rt_sigtimedwait) || defined(TARGET_NR_rt_sigtimedwait_time64)
++static inline int sigtimedwait_32(const sigset_t *set, siginfo_t *info,
++                                  const struct timespec *ts, size_t size)
++{
++    struct host_timespec32 t;
++
++    return safe_rt_sigtimedwait(set, info, ts_to32(ts, &t), size);
++}
++#define safe_rt_sigtimedwait sigtimedwait_32
++#endif
++
++#if defined(TARGET_NR_nanosleep)
++static inline int nanosleep_32(const struct timespec *req,
++                               struct timespec *rem)
++{
++    struct host_timespec32 t, left = { 0, 0 };
++    int ret = safe_nanosleep(ts_to32(req, &t),
++                             rem ? (struct timespec *)&left : NULL);
++
++    if (rem && ret == -1 && errno == EINTR) {
++        ts_from32(rem, &left);
++    }
++    return ret;
++}
++#define safe_nanosleep nanosleep_32
++#endif
++
++#if defined(TARGET_NR_clock_nanosleep) || \
++    defined(TARGET_NR_clock_nanosleep_time64)
++static inline int clock_nanosleep_32(clockid_t clock, int flags,
++                                     const struct timespec *req,
++                                     struct timespec *rem)
++{
++    struct host_timespec32 t, left = { 0, 0 };
++    int ret = safe_clock_nanosleep(clock, flags, ts_to32(req, &t),
++                                   rem ? (struct timespec *)&left : NULL);
++
++    if (rem && ret == -1 && errno == EINTR) {
++        ts_from32(rem, &left);
++    }
++    return ret;
++}
++#define safe_clock_nanosleep clock_nanosleep_32
++#endif
++
++#ifdef __NR_semtimedop
++static inline int semtimedop_32(int id, struct sembuf *ops, unsigned n,
++                                const struct timespec *ts)
++{
++    struct host_timespec32 t;
++
++    return safe_semtimedop(id, ops, n, ts_to32(ts, &t));
++}
++#define safe_semtimedop semtimedop_32
++#endif
++
++#if defined(TARGET_NR_mq_timedsend) || \
++    defined(TARGET_NR_mq_timedsend_time64)
++static inline int mq_timedsend_32(int q, const char *msg, size_t len,
++                                  unsigned prio, const struct timespec *ts)
++{
++    struct host_timespec32 t;
++
++    return safe_mq_timedsend(q, msg, len, prio, ts_to32(ts, &t));
++}
++#define safe_mq_timedsend mq_timedsend_32
++#endif
++
++#if defined(TARGET_NR_mq_timedreceive) || \
++    defined(TARGET_NR_mq_timedreceive_time64)
++static inline int mq_timedreceive_32(int q, char *msg, size_t len,
++                                     unsigned *prio, const struct timespec *ts)
++{
++    struct host_timespec32 t;
++
++    return safe_mq_timedreceive(q, msg, len, prio, ts_to32(ts, &t));
++}
++#define safe_mq_timedreceive mq_timedreceive_32
++#endif
++#endif /* 32-bit host with 64-bit time_t */
++
+ #if defined(TARGET_NR_copy_file_range) && defined(__NR_copy_file_range)
+ safe_syscall6(ssize_t, copy_file_range, int, infd, loff_t *, pinoff,
+               int, outfd, loff_t *, poutoff, size_t, length,

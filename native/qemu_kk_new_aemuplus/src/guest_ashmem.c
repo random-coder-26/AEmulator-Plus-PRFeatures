@@ -88,6 +88,8 @@
  * поэтому оно должно быть приметным и не меняться.
  */
 #define GUEST_ASHMEM_TAG "guest-ashmem"
+/* Name of the unlinked file that stands for a region on a host without memfd_create (Linux < 3.17) */
+#define GUEST_ASHMEM_FILE "/." GUEST_ASHMEM_TAG "."
 
 /* musl этих имён не объявляет, а заголовков ядра в сборке нет. */
 #ifndef MFD_ALLOW_SEALING
@@ -188,7 +190,8 @@ static int is_ours(int fd)
         return 0;
     }
     target[n] = '\0';
-    return strstr(target, "memfd:" GUEST_ASHMEM_TAG) != NULL;
+    return strstr(target, "memfd:" GUEST_ASHMEM_TAG) != NULL ||
+           strstr(target, GUEST_ASHMEM_FILE) != NULL;
 }
 
 /*
@@ -243,6 +246,41 @@ static int seal_readonly(int fd)
     return -1;
 }
 
+/*
+ * Added for AEmulator Plus (2026-12-30): host kernels older than 3.17 (e.g. 3.4 on the Galaxy S5 mini) have no memfd_create, so
+ * every open of /dev/ashmem failed and Android 1.0's Dalvik could not create its heap ("Can't create VM heap").
+ * The region is then an unlinked file: it can be sized, mapped shared or private and passed over a socket like a
+ * memfd, and it goes away with its last descriptor. No seals: read-only is kept by the mask in regs[].
+ * The directory is GUEST_ASHMEM_DIR, else the one that holds the binder socket (the VM's run directory).
+ */
+static int file_region(void)
+{
+    const char *dir = getenv("GUEST_ASHMEM_DIR");
+    const char *sock = getenv("GUEST_BINDER");
+    char path[PATH_MAX];
+    int len, fd;
+
+    if (dir && *dir) {
+        len = strlen(dir);
+    } else if (sock && strrchr(sock, '/')) {
+        dir = sock;
+        len = strrchr(sock, '/') - sock;
+    } else {
+        errno = ENOSYS;
+        return -1;
+    }
+    if (snprintf(path, sizeof path, "%.*s" GUEST_ASHMEM_FILE "XXXXXX",
+                 len, dir) >= (int)sizeof path) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    fd = mkstemp(path);
+    if (fd >= 0) {
+        unlink(path);
+    }
+    return fd;
+}
+
 int guest_ashmem_try_open(const char *path, int *fd)
 {
     if (!path || strcmp(path, "/dev/ashmem") != 0) {
@@ -267,6 +305,12 @@ int guest_ashmem_try_open(const char *path, int *fd)
     if (mfd < 0) {
         /* Старое ядро без печатей — лучше область без них, чем отказ. */
         mfd = memfd_create(GUEST_ASHMEM_TAG, 0);
+    }
+    if (mfd < 0 && errno == ENOSYS) {
+        mfd = file_region();
+        if (mfd < 0) {
+            alog("no memfd_create and no file region: %s", strerror(errno));
+        }
     }
     if (mfd < 0) {
         *fd = -1;

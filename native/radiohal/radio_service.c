@@ -8,6 +8,8 @@
 #define D_SEC "vendor.samsung.hardware.radio.secbridge@1.0::ISecBridge"
 #define D_BASE "android.hidl.base@1.0::IBase"
 #define D_MTK "vendor.mediatek.hardware.radio_ex@1.0::IMtkRadio"
+/* Samsung's extension. Its RIL waits for it before it connects to IRadio, so without it telephony never comes up (SM-A013M). */
+#define D_SEH "vendor.samsung.hardware.radio@2.0::ISehRadio"
 #define TOK_RESP "android.hardware.radio@1.0::IRadioResponse"
 #define TOK_RESP_11 "android.hardware.radio@1.1::IRadioResponse"
 #define TOK_RESP_12 "android.hardware.radio@1.2::IRadioResponse"
@@ -27,7 +29,9 @@
 #define NODE_CONFIG 3
 #define NODE_MTK 4
 #define NODE_MTK_IMS 5
-static u8 g_nodes[6];
+#define NODE_SEH 6
+#define NODE_SEH_SLOT2 7
+static u8 g_nodes[8];
 /* Added for AEmulator Plus (2026-12-07): dual SIM. The service runs once per SIM slot: "aemu-radio" (slot1, the default) and
  * "aemu-radio2" (started with the argument 2: registers IRadio/slot2, reads aemu-radio2.conf, talks on /dev/socket/aemu-radio2). */
 static int g_slot;
@@ -520,19 +524,20 @@ static void ibase(int kind, u32 code, int oneway) {
     const char *desc = config ? D_CONFIG_11 : kind == NODE_RADIO ? (modern ? D_RADIO_14 : D_RADIO) : D_SEC;
     const char *const chain[] = { desc, D_BASE };
     struct pb p;
-    if (kind == NODE_MTK || kind == NODE_MTK_IMS) {
-        static const char *const chain_mtk[] = { D_MTK, D_BASE };
+    if (kind == NODE_MTK || kind == NODE_MTK_IMS || kind == NODE_SEH || kind == NODE_SEH_SLOT2) {
+        const char *ext = kind == NODE_SEH || kind == NODE_SEH_SLOT2 ? D_SEH : D_MTK;
+        const char *const chain_ext[] = { ext, D_BASE };
         if (code == IB_CHAIN) {
             pb_init(&p, 512, 8);
             pb_i32(&p, 0);
-            pb_string_vec(&p, chain_mtk, 2);
+            pb_string_vec(&p, chain_ext, 2);
             send_txn(BC_REPLY, 0, 0, 0, &p);
             return;
         }
         if (code == IB_DESCRIPTOR) {
             pb_init(&p, 256, 4);
             pb_i32(&p, 0);
-            pb_string(&p, D_MTK);
+            pb_string(&p, ext);
             send_txn(BC_REPLY, 0, 0, 0, &p);
             return;
         }
@@ -687,10 +692,10 @@ static void handle_txn(const struct btd *tr) {
         if (!oneway) reply_status(UNKNOWN_TRANSACTION);
     } else if (tr->code >= 0x0f000000u) {
         ibase(kind, tr->code, oneway);
-    } else if (kind == NODE_MTK || kind == NODE_MTK_IMS) {
+    } else if (kind == NODE_MTK || kind == NODE_MTK_IMS || kind == NODE_SEH || kind == NODE_SEH_SLOT2) {
         /* MediaTek extension: accept setResponseFunctions{Mtk,Ims} and keep no callbacks. Without this service
          * HwMtkRIL.getMtkRadioProxy posts EVENT_RADIO_PROXY_DEAD to itself and the RIL resets forever.
-         * Vendor requests (one-way) are dropped. */
+         * Vendor requests (one-way) are dropped. Samsung's ISehRadio is served the same way. */
         if (!oneway) reply_ok_empty();
     } else if (kind == NODE_CONFIG && tr->code >= 1 && tr->code <= 7) {
         on_config_request(tr->code, (const u8 *)(uptr)tr->buffer, (u32)tr->data_size, &r);
@@ -908,6 +913,10 @@ int main(int argc, char **argv, char **envp) {
     /* MediaTek firmware: hwservicemanager refuses these where the manifest does not list them, which is harmless */
     if (register_retry(NODE_MTK, g_slot ? "mtk_slot2" : "mtk_slot1", 1)) LOG(L_INFO, "registered %s", D_MTK);
     if (register_retry(NODE_MTK_IMS, g_slot ? "mtk_ims_slot2" : "mtk_ims_slot1", 1)) LOG(L_INFO, "registered %s (IMS)", D_MTK);
+    /* refused, like the MediaTek ones, by a firmware that does not declare it */
+    if (register_retry(NODE_SEH, g_slot_name, 1)) LOG(L_INFO, "registered %s/%s", D_SEH, g_slot_name);
+    /* A dual-SIM firmware waits for ISehRadio/slot2 even where the phone has one SIM here and no second instance runs */
+    if (g_slot == 0 && slot_count() < 2 && register_retry(NODE_SEH_SLOT2, "slot2", 1)) LOG(L_INFO, "registered %s/slot2", D_SEH);
     /* the radio config and the Samsung bridge are phone-wide: only the first instance registers them */
     if (g_slot == 0 && g_hidl14 && cfg_int("radio_config")) {
         if (register_retry(NODE_CONFIG, "default", 3)) LOG(L_INFO, "registered %s/default", D_CONFIG_11);

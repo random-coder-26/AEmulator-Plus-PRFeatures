@@ -34,3 +34,11 @@ Samsung's `libui` (`EGLDisplaySurface::mapFrameBuffer`, Android 1.5, e.g. GT-I57
 standard ones and gives up on the first failure, leaving the window without its magic word / size / base: SurfaceFlinger then crashed
 system_server (SIGSEGV, PC = 0) and zygote exited with it. `src/guest_fb.c` now answers `S3C_FB_VS_START` (0x4667), `S3C_FB_SET_VSYNC_INT`
 (0x40044735) and `S3C_FB_OSD_STOP` (0x46ca) next to the two it already answered. Needs a libqemu built from this `src/guest_fb.c`.
+
+## JIT builds (2026-12-31)
+
+`JIT=1 bash build_linuxaarch64_zig.sh` builds `libqemu_aemuplus_arm_jit.so` (a32jit, `../qemu_a32jit/jit`) and
+`libqemu_aemuplus_x86_jit.so` (x86jit, `../qemu_x86jit/jit`). The QEMU glue is `jit/arm.patch` / `jit/x86.patch`, applied after `patches/`.
+AArch64 hosts only. The app uses them when the image setting "Universal engine JIT" is on (off by default).
+`AEMU_JIT=0` runs TCG in the same binary; `AEMU_JIT_LOG=1` says whether the JIT is on (it needs `guest_base == 0`).
+Tested only under qemu-aarch64 on an x86 PC, not on a phone.

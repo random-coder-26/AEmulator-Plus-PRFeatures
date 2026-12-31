@@ -1,3 +1,4 @@
+/* Modified for AEmulator Plus, 2026-12-28: the "+" menu offers "Import from clipboard" in place of "New folder" (now in the top bar). */
 /* Modified for AEmulator Plus, 2026-11-04: thermal sensor entry moved from the library card menu to the runtime menu (VmActivity). */
 /* Modified for AEmulator Plus, 2026-11-01: folders (move-to-folder menu item, new-folder action). GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.ui
@@ -30,7 +31,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Inventory2
@@ -89,6 +90,7 @@ import app.aemu.core.GuestImage
 private fun skinColors(img: GuestImage): List<Color> {
     val skin = img.skin.lowercase()
     val s = (img.skin + " " + img.brand).lowercase()
+    platformTagColors(img.skin)?.let { return it }
     return when {
         // form factors first: their tag comes from the build characteristics, not from the maker
         skin == "wear" || skin.startsWith("wear ") -> listOf(Color(0xFFFFCA28), Color(0xFFC77800))      // Wear: gold
@@ -106,7 +108,7 @@ private fun skinColors(img: GuestImage): List<Color> {
         "funtouch" in s || "originos" in s || "vivo" in s -> listOf(Color(0xFF536DFE), Color(0xFF1A237E)) // vivo: indigo
         "flyme" in s || "meizu" in s -> listOf(Color(0xFF4FC3F7), Color(0xFF01579B))                      // Flyme: sky blue
         "cyanogen" in s || "lineage" in s -> listOf(Color(0xFF9CCC65), Color(0xFF33691E))                 // CyanogenMod / LineageOS: lime
-        "lg" in s -> listOf(Color(0xFFE5486B), Color(0xFF8E1F3E))
+        "optimus ui" in s || "lg" in s -> listOf(Color(0xFFE5486B), Color(0xFF8E1F3E))
         else -> listOf(Color(0xFF34C08E), Color(0xFF0B6E66))   // AOSP and the rest: Android green-teal
     }
 }
@@ -132,6 +134,8 @@ fun MachineCard(
     // expressive press: the card gives a little under the finger and springs back
     val scale by animateFloatAsState(if (pressed) 0.96f else 1f, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), label = "press")
     var menu by remember { mutableStateOf(false) }
+    var packDialog by remember { mutableStateOf(false) }
+    if (packDialog) SystemPackDialog(img) { packDialog = false }
     ElevatedCard(
         onClick = onStart,
         interactionSource = press,
@@ -156,6 +160,8 @@ fun MachineCard(
                         onClick = { menu = false; onNewMachine() })
                     if (onMoveToFolder != null) DropdownMenuItem(text = { Text(stringResource(R.string.folder_move)) }, leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) },
                         onClick = { menu = false; onMoveToFolder() })
+                    if (!active) DropdownMenuItem(text = { Text(stringResource(R.string.pack_menu)) },
+                        onClick = { menu = false; packDialog = true })
                     HorizontalDivider()
                     DropdownMenuItem(text = { Text(stringResource(R.string.reset_data)) }, leadingIcon = { Icon(Icons.Rounded.RestartAlt, null) },
                         onClick = { menu = false; onReset() })
@@ -193,9 +199,9 @@ fun MachineCard(
     }
 }
 
-/** "+": an M3 Expressive FAB menu — import a firmware file, open the firmware library, or make a folder. */
+/** "+": an M3 Expressive FAB menu — import a firmware file, open the catalog or the firmware library, or import a link from the clipboard. */
 @Composable
-fun HomeFab(expanded: Boolean, onToggle: (Boolean) -> Unit, onImport: () -> Unit, onCatalog: () -> Unit, onLibrary: () -> Unit, onNewFolder: () -> Unit) {
+fun HomeFab(expanded: Boolean, onToggle: (Boolean) -> Unit, onImport: () -> Unit, onCatalog: () -> Unit, onLibrary: () -> Unit, onClipboard: () -> Unit) {
     FloatingActionButtonMenu(
         expanded = expanded,
         button = {
@@ -211,8 +217,8 @@ fun HomeFab(expanded: Boolean, onToggle: (Boolean) -> Unit, onImport: () -> Unit
             text = { Text(stringResource(R.string.catalog_title)) })
         FloatingActionButtonMenuItem(onClick = { onToggle(false); onLibrary() }, icon = { Icon(Icons.Rounded.Inventory2, null) },
             text = { Text(stringResource(R.string.lib_title)) })
-        FloatingActionButtonMenuItem(onClick = { onToggle(false); onNewFolder() }, icon = { Icon(Icons.Rounded.CreateNewFolder, null) },
-            text = { Text(stringResource(R.string.folder_new)) })
+        FloatingActionButtonMenuItem(onClick = { onToggle(false); onClipboard() }, icon = { Icon(Icons.Rounded.ContentPaste, null) },
+            text = { Text(stringResource(R.string.clip_import)) })
     }
 }
 

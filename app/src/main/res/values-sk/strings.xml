@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Nainštalovať…</string>
     <string name="vs_recovery_failed">Toto nie je obraz recovery</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Nainštalovať delta OTA obraz na tento systémový obraz</string>
-    <string name="vs_ota_sub">Inkrementálny aktualizačný ZIP. Jeho metadáta sa pred akoukoľvek zmenou porovnajú s build.prop tohto systému.</string>
     <string name="vs_ota_button">Nainštalovať…</string>
     <string name="vs_ota_checking">Kontroluje sa OTA…</string>
     <string name="vs_ota_confirm_title">Nainštalovať túto OTA?</string>

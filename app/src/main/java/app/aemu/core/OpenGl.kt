@@ -43,8 +43,8 @@ object OpenGl {
 
     /** this ARM guest on a 32-bit engine draws through the open bridge (the x86 guest of the KK engine always does, see [EngineAssets.kkX86OpenBridge]) */
     fun arm(ctx: Context, img: GuestImage, dir: File): Boolean =
-        (img.engine == Engine.KK || img.engine == Engine.GB) && img.arch == GuestArch.ARM && img.api >= MIN_API &&
-            !LegacyFirmware.isPreRelease(img.release) && !File(dir, CLOSED).isFile && EngineAssets.exists(ctx, ARM32)
+        (img.halEngine == Engine.KK || img.halEngine == Engine.GB) && img.arch == GuestArch.ARM && img.api >= MIN_API &&
+            !LegacyFirmware.isPreRelease(img.release) && (img.preTrebleNative || HostAbi.is32BitOnly || !File(dir, CLOSED).isFile) && EngineAssets.exists(ctx, ARM32)
 
     /** any guest of the 32-bit engines that uses the open bridge */
     fun any(ctx: Context, img: GuestImage, dir: File): Boolean =
@@ -53,7 +53,14 @@ object OpenGl {
     /**
      * What egl.cfg says. The EGL of 2.0 - 4.0 (Loader.cpp) has two slots, "0 0 tag" the software one it insists on and "0 1 tag" the
      * hardware one; with the software slot left on libagl a program may be given a PixelFlinger config, so up to 4.0.4 the bridge is the
-     * only line (as the engine's own driver was). Later loaders take the last line, or the one with impl=1: both name the bridge.
+     * only driver (as the engine's own was). 4.0 names it in both slots: the GT-I9300's 4.0.4 libEGL, in eglTerminate on a
+     * display still referenced elsewhere, calls eglReleaseThread of the hardware slot without checking that it was loaded, and
+     * with "0 0" alone system_server jumped to address 0 (a restart on swipe to unlock). Later loaders take the last line, or
+     * the one with impl=1: both name the bridge.
      */
-    fun eglCfg(api: Int): String = if (api <= 15) "0 0 aemu\n" else "0 0 android\n0 1 aemu\n"
+    fun eglCfg(api: Int): String = when {
+        api < 14 -> "0 0 aemu\n"
+        api <= 15 -> "0 0 aemu\n0 1 aemu\n"
+        else -> "0 0 android\n0 1 aemu\n"
+    }
 }

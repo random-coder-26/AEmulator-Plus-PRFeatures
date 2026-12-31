@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">安裝…</string>
     <string name="vs_recovery_failed">不是 Recovery 映像檔</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">在此系統映像檔上安裝差異 OTA 映像檔</string>
-    <string name="vs_ota_sub">增量更新 ZIP。在變更任何內容之前，會先對照此系統的 build.prop 檢查其中繼資料。</string>
     <string name="vs_ota_button">安裝…</string>
     <string name="vs_ota_checking">正在檢查 OTA…</string>
     <string name="vs_ota_confirm_title">要安裝此 OTA 嗎？</string>

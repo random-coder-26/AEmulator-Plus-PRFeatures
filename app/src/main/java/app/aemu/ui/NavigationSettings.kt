@@ -31,6 +31,8 @@ internal fun NavButton.labelRes(): Int = when (this) {
     NavButton.SOFT_LEFT -> R.string.nav_soft_left
     NavButton.SOFT_RIGHT -> R.string.nav_soft_right
     NavButton.LOCK -> R.string.nav_lock
+    NavButton.BEZEL_CCW -> R.string.nav_bezel_ccw
+    NavButton.BEZEL_CW -> R.string.nav_bezel_cw
 }
 
 @Composable

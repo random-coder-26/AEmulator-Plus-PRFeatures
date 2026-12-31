@@ -83,7 +83,7 @@ class Lights(private val root: File, private val log: (String) -> Unit) {
     }
 
     private fun readHal() {
-        val fd = Os.open(fifo.absolutePath, OsConstants.O_RDWR or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(fifo.absolutePath, OsConstants.O_RDWR or Compat.O_CLOEXEC, 0)
         FileInputStream(fd).bufferedReader().use { r ->
             while (running) {
                 val line = runCatching { r.readLine() }.getOrNull() ?: break
@@ -98,7 +98,7 @@ class Lights(private val root: File, private val log: (String) -> Unit) {
     }
 
     private fun readSamsung(f: File) {
-        val fd = Os.open(f.absolutePath, OsConstants.O_RDWR or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(f.absolutePath, OsConstants.O_RDWR or Compat.O_CLOEXEC, 0)
         val buf = ByteArray(128)
         FileInputStream(fd).use { s ->
             while (running) {
@@ -128,7 +128,7 @@ class Lights(private val root: File, private val log: (String) -> Unit) {
     }
 
     private fun readSysfs(f: File) {
-        val fd = Os.open(f.absolutePath, OsConstants.O_RDWR or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(f.absolutePath, OsConstants.O_RDWR or Compat.O_CLOEXEC, 0)
         val buf = ByteArray(128)
         val name = f.name
         val parent = f.parentFile?.name ?: ""

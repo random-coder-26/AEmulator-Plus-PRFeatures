@@ -381,10 +381,37 @@ static ssize_t in_read(struct audio_stream_in *s, void *buffer, size_t bytes) {
 
 /* ---- device ----------------------------------------------------------------------------------------------- */
 static int dev_init_check(const struct audio_hw_device *d) { (void)d; return 0; }
-static int dev_set_voice_volume(struct audio_hw_device *d, float v) { (void)d; (void)v; return -K_ENOSYS; }
 static int dev_set_master_volume(struct audio_hw_device *d, float v) { (void)d; (void)v; return -K_ENOSYS; } /* software volume */
 static int dev_get_master_volume(struct audio_hw_device *d, float *v) { (void)d; (void)v; return -K_ENOSYS; }
-static int dev_set_mode(struct audio_hw_device *d, int mode) { (void)d; (void)mode; return 0; }
+/* Added for AEmulator Plus (2026-12-29): the voice-call state goes to the app on /dev/aemu_voice_ctl, see audio_hal.c (same lines). */
+#ifndef AEMU_VOICE_CTL_PATH
+#define AEMU_VOICE_CTL_PATH "/dev/aemu_voice_ctl"
+#endif
+static void voice_ctl(const char *tag, uint32_t val, int hex) {
+    char line[32];
+    int n = 0;
+    for (const char *t = tag; *t && n < 8; t++) line[n++] = *t;
+    line[n++] = ' ';
+    if (hex) {
+        for (int sh = 28; sh >= 0; sh -= 4) { uint32_t x = (val >> sh) & 0xf; line[n++] = (char)(x < 10 ? '0' + x : 'a' + (x - 10)); }
+    } else {
+        char tmp[10]; int k = 0;
+        do { tmp[k++] = (char)('0' + val % 10); val /= 10; } while (val && k < 10);
+        while (k) line[n++] = tmp[--k];
+    }
+    line[n++] = '\n';
+    int fd = open(AEMU_VOICE_CTL_PATH, 1 /* O_WRONLY */ | K_O_NONBLOCK | K_O_CLOEXEC);
+    if (fd < 0) return;
+    (void)write(fd, line, (unsigned long)n);
+    close(fd);
+}
+static int dev_set_voice_volume(struct audio_hw_device *d, float v) {
+    (void)d;
+    union { float f; uint32_t u; } b; b.f = v;
+    voice_ctl("voice", b.u, 1);
+    return 0;
+}
+static int dev_set_mode(struct audio_hw_device *d, int mode) { (void)d; voice_ctl("mode", (uint32_t)mode, 0); return 0; }
 static int dev_set_mic_mute(struct audio_hw_device *d, bool m) { ((struct aemu_dev *)d)->mic_mute = m ? 1 : 0; return 0; }
 static int dev_get_mic_mute(const struct audio_hw_device *d, bool *m) {
     if (!m) return -K_EINVAL;

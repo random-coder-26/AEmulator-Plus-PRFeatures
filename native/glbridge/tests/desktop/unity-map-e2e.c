@@ -91,6 +91,7 @@ int main(void) {
     setvbuf(stdout, 0, _IOLBF, 0);
     for (; tries < 50; tries++) { struct ts *T = ts_get(); if (T) break; usleep(100000); }
     if (tries == 50) { printf("no host\n"); return 2; }
+    if (ts_get()->caps & AEMU_CAP_ES2_HOST) { printf("unity dynamic buffers: skipped (the host has GLES 2.0 only: Unity gets no ES 3 context)\n"); return 0; }
     g_mem = calloc(1, (size_t)W * H * 4);
     g_buf.common.incRef = inc; g_buf.common.decRef = dec;
     g_buf.width = W; g_buf.height = H; g_buf.stride = W; g_buf.format = 1; g_buf.usage_deprecated = 0x933; g_buf.handle = g_mem;

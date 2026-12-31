@@ -202,8 +202,6 @@
     <string name="vs_recovery_install">Насб кардан…</string>
     <string name="vs_recovery_failed">Ин образи барқарорсозӣ нест</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Насби образи дельта-OTA болои ин образи система</string>
-    <string name="vs_ota_sub">Файли zip-и навсозии афзоишӣ. Пеш аз тағйир додани чизе, метамаълумоти он бо build.prop-и ин система санҷида мешавад.</string>
     <string name="vs_ota_button">Насб кардан…</string>
     <string name="vs_ota_checking">OTA санҷида истодааст…</string>
     <string name="vs_ota_confirm_title">Ин OTA насб карда шавад?</string>

@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Усталяваць…</string>
     <string name="vs_recovery_failed">Гэта не вобраз рэкаверы</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Усталяваць дэльта-OTA паверх гэтага вобраза сістэмы</string>
-    <string name="vs_ota_sub">Прырашчальны ZIP-архіў абнаўлення. Яго метаданыя правяраюцца па build.prop гэтай сістэмы, перш чым нешта зменіцца.</string>
     <string name="vs_ota_button">Усталяваць…</string>
     <string name="vs_ota_checking">Праверка OTA…</string>
     <string name="vs_ota_confirm_title">Усталяваць гэтае OTA?</string>

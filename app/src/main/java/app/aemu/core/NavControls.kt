@@ -11,11 +11,15 @@ enum class NavButton(val id: String, val scanCode: Int) {
     /** The two soft keys under the screen of a KaiOS phone (Linux KEY_... codes 357 and 358, SOFT_LEFT / SOFT_RIGHT in its keypad layout). */
     SOFT_LEFT("soft_left", 357), SOFT_RIGHT("soft_right", 358),
     /** Samsung's Lock key, see [LockKey]. Not a choice in the settings: [NavControls.withLockKey] adds it for firmware that has it. */
-    LOCK("lock", LockKey.SCAN);
+    LOCK("lock", LockKey.SCAN),
+    /** The rotating bezel of a Tizen watch, one detent a press ([InputService.rotate]); the scan codes are not Linux key codes. */
+    BEZEL_CCW("bezel_ccw", InputService.KEY_BEZEL_CCW), BEZEL_CW("bezel_cw", InputService.KEY_BEZEL_CW);
 }
 
 object NavControls {
     const val DEFAULT_BUTTONS = "back,home,recents,menu"
+    /** Added for AEmulator Plus (2026-12-29): a Tizen watch has a Back key, a Home key and the rotating bezel. */
+    const val TIZEN_WATCH_BUTTONS = "back,home,bezel_ccw,bezel_cw"
     /** Framework-less factory/MMI builds are driven by hardware keys: volume moves the highlight, power selects. */
     const val MMI_BUTTONS = "volume_up,volume_down,power,home,back"
     /** Added for AEmulator Plus (2026-12-13): Firefox OS phones have a Home key, a volume rocker and power; Back is the Escape key Gaia's screens answer to. */

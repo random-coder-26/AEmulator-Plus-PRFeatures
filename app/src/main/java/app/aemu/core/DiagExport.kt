@@ -172,6 +172,10 @@ object DiagExport {
                     val f = File(RecoveryImage.dir(vm.paths), rel)
                     if (f.isFile) addFile(zip, "recovery/$rel", f)
                 }
+                // Added for AEmulator Plus (2026-12-26): the Java stacks system_server dumps before its Watchdog or an ANR kills
+                // something; only they name the thread that holds a lock the others wait for.
+                File(vm.paths.root, "data/anr").listFiles()?.filter { it.isFile && it.canRead() && (it.name.startsWith("anr_") || it.name.startsWith("trace_")) }
+                    ?.sortedByDescending { it.lastModified() }?.take(6)?.forEach { addFile(zip, "guest-anr/${it.name}", it) }
                 entry(zip, "guest-sms-db.txt") { it.write(smsDb(ctx, vm).toByteArray()) }
                 vm.paths.bin.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.forEach { f -> addFile(zip, "run/${f.name}", f) }
                 // fatal-signal reports of the native runner (pc, lr, fault address, registers): where a native service died;
@@ -269,7 +273,7 @@ object DiagExport {
             // Modified for AEmulator Plus (2026-11-07): the native arm64 engine's command line is "<libaemu64_N.so> <guest path> <argv...>"
             // and has no image root in it, so the marker never matched: "SIGQUIT sent to 0 processes", no stack dump of a
             // system_server that hangs (Android 12 / 13 stop right after StartFontManagerService) and no word about it anywhere.
-            val native = vm.engine == Engine.N64 && cmd.contains("libaemu64_")
+            val native = vm.engine == Engine.N64 && (cmd.contains("libaemu64_") || cmd.contains("libaemu32_"))
             // Modified for AEmulator Plus (2026-11-10): the zygote renames a forked system_server's command line to just
             // "system_server" (no app_process path, no image root), so the filter below never matched it: the dump went to the
             // secondary zygote only and a system_server hung in StartFontManagerService left no stack at all. Match it by name.
@@ -324,14 +328,17 @@ object DiagExport {
             if (pid == android.os.Process.myPid() || cmd.isEmpty() || (!nativeEngine && cmd.contains("/system/bin/app_process"))) return@forEach
             val prog = cmd.split('\u0000').filter { it.isNotEmpty() }.joinToString(" ").replace(marker, "<img>/").take(160)
             sb.append("$pid $prog\n")
-            File(d, "task").listFiles()?.sortedBy { it.name.toIntOrNull() ?: 0 }?.forEach { t ->
+            val tasks = File(d, "task").listFiles()?.sortedBy { it.name.toIntOrNull() ?: 0 }
+            // a forked app that stops before it attaches has only a few threads: show what they wait on too
+            val stuckChild = "/system/bin/app_process" in prog && tasks != null && tasks.size <= 3
+            tasks?.forEach { t ->
                 val name = runCatching { File(t, "comm").readText().trim() }.getOrDefault("?")
                 val st = runCatching { File(t, "stat").readText().substringAfterLast(')').trim().firstOrNull() }.getOrNull() ?: '?'
                 val sc = runCatching { File(t, "syscall").readText().trim().substringBefore(' ') }.getOrDefault("?")
                 val wc = runCatching { File(t, "wchan").readText().trim() }.getOrDefault("?")
                 sb.append("   ${t.name}:$name:$st:$sc:$wc\n")
                 // a hung SurfaceFlinger takes every screenshot and window call of system_server with it: which lock is it?
-                if ("/system/bin/surfaceflinger" in prog) sb.append(FutexProbe.describe(pid, t.name))
+                if ("/system/bin/surfaceflinger" in prog || stuckChild) sb.append(FutexProbe.describe(pid, t.name))
             }
             val fds = runCatching {
                 File(d, "fd").listFiles()?.sortedBy { it.name.toIntOrNull() ?: 0 }?.take(60)?.joinToString("\n") { f ->
@@ -455,7 +462,7 @@ object DiagExport {
         appendLine("vulkan host: " + runCatching { VkHost.probe() }.getOrDefault("?"))
         for (l in runCatching { VkHost.stats().lines() }.getOrDefault(emptyList())) if (l.isNotBlank()) appendLine("  vulkan host: $l")
         val s = vm.settings
-        appendLine("settings: mtMode=${s.mtMode}, touchHz=${s.touchHz}, refreshHz=${s.fbHz}, navButtons=${s.navButtons}")
+        appendLine("settings: mtMode=${s.mtMode}, touchHz=${s.touchHz}, refreshHz=${s.fbHz}, vsync=${s.vsync}, navButtons=${s.navButtons}")
         appendLine("radio: enabled=${s.radio}, cdma=${s.cdma ?: "auto"}, networkType=${NetworkType.label(s.networkType)}")
         appendLine("display: ${s.width}x${s.height}")
         appendLine("input: guest clients connected=${vm.input.connected} [${vm.input.clientInfo()}], trackball=${vm.input.trackballConnected}, ${vm.input.inputModeInfo()}, events sent=${vm.input.sent}, effective mtMode=${vm.input.mtMode}")
@@ -715,7 +722,7 @@ object DiagExport {
             if (fs == null) { appendLine("$d: no such directory"); continue }
             appendLine("$d: ${fs.size} files")
             fs.forEach { f ->
-                val link = runCatching { java.nio.file.Files.readSymbolicLink(f.toPath()).toString() }.getOrNull()
+                val link = runCatching { FsLinks.read(f.toPath()).toString() }.getOrNull()
                 appendLine("  ${f.name}: " + (if (link != null) "-> $link" + (if (f.exists()) "" else " (BROKEN)") else "${f.length()} bytes"))
             }
         }

@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">Zapisano logi: %1$s</string>
     <string name="m_save_logs_fail">Nie udało się zapisać logów: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Zainstaluj różnicowy obraz OTA na tym obrazie systemu</string>
-    <string name="vs_ota_sub">Przyrostowy plik zip z aktualizacją. Jego metadane są sprawdzane z build.prop tego systemu, zanim cokolwiek zostanie zmienione.</string>
     <string name="vs_ota_button">Zainstaluj…</string>
     <string name="vs_ota_checking">Sprawdzanie OTA…</string>
     <string name="vs_ota_confirm_title">Zainstalować to OTA?</string>

@@ -202,8 +202,6 @@
     <string name="vs_recovery_install">Oʻrnatish…</string>
     <string name="vs_recovery_failed">Bu tiklash obrazi emas</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Ushbu tizim obrazi ustiga delta OTA obrazini oʻrnatish</string>
-    <string name="vs_ota_sub">Bosqichma-bosqich yangilanish zip-fayli. Biror narsa oʻzgartirilishidan oldin uning metamaʼlumotlari ushbu tizimning build.prop fayliga nisbatan tekshiriladi.</string>
     <string name="vs_ota_button">Oʻrnatish…</string>
     <string name="vs_ota_checking">OTA tekshirilmoqda…</string>
     <string name="vs_ota_confirm_title">Ushbu OTA oʻrnatilsinmi?</string>

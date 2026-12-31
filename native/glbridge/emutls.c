@@ -1,6 +1,6 @@
 /* Emulated TLS on pthread keys, as the NDK's runtime does for API < 29 (zig's compiler-rt has no __emutls_get_address); built into the
- * x86 / x86-64 bridge by build-x86-zig.sh. Every GL call of the guest reads two thread-locals (the call table, the stream), so this is
- * on the path of every call, and the guest's CPU is a translator: the lookup must not take a lock. Once a variable has its index and the
+ * guest bridge by build32-zig.sh, build64-zig.sh and build-x86-zig.sh, and into the host renderer by build-host-zig.sh. Every GL call of the guest reads two thread-locals (the call table, the stream), so this is
+ * on the path of every call, and in x86 firmware the guest's CPU is a translator: the lookup must not take a lock. Once a variable has its index and the
  * thread its array, a lookup is one atomic load, pthread_getspecific and two compares; locks are for the first use of a variable and of
  * a thread only. */
 #include <pthread.h>

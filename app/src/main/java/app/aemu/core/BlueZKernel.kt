@@ -4,7 +4,6 @@ package app.aemu.core
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -187,7 +186,7 @@ class BlueZKernel(
     }
 
     private fun <T> call(timeoutMs: Long = 15_000, block: () -> T): T {
-        val f = CompletableFuture<T>()
+        val f = Promise<T>()
         post { try { f.complete(block()) } catch (e: Throwable) { f.completeExceptionally(e) } }
         try { return f.get(timeoutMs, TimeUnit.MILLISECONDS) } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
     }
@@ -355,7 +354,7 @@ class BlueZKernel(
         val data = buf.copyOfRange(CTL_HEAD, CTL_HEAD + len)
         val s = sockFor(token)
         val reply: Reply = if (s == null) err(ECONNRESET) else try {
-            val f = CompletableFuture<Reply>()
+            val f = Promise<Reply>()
             post { try { control(s, op, a1, a2, data, f) } catch (e: Throwable) { log("bluetooth: control $op: $e"); if (!f.isDone) f.complete(err(EIO)) } }
             f.get(75, TimeUnit.SECONDS)
         } catch (_: TimeoutException) { err(ETIMEDOUT) } catch (e: Exception) { err(EIO) }
@@ -366,7 +365,7 @@ class BlueZKernel(
         runCatching { conn.write(out) }
     }
 
-    private fun control(s: Sock, op: Int, a1: Int, a2: Int, data: ByteArray, done: CompletableFuture<Reply>) {
+    private fun control(s: Sock, op: Int, a1: Int, a2: Int, data: ByteArray, done: Promise<Reply>) {
         when (op) {
             OP_BIND -> done.complete(bind(s, data))
             OP_LISTEN -> done.complete(listen(s))
@@ -1061,9 +1060,9 @@ class BlueZKernel(
 
     private fun needsAuth(s: ChanSock) = s.level >= 2 || s.lm and (0x02 or 0x04 or 0x20) != 0
 
-    private fun fin(f: CompletableFuture<Reply>, r: Reply) { f.complete(r) }
+    private fun fin(f: Promise<Reply>, r: Reply) { f.complete(r) }
 
-    private fun connect(sock: Sock, a: ByteArray, done: CompletableFuture<Reply>) {
+    private fun connect(sock: Sock, a: ByteArray, done: Promise<Reply>) {
         if (sock !is ChanSock) return fin(done, err(EOPNOTSUPP))
         if (sock.connected) return fin(done, err(EISCONN))
         if (sock.connecting || sock.listening) return fin(done, err(EINVAL))
@@ -1108,7 +1107,7 @@ class BlueZKernel(
     private fun sdpRecords(addr: String): List<Sdp.Record> =
         servicesOf(addr).mapIndexed { i, s -> Sdp.serialRecord(0x10000 + i, s.uuid, i + 1, s.name) }
 
-    private fun connectRfcomm(sock: ChanSock, addr: String, channel: Int, done: CompletableFuture<Reply>) {
+    private fun connectRfcomm(sock: ChanSock, addr: String, channel: Int, done: Promise<Reply>) {
         val svc = servicesOf(addr).getOrNull(channel - 1)
         if (svc == null) { sock.connecting = false; sock.abortConnect = null; releaseAcl(sock.acl!!, sock); sock.acl = null; return fin(done, err(ECONNREFUSED)) }
         val secure = needsAuth(sock)
@@ -1240,7 +1239,7 @@ class BlueZKernel(
         }
         // loopback through the guest's SDP listener (PSM 1)
         val inbox = LinkedBlockingQueue<ByteArray>()
-        val ready = CompletableFuture<ChanSock?>()
+        val ready = Promise<ChanSock?>()
         post {
             val l = boundPsm[1]
             if (l == null || !l.listening) ready.complete(null)

@@ -1,8 +1,14 @@
-/* AEmulator Plus addition, 2026-11-16: catalog downloads that keep going in the background. GPL-3.0; see NOTICE.md. */
+/* AEmulator Plus addition, 2026-11-16: catalog downloads that keep going in the background. GPL-3.0; see NOTICE.md.
+ * Modified for AEmulator Plus, 2026-12-28: also clones git repositories (clipboard import), several result files, any screen can host the result. */
 package app.aemu.catalog
 
+import app.aemu.core.ensureChannel
+import app.aemu.core.service
+import app.aemu.core.notificationBuilder
+
+import app.aemu.core.Compat
+
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -19,9 +25,7 @@ import android.os.SystemClock
 import app.aemu.AppPrefs
 import app.aemu.R
 import app.aemu.core.userMessage
-import app.aemu.ui.EXTRA_IMPORT
-import app.aemu.ui.EXTRA_IMPORT_DELETE
-import app.aemu.ui.MainActivity
+import app.aemu.ui.importIntent
 import app.aemu.ui.RomCatalogActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,14 +36,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
 
 /** What the catalog screen shows and reacts to. Only [Running] is a state of its own; the rest are results to [RomDownloadService.consume]. */
 sealed interface DownloadStatus {
     data object Idle : DownloadStatus
-    /** [name] is empty while the link is still being checked. */
-    data class Running(val name: String = "", val done: Long = 0L, val total: Long = -1L, val speed: Long = 0L) : DownloadStatus
-    /** The file is in the downloads folder, ready for the importer. */
-    data class Finished(val file: File) : DownloadStatus
+    /**
+     * [name] is empty while the link is still being checked. [label] is set for a git import (cloning, writing the partitions): it is
+     * the line under the bar, in place of the byte count, and the title says "git" instead of "downloading".
+     */
+    data class Running(val name: String = "", val done: Long = 0L, val total: Long = -1L, val speed: Long = 0L, val label: String? = null) : DownloadStatus
+    /** The file (a git import: the partitions) is in the downloads folder, ready for the importer. */
+    data class Finished(val files: List<File>) : DownloadStatus {
+        constructor(file: File) : this(listOf(file))
+        val file: File get() = files.first()
+    }
     /** The link is a web page, not a file: open it in the browser. */
     data class OpenInBrowser(val url: String) : DownloadStatus
     data class Failed(val message: String) : DownloadStatus
@@ -98,10 +109,17 @@ class RomDownloadService : Service() {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastNote >= 1000) {
                         lastNote = now
-                        runCatching { ctx.getSystemService(NotificationManager::class.java).notify(ID_PROGRESS, progressNote(ctx, next)) }
+                        runCatching { ctx.service(NotificationManager::class.java).notify(ID_PROGRESS, progressNote(ctx, next)) }
                     }
                 }
-                val outcome = RomDownloader.fetch(ctx, url,
+                // a git repository (a device dump) is cloned; anything else is checked and downloaded as before
+                val git = GitUrls.parse(url)
+                val outcome = if (git != null) {
+                    val files = runGit(ctx, git, ::push)
+                    if (uiVisible) _status.value = DownloadStatus.Finished(files)
+                    else { _status.value = DownloadStatus.Idle; announceDone(ctx, files) }
+                    return@launch
+                } else RomDownloader.fetch(ctx, url,
                     onFile = { name, total -> push(DownloadStatus.Running(name = name, total = total)) },
                     onProgress = { done, total ->
                         val cur = _status.value as? DownloadStatus.Running ?: return@fetch
@@ -113,7 +131,7 @@ class RomDownloadService : Service() {
                         else { _status.value = DownloadStatus.Idle; announcePage(ctx, url) }
                     is RomDownloader.Outcome.Saved ->
                         if (uiVisible) _status.value = DownloadStatus.Finished(outcome.file)
-                        else { _status.value = DownloadStatus.Idle; announceDone(ctx, outcome.file) }
+                        else { _status.value = DownloadStatus.Idle; announceDone(ctx, listOf(outcome.file)) }
                 }
             } catch (e: CancellationException) {
                 _status.value = DownloadStatus.Idle
@@ -124,12 +142,52 @@ class RomDownloadService : Service() {
             } finally {
                 runCatching { if (wake.isHeld) wake.release() }
                 Handler(Looper.getMainLooper()).post {
-                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    runCatching { androidx.core.app.ServiceCompat.stopForeground(this@RomDownloadService, androidx.core.app.ServiceCompat.STOP_FOREGROUND_REMOVE) }
                     stopSelf()
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Clones [src] and writes its partitions next to the other downloads (see [GitImport]); returns the files for the importer.
+     * The repository itself lives in the app's private storage and is gone when this returns.
+     */
+    private suspend fun runGit(ctx: Context, src: GitSource, push: (DownloadStatus.Running) -> Unit): List<File> {
+        val stamp = "git-" + System.currentTimeMillis()
+        val cloneRoot = File(ctx.filesDir, "git-clone")
+        val outRoot = RomDownloader.downloadsDir(ctx)
+        GitImport.purgeStale(cloneRoot)
+        GitImport.purgeStale(outRoot)
+        fun sizes(n: Long) = android.text.format.Formatter.formatShortFileSize(ctx, n)
+        try {
+            return GitImport.run(src, File(cloneRoot, stamp), File(outRoot, stamp), ctx.filesDir) { step ->
+                push(when (step) {
+                    is GitImport.Step.Checking -> DownloadStatus.Running()
+                    is GitImport.Step.Cloning -> DownloadStatus.Running(src.label, step.percent.toLong(), 100L,
+                        label = ctx.getString(R.string.git_cloning, step.percent))
+                    is GitImport.Step.Extracting -> DownloadStatus.Running(src.label, step.done, step.total,
+                        label = if (step.total < 0) ctx.getString(R.string.git_reading)
+                            else ctx.getString(R.string.git_extracting, step.name, sizes(step.done), sizes(step.total)))
+                })
+            }
+        } catch (e: GitImportException) {
+            throw IOException(gitMessage(ctx, e), e)
+        }
+    }
+
+    private fun gitMessage(ctx: Context, e: GitImportException): String = when (e.kind) {
+        GitImportException.Kind.NOT_FOUND -> ctx.getString(R.string.git_err_not_found)
+        GitImportException.Kind.AUTH -> ctx.getString(R.string.git_err_auth)
+        GitImportException.Kind.BRANCH -> ctx.getString(R.string.git_err_branch, e.detail.orEmpty())
+        GitImportException.Kind.EMPTY -> ctx.getString(R.string.git_err_empty)
+        GitImportException.Kind.NO_PARTITIONS -> ctx.getString(R.string.git_err_no_partitions)
+        GitImportException.Kind.NO_SYSTEM -> ctx.getString(R.string.git_err_no_system)
+        GitImportException.Kind.LFS -> ctx.getString(R.string.git_err_lfs)
+        GitImportException.Kind.NO_SPACE -> e.detail?.split('/')?.takeIf { it.size == 2 }
+            ?.let { ctx.getString(R.string.git_err_space_mb, it[0], it[1]) } ?: ctx.getString(R.string.git_err_space)
+        GitImportException.Kind.OTHER -> e.detail ?: ctx.getString(R.string.git_err_other)
     }
 
     private fun goForeground(n: Notification) {
@@ -154,8 +212,15 @@ class RomDownloadService : Service() {
         private val _status = MutableStateFlow<DownloadStatus>(DownloadStatus.Idle)
         val status: StateFlow<DownloadStatus> = _status
 
-        /** Set by the catalog screen while it is on screen. */
-        @Volatile var uiVisible = false
+        // Screens that show the result: the catalog and the library. Each one names itself (its lifecycle owner), because the
+        // library stops after the catalog has started when one opens the other, and must not switch the other one off.
+        private val uiOwners: MutableSet<Any> = Compat.keySet()
+
+        /** True while a screen is on show that reports the result itself; otherwise the result is announced with a notification. */
+        val uiVisible: Boolean get() = uiOwners.isNotEmpty()
+
+        /** A screen ([owner]) is on show ([visible]) or no longer is. */
+        fun setUiVisible(owner: Any, visible: Boolean) { if (visible) uiOwners.add(owner) else uiOwners.remove(owner) }
 
         // the download lives in the process, not in a screen or in one service instance
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -168,7 +233,7 @@ class RomDownloadService : Service() {
                 _status.value = DownloadStatus.Running()
             }
             val ok = runCatching {
-                ctx.startForegroundService(Intent(ctx, RomDownloadService::class.java).putExtra(EXTRA_URL, url))
+                androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, RomDownloadService::class.java).putExtra(EXTRA_URL, url))
             }.isSuccess
             if (!ok) _status.value = DownloadStatus.Failed(ctx.getString(R.string.rom_dl_cannot_start))
             return true
@@ -179,13 +244,16 @@ class RomDownloadService : Service() {
         /** The screen has dealt with a finished / failed result. */
         fun consume() { if (_status.value !is DownloadStatus.Running) _status.value = DownloadStatus.Idle }
 
+        /** Like [consume], but only for the result [expected]: true when this caller got it, false when another screen did first. */
+        fun take(expected: DownloadStatus): Boolean = _status.compareAndSet(expected, DownloadStatus.Idle)
+
         private fun mutable(): Int = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
         private fun ensureChannels(ctx: Context) {
-            val nm = ctx.getSystemService(NotificationManager::class.java)
+            val nm = ctx.service(NotificationManager::class.java)
             runCatching {
-                nm.createNotificationChannel(NotificationChannel(CH_PROGRESS, ctx.getString(R.string.rom_dl_channel), NotificationManager.IMPORTANCE_LOW))
-                nm.createNotificationChannel(NotificationChannel(CH_DONE, ctx.getString(R.string.rom_dl_channel_done), NotificationManager.IMPORTANCE_DEFAULT))
+                ctx.ensureChannel(CH_PROGRESS, ctx.getString(R.string.rom_dl_channel), NotificationManager.IMPORTANCE_LOW)
+                ctx.ensureChannel(CH_DONE, ctx.getString(R.string.rom_dl_channel_done), NotificationManager.IMPORTANCE_DEFAULT)
             }
         }
 
@@ -195,17 +263,21 @@ class RomDownloadService : Service() {
                 Intent(ctx, RomCatalogActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP), mutable())
             val cancel = PendingIntent.getService(ctx, 1,
                 Intent(ctx, RomDownloadService::class.java).setAction(ACTION_CANCEL), mutable())
-            val b = Notification.Builder(ctx, CH_PROGRESS)
+            val b = ctx.notificationBuilder(CH_PROGRESS)
                 .setSmallIcon(R.drawable.ic_stat_vm)
-                .setContentTitle(ctx.getString(if (s.name.isEmpty()) R.string.catalog_download_checking else R.string.catalog_download_title))
+                .setContentTitle(ctx.getString(when {
+                    s.name.isEmpty() -> R.string.catalog_download_checking
+                    s.label != null -> R.string.git_title
+                    else -> R.string.catalog_download_title
+                }))
                 .setContentIntent(open)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .addAction(Notification.Action.Builder(null, ctx.getString(R.string.cancel), cancel).build())
+                .addAction(@Suppress("DEPRECATION") Notification.Action.Builder(0, ctx.getString(R.string.cancel), cancel).build())
             if (s.name.isNotEmpty()) {
                 val sizes = if (s.total > 0) "${android.text.format.Formatter.formatShortFileSize(ctx, s.done)} / ${android.text.format.Formatter.formatShortFileSize(ctx, s.total)}"
                     else android.text.format.Formatter.formatShortFileSize(ctx, s.done)
-                b.setContentText(s.name).setSubText(sizes)
+                b.setContentText(s.name).setSubText(s.label ?: sizes)
             }
             if (s.total > 0) b.setProgress(100, ((s.done * 100) / s.total).toInt().coerceIn(0, 100), false)
             else b.setProgress(0, 0, true)
@@ -213,19 +285,16 @@ class RomDownloadService : Service() {
         }
 
         private fun post(ctx: Context, n: Notification) {
-            runCatching { ctx.getSystemService(NotificationManager::class.java).notify(ID_DONE, n) }
+            runCatching { ctx.service(NotificationManager::class.java).notify(ID_DONE, n) }
         }
 
-        private fun announceDone(ctx: Context, file: File) {
+        private fun announceDone(ctx: Context, files: List<File>) {
             ensureChannels(ctx)
-            val import = PendingIntent.getActivity(ctx, 2,
-                Intent(ctx, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    .putExtra(EXTRA_IMPORT, file.absolutePath)
-                    .putExtra(EXTRA_IMPORT_DELETE, true), mutable())
-            post(ctx, Notification.Builder(ctx, CH_DONE).setSmallIcon(R.drawable.ic_stat_vm)
+            val import = PendingIntent.getActivity(ctx, 2, importIntent(ctx, files), mutable())
+            post(ctx, ctx.notificationBuilder(CH_DONE).setSmallIcon(R.drawable.ic_stat_vm)
                 .setContentTitle(ctx.getString(R.string.rom_dl_done))
-                .setContentText(ctx.getString(R.string.rom_dl_done_text, file.name))
+                .setContentText(if (files.size == 1) ctx.getString(R.string.rom_dl_done_text, files[0].name)
+                    else ctx.getString(R.string.rom_dl_done_many, files.size))
                 .setContentIntent(import).setAutoCancel(true).build())
         }
 
@@ -234,7 +303,7 @@ class RomDownloadService : Service() {
             ensureChannels(ctx)
             val view = PendingIntent.getActivity(ctx, 3,
                 Intent(Intent.ACTION_VIEW, Uri.parse(safe)).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), mutable())
-            post(ctx, Notification.Builder(ctx, CH_DONE).setSmallIcon(R.drawable.ic_stat_vm)
+            post(ctx, ctx.notificationBuilder(CH_DONE).setSmallIcon(R.drawable.ic_stat_vm)
                 .setContentTitle(ctx.getString(R.string.rom_dl_page))
                 .setContentText(ctx.getString(R.string.rom_dl_page_text))
                 .setContentIntent(view).setAutoCancel(true).build())
@@ -243,7 +312,7 @@ class RomDownloadService : Service() {
         private fun announceFailed(ctx: Context, message: String) {
             ensureChannels(ctx)
             val open = PendingIntent.getActivity(ctx, 4, Intent(ctx, RomCatalogActivity::class.java), mutable())
-            post(ctx, Notification.Builder(ctx, CH_DONE).setSmallIcon(R.drawable.ic_stat_vm)
+            post(ctx, ctx.notificationBuilder(CH_DONE).setSmallIcon(R.drawable.ic_stat_vm)
                 .setContentTitle(ctx.getString(R.string.rom_dl_failed))
                 .setContentText(ctx.getString(R.string.catalog_download_failed, message))
                 .setContentIntent(open).setAutoCancel(true).build())

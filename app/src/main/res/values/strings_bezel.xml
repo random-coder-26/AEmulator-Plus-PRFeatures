@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Added for AEmulator Plus, 2026-12-29: the rotating bezel of a Tizen watch (English only; other languages fall back to it) -->
+<resources>
+    <string name="nav_bezel_ccw">Bezel, counter-clockwise</string>
+    <string name="nav_bezel_cw">Bezel, clockwise</string>
+</resources>

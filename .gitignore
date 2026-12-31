@@ -15,3 +15,7 @@ keystore/
 keystore.properties
 *.jks
 *.keystore
+
+# Retired WP8 QEMU assets (never package local legacy builds)
+/app/src/main/assets/wp8/
+/app/src/main/jniLibs/arm64-v8a/libwp8.so

@@ -1,0 +1,1186 @@
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -635,6 +635,35 @@
+     end_exclusive();
+ }
+ 
++void aemu_cpu_exec_one(CPUState *cpu)
++{
++    CPUArchState *env = cpu_env(cpu);
++    TranslationBlock *tb;
++    vaddr pc;
++    uint64_t cs_base;
++    uint32_t flags, cflags;
++    int tb_exit;
++
++    if (sigsetjmp(cpu->jmp_env, 0) == 0) {
++        RCU_READ_LOCK_GUARD();
++        cpu_get_tb_cpu_state(env, &pc, &cs_base, &flags);
++        /* CF_PARALLEL stays: what cannot be done atomically raises EXCP_ATOMIC, and cpu_loop serialises just that */
++        cflags = curr_cflags(cpu) & ~CF_COUNT_MASK;
++        cflags |= CF_NO_GOTO_TB | CF_NO_GOTO_PTR | 1;
++        tb = tb_lookup(cpu, pc, cs_base, flags, cflags);
++        if (tb == NULL) {
++            mmap_lock();
++            tb = tb_gen_code(cpu, pc, cs_base, flags, cflags);
++            mmap_unlock();
++        }
++        cpu_exec_enter(cpu);
++        cpu_tb_exec(cpu, tb, &tb_exit);
++        cpu_exec_exit(cpu);
++    } else {
++        cpu_exec_longjmp_cleanup(cpu);
++    }
++}
++
+ void tb_set_jmp_target(TranslationBlock *tb, int n, uintptr_t addr)
+ {
+     /*
+--- a/accel/tcg/user-exec.c
++++ b/accel/tcg/user-exec.c
+@@ -31,6 +31,9 @@
+ #include "tcg/tcg-ldst.h"
+ #include "internal-common.h"
+ #include "internal-target.h"
++#ifdef TARGET_I386
++#include "../../linux-user/aemu-jit-x86.h"
++#endif
+ 
+ __thread uintptr_t helper_retaddr;
+ 
+@@ -532,6 +535,149 @@
+  * The flag PAGE_WRITE_ORG is positioned automatically depending
+  * on PAGE_WRITE.  The mmap_lock should already be held.
+  */
++/*
++ * AEmulator Plus: coherency between the views of a dual-view JIT cache. Write protection catches rewritten code by the
++ * address it was translated at, so a store through another mapping of the same memory went unnoticed and stale
++ * translations kept running. The mappings of registered memfds are recorded here: protecting a translated page also
++ * protects the writable views of it, and a write (or a new write permission) there drops the executable view's code.
++ * All of it runs under mmap_lock.
++ */
++#define JITALIAS_FDS 8
++#define JITALIAS_MAPS 32
++static struct { dev_t dev; ino_t ino; } jitalias_ino[JITALIAS_FDS];
++static struct JitAlias { target_ulong start, last; uint64_t off; int ino; bool used; } jitalias[JITALIAS_MAPS];
++static int jitalias_n_ino, jitalias_n;
++
++void aemu_jitalias_register(int memfd)
++{
++    struct stat st;
++
++    mmap_lock();
++    if (!fstat(memfd, &st)) {
++        int i = jitalias_n_ino++ % JITALIAS_FDS;
++        for (int k = 0; k < JITALIAS_MAPS; k++) {
++            if (jitalias[k].used && jitalias[k].ino == i) {
++                jitalias[k].used = false;
++                jitalias_n--;
++            }
++        }
++        jitalias_ino[i].dev = st.st_dev;
++        jitalias_ino[i].ino = st.st_ino;
++    }
++    mmap_unlock();
++}
++
++static void jitalias_add(target_ulong start, target_ulong last, uint64_t off, int ino)
++{
++    for (int k = 0; k < JITALIAS_MAPS; k++) {
++        if (!jitalias[k].used) {
++            jitalias[k] = (struct JitAlias){ start, last, off, ino, true };
++            jitalias_n++;
++            return;
++        }
++    }
++    fprintf(stderr, "aemu: too many views of the JIT cache, code written through one may run stale\n");
++}
++
++void aemu_jitalias_mapped(target_ulong start, target_ulong last, int map_flags, int fd, uint64_t offset)
++{
++    struct stat st;
++
++    if (!jitalias_n_ino || fd < 0 || (map_flags & MAP_ANONYMOUS) || (map_flags & MAP_TYPE) == MAP_PRIVATE ||
++        fstat(fd, &st)) {
++        return;
++    }
++    for (int i = 0; i < JITALIAS_FDS; i++) {
++        if (jitalias_ino[i].ino == st.st_ino && jitalias_ino[i].dev == st.st_dev) {
++            jitalias_add(start, last, offset, i);
++            return;
++        }
++    }
++}
++
++/* [start, last] is unmapped or mapped over: forget that part of the views */
++static void jitalias_remove(target_ulong start, target_ulong last)
++{
++    for (int k = 0; k < JITALIAS_MAPS; k++) {
++        struct JitAlias a = jitalias[k];
++        if (!a.used || a.start > last || a.last < start) {
++            continue;
++        }
++        jitalias[k].used = false;
++        jitalias_n--;
++        if (a.start < start) {
++            jitalias_add(a.start, start - 1, a.off, a.ino);
++        }
++        if (a.last > last) {
++            jitalias_add(last + 1, a.last, a.off + (last + 1 - a.start), a.ino);
++        }
++    }
++}
++
++/* call fn(other_start, other_last) for every other view of the memory that [start, last] shows */
++static bool jitalias_others(target_ulong start, target_ulong last, uintptr_t pc,
++                            bool (*fn)(target_ulong, target_ulong, uintptr_t))
++{
++    bool ret = false;
++
++    for (int k = 0; k < JITALIAS_MAPS; k++) {
++        const struct JitAlias *a = &jitalias[k];
++        if (!a->used || a->start > last || a->last < start) {
++            continue;
++        }
++        uint64_t lo = a->off + (MAX(start, a->start) - a->start);
++        uint64_t hi = a->off + (MIN(last, a->last) - a->start);
++        for (int m = 0; m < JITALIAS_MAPS; m++) {
++            const struct JitAlias *b = &jitalias[m];
++            uint64_t bhi;
++            if (m == k || !b->used || b->ino != a->ino) {
++                continue;
++            }
++            bhi = b->off + (b->last - b->start);
++            if (b->off <= hi && bhi >= lo) {
++                ret |= fn(b->start + (MAX(lo, b->off) - b->off), b->start + (MIN(hi, bhi) - b->off), pc);
++            }
++        }
++    }
++    return ret;
++}
++
++/* a translated page: its writable views lose the write permission too */
++static bool jitalias_protect(target_ulong start, target_ulong last, uintptr_t pc)
++{
++    for (target_ulong a = start & qemu_host_page_mask; a <= last; a += qemu_host_page_size) {
++        PageFlagsNode *p = pageflags_find(a, a + qemu_host_page_size - 1);
++        if (p && (p->flags & PAGE_WRITE)) {
++            int prot = p->flags & (PAGE_READ | PAGE_EXEC) ? PROT_READ : PROT_NONE;
++            pageflags_set_clear(a, a + qemu_host_page_size - 1, 0, PAGE_WRITE);
++            mprotect(g2h_untagged(a), qemu_host_page_size, prot);
++        }
++    }
++    return false;
++}
++
++/* written through another view: drop what was translated from this one */
++static bool jitalias_drop(target_ulong start, target_ulong last, uintptr_t pc)
++{
++    bool current = false;
++
++    for (target_ulong a = start & TARGET_PAGE_MASK; a <= last; a += TARGET_PAGE_SIZE) {
++        PageFlagsNode *p = pageflags_find(a, a);
++        if (!p || !(p->flags & PAGE_EXEC)) {
++            continue;
++        }
++        if (pc) {
++            current |= tb_invalidate_phys_page_unwind(a, pc);
++        } else {
++            tb_invalidate_phys_range(a, a + TARGET_PAGE_SIZE - 1);
++        }
++#if defined(TARGET_I386) && defined(__aarch64__)
++        aemu_x86jit_invalidate(a, a + TARGET_PAGE_SIZE - 1);
++#endif
++    }
++    return current;
++}
++
+ void page_set_flags(target_ulong start, target_ulong last, int flags)
+ {
+     bool reset = false;
+@@ -551,6 +697,14 @@
+     assert(!(flags & PAGE_ANON) || (flags & PAGE_RESET));
+     assert_memory_lock();
+ 
++    if (unlikely(jitalias_n)) {
++        if (!flags || (flags & PAGE_RESET)) {
++            jitalias_remove(start, last);
++        } else if (flags & PAGE_WRITE) {
++            jitalias_others(start, last, 0, jitalias_drop);
++        }
++    }
++
+     start &= TARGET_PAGE_MASK;
+     last |= ~TARGET_PAGE_MASK;
+ 
+@@ -574,6 +728,10 @@
+     }
+     if (inval_tb) {
+         tb_invalidate_phys_range(start, last);
++#if defined(TARGET_I386) && defined(__aarch64__)
++        /* only when executable pages change: ordinary mmap/mprotect/munmap leaves the translations alone */
++        aemu_x86jit_invalidate(start, last);
++#endif
+     }
+     if (guest_plog_on()) {
+         int guest_new = page_get_flags(start);
+@@ -799,6 +957,9 @@
+                      (unsigned long)start, guest_plog_prot(prot, b));
+         }
+     }
++    if (unlikely(jitalias_n) && (prot & PAGE_EXEC)) {
++        jitalias_others(start, last, 0, jitalias_protect);
++    }
+ }
+ 
+ /*
+@@ -888,6 +1049,13 @@
+             prot = (prot & ~PAGE_EXEC) | PAGE_READ;
+         }
+         mprotect((void *)g2h_untagged(start), len, prot & PAGE_BITS);
++#if defined(TARGET_I386) && defined(__aarch64__)
++        /* code rewritten without any notification (x86 has none): x86jit write-protected the page when it translated */
++        aemu_x86jit_invalidate(start, start + len - 1);
++#endif
++        if (unlikely(jitalias_n)) {
++            current_tb_invalidated |= jitalias_others(start, start + len - 1, pc, jitalias_drop);
++        }
+     }
+     mmap_unlock();
+ 
+--- a/hw/core/cpu-common.c
++++ b/hw/core/cpu-common.c
+@@ -84,6 +84,10 @@
+ void cpu_exit(CPUState *cpu)
+ {
+     qatomic_set(&cpu->exit_request, 1);
++    if (cpu->aemu_irq) {
++        smp_wmb();    /* exit_request first: the run loop clears the flag, then reads exit_request */
++        qatomic_set(cpu->aemu_irq, 1);             /* leave the generated code */
++    }
+     /* Ensure cpu_exec will see the exit request after TCG has exited.  */
+     smp_wmb();
+     qatomic_set(&cpu->neg.icount_decr.u16.high, -1);
+--- a/include/exec/cpu-all.h
++++ b/include/exec/cpu-all.h
+@@ -214,6 +214,11 @@
+ 
+ int page_get_flags(target_ulong address);
+ void page_set_flags(target_ulong start, target_ulong last, int flags);
++#ifdef CONFIG_USER_ONLY
++/* AEmulator Plus: a memfd mapped twice (ART's dual-view JIT cache): code is written through one view, run through another. */
++void aemu_jitalias_register(int memfd);
++void aemu_jitalias_mapped(target_ulong start, target_ulong last, int map_flags, int fd, uint64_t offset);
++#endif
+ void page_reset_target_data(target_ulong start, target_ulong last);
+ 
+ /**
+--- a/include/exec/cpu-common.h
++++ b/include/exec/cpu-common.h
+@@ -28,6 +28,8 @@
+ 
+ void cpu_exec_init_all(void);
+ void cpu_exec_step_atomic(CPUState *cpu);
++/* AEmulator Plus: one instruction with the other threads still running. Call with cpu_exec_start() in effect. */
++void aemu_cpu_exec_one(CPUState *cpu);
+ 
+ /* Using intptr_t ensures that qemu_*_page_mask is sign-extended even
+  * when intptr_t is 32-bit and we are aligning a long long.
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -482,6 +482,7 @@
+     bool unplug;
+     bool crash_occurred;
+     bool exit_request;
++    uint32_t *aemu_irq;            /* x86jit/a32jit (linux-user): flag the generated code polls */
+     int exclusive_context_count;
+     uint32_t cflags_next_tb;
+     /* updates protected by BQL */
+--- a/linux-user/aemu-jit-x86.h
++++ b/linux-user/aemu-jit-x86.h
+@@ -0,0 +1,25 @@
++/* Added for AEmulator Plus. GPL-2.0-or-later. Run x86 / x86-64 guest code with x86jit instead of TCG (AArch64 hosts only). */
++#ifndef AEMU_JIT_X86_H
++#define AEMU_JIT_X86_H
++#include <stdint.h>
++#include <stdbool.h>
++#include <signal.h>
++
++#if defined(TARGET_I386) && defined(__aarch64__)
++#define AEMU_X86JIT 1
++struct CPUState;
++
++void aemu_x86jit_invalidate(uint64_t start, uint64_t last);          /* guest code in [start,last] may have changed */
++void aemu_x86jit_fork_prepare(void);
++void aemu_x86jit_fork_parent(void);
++void aemu_x86jit_fork_child(void);
++bool aemu_x86jit_enabled(void);                                      /* AEMU_JIT=0 turns it off; needs guest_base == 0 */
++int aemu_x86jit_exec(struct CPUState *cpu);                          /* one trip through the JIT: the EXCP_* for cpu_loop */
++void aemu_x86jit_host_fault(struct CPUState *cpu, siginfo_t *info, void *uc, uint64_t guest_addr, bool is_valid);
++/* CPU model the guest sees under the JIT: the features it translates (no AVX / BMI), unless -cpu / QEMU_CPU says otherwise */
++const char *aemu_x86jit_cpu_model(void);
++#else
++#define AEMU_X86JIT 0
++#endif
++
++#endif
+--- a/linux-user/elfload.c
++++ b/linux-user/elfload.c
+@@ -2938,10 +2938,34 @@
+         exit(EXIT_FAILURE);
+     }
+ 
+-    if (!pgb_addr_set(&ga, guest_loaddr, guest_hiaddr, !guest_base)
+-        || !pgb_try_mmap_set(&ga, guest_base, brk)) {
+-        pgb_fail_in_use(image_name);
++    /*
++     * AEmulator Plus: with -B 0, mmap_min_addr may be lower than what the phone really allows (the app cannot read
++     * the phone's value, and the file it puts in the guest tree is a guess: 32768 for a firmware with a static
++     * program at 0x8000, e.g. healthd of Android 5 - 7). The reservation is then refused, which QEMU reports as
++     * "address space in use". Raise the floor and try again.
++     */
++    for (;;) {
++        if (pgb_addr_set(&ga, guest_loaddr, guest_hiaddr, !guest_base)
++            && pgb_try_mmap_set(&ga, guest_base, brk)) {
++            return;
++        }
++        if (guest_base || mmap_min_addr >= 0x10000) {
++            break;
++        }
++        mmap_min_addr = mmap_min_addr < 0x8000 ? 0x8000 : 0x10000;
+     }
++
++    /* Something really is mapped below 4 GiB: run without the reservation and let the host place guest mappings. */
++    if (!guest_base && reserved_va) {
++        reserved_va = 0;
++        if (pgb_addr_set(&ga, guest_loaddr, guest_hiaddr, true)
++            && pgb_try_mmap_set(&ga, guest_base, brk)) {
++            warn_report("%s: could not reserve the guest address space, running without the reservation",
++                        image_name);
++            return;
++        }
++    }
++    pgb_fail_in_use(image_name);
+ }
+ 
+ /**
+--- a/linux-user/i386/aemu-jit.c
++++ b/linux-user/i386/aemu-jit.c
+@@ -0,0 +1,459 @@
++/* Added for AEmulator Plus. GPL-2.0-or-later.
++ *
++ * Runs x86 / x86-64 guest code with x86jit while QEMU keeps doing everything else (system calls, signals, memory map,
++ * threads). One code cache for all guest threads; invalidation patches single branches, which is safe while other threads
++ * run, and the cache is only emptied with every thread stopped. Whatever the JIT cannot translate is executed one
++ * instruction at a time by TCG (which also raises the proper exception for undefined instructions).
++ *
++ * Environment: AEMU_JIT=0 turns it off; AEMU_JIT_LOG=1 reports the fallbacks; AEMU_JIT_MO=0|1|2 memory ordering
++ * (0 none, 1 x86 TSO except rsp based accesses (default), 2 TSO for every access); AEMU_JIT_CPU overrides the CPU model.
++ */
++#include "qemu/osdep.h"
++#include <string.h>
++#include <setjmp.h>
++#include <ucontext.h>
++#include "qemu.h"
++#include "user-internals.h"
++#include "signal-common.h"
++#include "cpu.h"
++#include "hw/core/cpu.h"
++#include "exec/cpu-all.h"
++#include "exec/translate-all.h"
++#include "aemu-jit-x86.h"
++#include "x86jit/x86jit.h"
++
++#define CACHE_BYTES (64u << 20)     /* address space; only the pages written take memory */
++
++#ifdef TARGET_X86_64
++#define M64 1
++#else
++#define M64 0
++#endif
++
++typedef struct Ctx {
++    X86State s;
++    CPUState *cpu;
++    sigjmp_buf jb;
++    volatile bool running;          /* inside x86jit_run: a fault in JIT code is the guest's */
++    /* filled by the fault handler */
++    X86FaultInfo fi;
++    uint64_t fault_addr;
++    bool fault_bus, fault_maperr;
++    uint64_t fr[16];
++    uint32_t fnzcv;
++    uint8_t fxmm[16][16];
++} Ctx;
++
++static __thread Ctx *tctx;
++static XJit *jit;                       /* shared by all threads */
++static uint32_t flushes;                /* changed only with the other threads stopped */
++static bool flush_wanted;
++static bool parallel;
++static pthread_key_t key;
++static pthread_once_t once = PTHREAD_ONCE_INIT;
++static int disabled = -1;
++static int log_on;
++
++bool aemu_x86jit_enabled(void)
++{
++    if (disabled < 0) {
++        const char *v = getenv("AEMU_JIT"), *l = getenv("AEMU_JIT_LOG");
++        disabled = v && !strcmp(v, "0");
++        log_on = l && *l && strcmp(l, "0");
++    }
++    /* the generated code uses guest addresses as host addresses */
++    bool on = !disabled && guest_base == 0;
++    return on;
++}
++
++const char *aemu_x86jit_cpu_model(void)
++{
++    const char *c = getenv("AEMU_JIT_CPU");
++    if (c && *c) {
++        return c;
++    }
++    return aemu_x86jit_enabled() ? "Nehalem,+movbe" : "max";
++}
++
++/* Called with the mmap lock held (x86jit_set_code_lock). */
++static int fetch_hook(uint64_t pc)
++{
++#ifdef TARGET_X86_64
++    if (pc >= 0xffffffffff600000ull && pc < 0xffffffffff601000ull) {
++        return X86_EXIT_UNSUPPORTED;                /* vsyscall page: TCG raises EXCP_VSYSCALL */
++    }
++#endif
++    int need = PAGE_VALID | PAGE_EXEC;
++    if ((page_get_flags(pc) & need) != need) {
++        return X86_EXIT_PREFETCH;
++    }
++    page_protect(pc);                               /* as TCG does: a write now faults and drops the translations */
++    return 0;
++}
++
++static void ctx_free(void *p)
++{
++    x86jit_thread_exit();
++    tctx = NULL;
++    g_free(p);
++}
++
++static void jit_make(void)
++{
++    pthread_key_create(&key, ctx_free);
++    XJit *j = x86jit_new(CACHE_BYTES, M64);
++    if (j) {
++        const char *mo = getenv("AEMU_JIT_MO"), *fl = getenv("AEMU_JIT_FLAGS");
++        x86jit_set_shared(j, 1);
++        x86jit_set_fetch_hook(j, fetch_hook);
++        x86jit_set_code_lock(j, mmap_lock, mmap_unlock);
++        /* AEMU_JIT_FLAGS=fast: assume flags dead across call/ret/indirect jumps and at faults (default: precise) */
++        if (fl && !strcmp(fl, "fast")) x86jit_set_precise_flags(j, 0);
++        if (mo && *mo) {
++            x86jit_set_mo(j, atoi(mo));
++        }
++        __atomic_store_n(&jit, j, __ATOMIC_RELEASE);
++    }
++}
++
++static Ctx *ctx_get(CPUState *cpu)
++{
++    Ctx *c = tctx;
++    if (!c) {
++        pthread_once(&once, jit_make);
++        if (!jit) {
++            return NULL;
++        }
++        c = g_new0(Ctx, 1);
++        pthread_setspecific(key, c);
++        tctx = c;
++    }
++    c->cpu = cpu;
++    cpu->aemu_irq = &c->s.irq;                      /* cpu_exit() makes the generated code return */
++    return c;
++}
++
++void aemu_x86jit_invalidate(uint64_t start, uint64_t last)
++{
++    XJit *j = __atomic_load_n(&jit, __ATOMIC_ACQUIRE);
++    if (j && !x86jit_invalidate(j, start, last + 1)) {
++        qatomic_set(&flush_wanted, true);           /* done by the next thread to enter the JIT */
++    }
++}
++
++/* Empty the cache with every thread outside it. Call between cpu_exec_start/end. */
++static void flush_all(CPUState *cpu)
++{
++    uint32_t before = qatomic_read(&flushes);
++    cpu_exec_end(cpu);
++    start_exclusive();
++    if (flushes == before) {                        /* else another thread got here first */
++        x86jit_flush(jit);
++        flushes++;
++    }
++    qatomic_set(&flush_wanted, false);
++    end_exclusive();
++    cpu_exec_start(cpu);
++}
++
++void aemu_x86jit_fork_prepare(void)
++{
++    if (jit) {
++        x86jit_fork_prepare(jit);
++    }
++}
++
++void aemu_x86jit_fork_parent(void)
++{
++    if (jit) {
++        x86jit_fork_parent(jit);
++    }
++}
++
++/* the child inherits everything the parent translated (copy on write) */
++void aemu_x86jit_fork_child(void)
++{
++    if (jit) {
++        x86jit_fork_child(jit);
++    }
++}
++
++static void import_state(Ctx *c, CPUX86State *env)
++{
++    X86State *s = &c->s;
++    int n = M64 ? 16 : 8;
++    for (int i = 0; i < n; i++) {
++        s->r[i] = env->regs[i];
++    }
++    for (int i = n; i < 16; i++) {
++        s->r[i] = 0;
++    }
++    s->rip = env->eip;
++    x86_set_eflags(s, cpu_compute_eflags(env));
++    s->fs_base = env->segs[R_FS].base;
++    s->gs_base = env->segs[R_GS].base;
++    s->mxcsr = env->mxcsr;
++    for (int i = 0; i < n; i++) {
++        memcpy(s->xmm[i], &env->xmm_regs[i], 16);
++    }
++    /* x87: same layout as QEMU's (physical registers, fptags 1 = empty, fpus without TOP) */
++    for (int i = 0; i < 8; i++) {
++        s->fpr[i].m = env->fpregs[i].d.low;
++        s->fpr[i].se = env->fpregs[i].d.high;
++        s->fptag[i] = env->fptags[i];
++    }
++    s->fptop = env->fpstt & 7;
++    s->fpus = env->fpus & ~0x3800;
++    s->fpuc = env->fpuc;
++}
++
++static void export_state(Ctx *c, CPUX86State *env)
++{
++    X86State *s = &c->s;
++    int n = M64 ? 16 : 8;
++    for (int i = 0; i < n; i++) {
++        env->regs[i] = s->r[i];
++    }
++    env->eip = s->rip;
++    uint32_t e = x86_get_eflags(s);
++    env->cc_src = e & (CC_O | CC_S | CC_Z | CC_A | CC_P | CC_C);
++    env->cc_op = CC_OP_EFLAGS;
++    env->df = (e & DF_MASK) ? -1 : 1;
++    env->eflags = (env->eflags & (VM_MASK | RF_MASK)) | e | 0x2;   /* outside cpu_exec() env->eflags is the FULL eflags: x86_cpu_exec_enter() derives the next TCG step's flags from it */
++    for (int i = 0; i < n; i++) {
++        memcpy(&env->xmm_regs[i], s->xmm[i], 16);
++    }
++    if (env->mxcsr != s->mxcsr) {
++        cpu_set_mxcsr(env, s->mxcsr);                   /* ldmxcsr ran in generated code */
++    }
++    for (int i = 0; i < 8; i++) {
++        env->fpregs[i].d.low = s->fpr[i].m;
++        env->fpregs[i].d.high = s->fpr[i].se;
++        env->fptags[i] = s->fptag[i];
++    }
++    env->fpstt = s->fptop & 7;
++    env->fpus = s->fpus & ~0x3800;
++    if (env->fpuc != s->fpuc) {
++        cpu_set_fpuc(env, s->fpuc);                     /* fldcw ran in the helper: refresh the softfloat rounding state */
++    }
++}
++
++/* the SIMD registers at the time of the fault, out of the signal frame */
++static const uint8_t *frame_vregs(ucontext_t *uc)
++{
++    uint8_t *p = (uint8_t *)uc->uc_mcontext.__reserved;
++    for (size_t off = 0; off + 16 <= sizeof(uc->uc_mcontext.__reserved);) {
++        uint32_t magic = *(uint32_t *)(p + off), size = *(uint32_t *)(p + off + 4);
++        if (magic == 0x46508001u) {
++            return p + off + 16;                    /* fpsimd_context: head, fpsr, fpcr, vregs[32] */
++        }
++        if (!magic || !size) {
++            break;
++        }
++        off += size;
++    }
++    return NULL;
++}
++
++void aemu_x86jit_host_fault(CPUState *cpu, siginfo_t *info, void *puc, uint64_t guest_addr, bool is_valid)
++{
++    Ctx *c = tctx;
++    ucontext_t *uc = puc;
++    if (!c || !c->running || !jit || !x86jit_fault_info(jit, (const void *)(uintptr_t)uc->uc_mcontext.pc, &c->fi)) {
++        return;
++    }
++    for (int i = 0; i < 16; i++) {
++        c->fr[i] = uc->uc_mcontext.regs[i];
++    }
++    c->fnzcv = uc->uc_mcontext.pstate & 0xf0000000u;
++    const uint8_t *v = frame_vregs(uc);
++    if (v) {
++        memcpy(c->fxmm, v + 16 * 16, sizeof c->fxmm);       /* v16..v31 = xmm0..xmm15 */
++    } else {
++        memcpy(c->fxmm, c->s.xmm, sizeof c->fxmm);
++    }
++    __asm__ volatile("msr fpcr, xzr");                  /* the guest rounding mode must not leak into QEMU */
++    c->fault_addr = guest_addr;
++    c->fault_bus = info->si_signo == SIGBUS;
++    c->fault_maperr = !(is_valid && (page_get_flags(guest_addr) & PAGE_VALID));
++    sigprocmask(SIG_SETMASK, &uc->uc_sigmask, NULL);
++    siglongjmp(c->jb, 1);
++}
++
++/* Which instructions are handed to TCG, so that a slow program can be diagnosed from its log. The key is the opcode
++ * without prefixes (0f.., 0f38.., 0f3a..). Reported on stderr at 64, 512, 4096, ... handed-off instructions. */
++static void count_handoff(uint64_t pc)
++{
++    static uint32_t keys[96], hits[96];
++    static uint64_t total, next = 64;
++    uint8_t b = 0;
++    uint32_t key = 0;
++    for (int i = 0; i < 15 && !get_user_u8(b, pc + i); i++) {
++        if (b == 0x66 || b == 0x67 || b == 0xf0 || b == 0xf2 || b == 0xf3 || b == 0x2e || b == 0x36 || b == 0x3e ||
++            b == 0x26 || b == 0x64 || b == 0x65 || (M64 && (b & 0xf0) == 0x40)) {
++            continue;
++        }
++        key = b;
++        if (b == 0x0f && !get_user_u8(b, pc + i + 1)) {
++            key = key << 8 | b;
++            if ((b == 0x38 || b == 0x3a) && !get_user_u8(b, pc + i + 2)) {
++                key = key << 8 | b;
++            }
++        }
++        break;
++    }
++    for (int k = 0; k < 96; k++) {
++        uint32_t cur = qatomic_read(&keys[k]);
++        if (!cur) {
++            cur = qatomic_cmpxchg(&keys[k], 0, key + 1);
++        }
++        if (!cur || cur == key + 1) {
++            qatomic_inc(&hits[k]);
++            break;
++        }
++    }
++    uint64_t n = qatomic_fetch_inc(&total) + 1;
++    if (n != qatomic_read(&next)) {
++        return;
++    }
++    qatomic_set(&next, n * 8);
++    char line[400];
++    int len = 0;
++    uint64_t used[2] = { 0 };
++    for (int rank = 0; rank < 8; rank++) {
++        int best = -1;
++        for (int k = 0; k < 96; k++) {
++            if (keys[k] && !(used[k / 64] >> (k % 64) & 1) && (best < 0 || hits[k] > hits[best])) {
++                best = k;
++            }
++        }
++        if (best < 0) {
++            break;
++        }
++        used[best / 64] |= 1ull << (best % 64);
++        len += snprintf(line + len, sizeof line - len, " %x:%u", keys[best] - 1, hits[best]);
++    }
++    fprintf(stderr, "x86jit: %" PRIu64 " instructions handed to TCG, opcode:count%s\n", n, line);
++}
++
++/* one instruction under TCG */
++static int step_tcg(CPUState *cpu, int why)
++{
++    CPUX86State *env = cpu_env(cpu);
++    if (log_on) {
++        static uint64_t seen[48];
++        static int nseen;
++        uint64_t pc = env->eip;
++        int n = qatomic_read(&nseen), k = 0;
++        while (k < n && seen[k] != pc) {
++            k++;
++        }
++        if (k == n && n < 48) {
++            uint8_t b[12] = { 0 };
++            for (int i = 0; i < 12; i++) {
++                if (get_user_u8(b[i], pc + i)) {
++                    break;
++                }
++            }
++            seen[n] = pc;
++            qatomic_set(&nseen, n + 1);
++            fprintf(stderr, "x86jit: fallback why=%d pc=%" PRIx64 " bytes=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
++                    why, pc, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9]);
++        }
++    }
++    count_handoff(env->eip);
++    cpu->exception_index = -1;
++    qatomic_set(&cpu->neg.icount_decr.u16.high, 0);     /* a previous cpu_exit() would stop the block before it starts */
++    cpu_exec_start(cpu);
++    aemu_cpu_exec_one(cpu);
++    cpu_exec_end(cpu);
++    int excp = cpu->exception_index;
++    cpu->exception_index = -1;
++    return excp < 0 ? EXCP_INTERRUPT : excp;
++}
++
++int aemu_x86jit_exec(CPUState *cpu)
++{
++    CPUX86State *env = cpu_env(cpu);
++    current_cpu = cpu;              /* cpu_exec() normally sets this; system calls and exclusive sections need it */
++    Ctx *c = ctx_get(cpu);
++    if (!c || (env->eflags & (TF_MASK | VM_MASK))) {    /* no code cache, or a mode without translation: stay correct */
++        cpu_exec_start(cpu);
++        int r = cpu_exec(cpu);
++        cpu_exec_end(cpu);
++        return r;
++    }
++    import_state(c, env);
++    cpu_exec_start(cpu);
++    int why;
++    if (sigsetjmp(c->jb, 0)) {
++        /* guest memory fault inside generated code */
++        c->running = false;
++        for (int i = 0; i < 16; i++) {
++            c->s.r[i] = c->fr[i];
++        }
++        c->s.rip = c->fi.pc;
++        c->s.nzcv = x86_fault_nzcv(c->fnzcv, c->fi.fk);
++        memcpy(c->s.xmm, c->fxmm, sizeof c->s.xmm);
++        export_state(c, env);
++        cpu_exec_end(cpu);
++        force_sig_fault(c->fault_bus ? TARGET_SIGBUS : TARGET_SIGSEGV,
++                        c->fault_bus ? TARGET_BUS_ADRALN : c->fault_maperr ? TARGET_SEGV_MAPERR : TARGET_SEGV_ACCERR,
++                        c->fault_addr);
++        return EXCP_INTERRUPT;
++    }
++    for (;;) {
++        qatomic_set(&c->s.irq, 0);
++        smp_mb();
++        if (qatomic_read(&cpu->exit_request)) {
++            why = X86_EXIT_IRQ;
++            break;
++        }
++        if (!parallel && (cpu->tcg_cflags & CF_PARALLEL)) {
++            /* a second thread exists: translations need the x86 memory-ordering barriers from now on */
++            parallel = true;
++            x86jit_set_parallel(jit, 1);
++            flush_all(cpu);
++            continue;
++        }
++        if (qatomic_read(&flush_wanted)) {
++            flush_all(cpu);
++            continue;
++        }
++        c->running = true;
++        why = x86jit_run(jit, &c->s);
++        c->running = false;
++        if (why == X86_EXIT_FULL) {
++            flush_all(cpu);
++            continue;
++        }
++        if (why != X86_EXIT_IRQ || qatomic_read(&cpu->exit_request)) {
++            break;
++        }
++    }
++    export_state(c, env);
++    cpu_exec_end(cpu);
++    switch (why) {
++    case X86_EXIT_SYSCALL:
++#ifdef TARGET_X86_64
++        env->regs[R_ECX] = env->eip;                    /* what the instruction does: rcx = return address, r11 = rflags */
++        env->regs[11] = cpu_compute_eflags(env) & ~RF_MASK;
++#endif
++        return EXCP_SYSCALL;
++    case X86_EXIT_INT80:
++        return 0x80;
++    case X86_EXIT_IRQ:
++        qatomic_set(&cpu->exit_request, 0);
++        return EXCP_INTERRUPT;
++    case X86_EXIT_PREFETCH: {
++        uint64_t a = c->s.exit_addr;
++        force_sig_fault(TARGET_SIGSEGV, page_get_flags(a) & PAGE_VALID ? TARGET_SEGV_ACCERR : TARGET_SEGV_MAPERR, a);
++        return EXCP_INTERRUPT;
++    }
++    case X86_EXIT_DIVIDE:
++        force_sig_fault(TARGET_SIGFPE, TARGET_FPE_INTDIV, env->eip);
++        return EXCP_INTERRUPT;
++    default:                                            /* UNSUPPORTED, BKPT, KTRAP */
++        return step_tcg(cpu, why);
++    }
++}
+--- a/linux-user/i386/cpu_loop.c
++++ b/linux-user/i386/cpu_loop.c
+@@ -22,6 +22,7 @@
+ #include "qemu/timer.h"
+ #include "user-internals.h"
+ #include "cpu_loop-common.h"
++#include "aemu-jit-x86.h"
+ #include "signal-common.h"
+ #include "user-mmap.h"
+ 
+@@ -210,9 +211,16 @@
+     abi_ulong ret;
+ 
+     for(;;) {
+-        cpu_exec_start(cs);
+-        trapnr = cpu_exec(cs);
+-        cpu_exec_end(cs);
++#if AEMU_X86JIT
++        if (aemu_x86jit_enabled()) {
++            trapnr = aemu_x86jit_exec(cs);
++        } else
++#endif
++        {
++            cpu_exec_start(cs);
++            trapnr = cpu_exec(cs);
++            cpu_exec_end(cs);
++        }
+         process_queued_cpu_work(cs);
+ 
+         switch(trapnr) {
+--- a/linux-user/i386/meson.build
++++ b/linux-user/i386/meson.build
+@@ -10,3 +10,10 @@
+                             ])
+ 
+ linux_user_ss.add(when: 'TARGET_I386', if_true: vdso_inc)
++
++# AEmulator Plus: x86 / x86-64 -> AArch64 JIT (the generated code is AArch64: AArch64 hosts only)
++if cpu == 'aarch64'
++  aemu_x86jit_files = files('aemu-jit.c', 'x86jit/x86jit.c')
++  linux_user_ss.add(when: 'TARGET_I386', if_true: aemu_x86jit_files)
++  linux_user_ss.add(when: 'TARGET_X86_64', if_true: aemu_x86jit_files)
++endif
+--- a/linux-user/i386/target_elf.h
++++ b/linux-user/i386/target_elf.h
+@@ -7,8 +7,14 @@
+ 
+ #ifndef I386_TARGET_ELF_H
+ #define I386_TARGET_ELF_H
++#include "aemu-jit-x86.h"
++
+ static inline const char *cpu_get_model(uint32_t eflags)
+ {
++#if AEMU_X86JIT
++    return aemu_x86jit_cpu_model();     /* AEmulator Plus: the features x86jit translates */
++#else
+     return "max";
++#endif
+ }
+ #endif
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -53,6 +53,9 @@
+ #include "crypto/init.h"
+ #include "fd-trans.h"
+ #include "signal-common.h"
++#ifdef TARGET_I386
++#include "aemu-jit-x86.h"
++#endif
+ #include "loader.h"
+ #include "user-mmap.h"
+ #include "accel/tcg/perf.h"
+@@ -152,6 +155,9 @@
+     guest_clone_lock_hold();
+     start_exclusive();
+     mmap_fork_start();
++#if defined(TARGET_I386) && defined(__aarch64__)
++    aemu_x86jit_fork_prepare();
++#endif
+     cpu_list_lock();
+     qemu_plugin_user_prefork_lock();
+ }
+@@ -172,7 +178,13 @@
+         }
+         qemu_init_cpu_list();
+         gdbserver_fork(thread_cpu);
++#if defined(TARGET_I386) && defined(__aarch64__)
++        aemu_x86jit_fork_child();
++#endif
+     } else {
++#if defined(TARGET_I386) && defined(__aarch64__)
++        aemu_x86jit_fork_parent();
++#endif
+         cpu_list_unlock();
+     }
+     /*
+--- a/linux-user/mmap.c
++++ b/linux-user/mmap.c
+@@ -21,6 +21,9 @@
+ #include "trace.h"
+ #include "exec/log.h"
+ #include "qemu.h"
++#ifdef TARGET_I386
++#include "aemu-jit-x86.h"
++#endif
+ #include "user-internals.h"
+ #include "user-mmap.h"
+ #include "target_mman.h"
+@@ -829,6 +832,7 @@
+         }
+     }
+     shm_region_rm_complete(start, last);
++    aemu_jitalias_mapped(start, last, flags, fd, offset);
+  the_end:
+     trace_target_mmap_complete(start);
+     if (qemu_loglevel_mask(CPU_LOG_PAGE)) {
+@@ -1124,6 +1128,9 @@
+                  * ЯДРО по просьбе гостя, а не сам гость.
+                  */
+                 tb_invalidate_phys_range(start, start + len - 1);
++#if AEMU_X86JIT
++                aemu_x86jit_invalidate(start, start + len - 1);
++#endif
+             }
+         }
+     }
+--- a/linux-user/signal-common.h
++++ b/linux-user/signal-common.h
+@@ -49,6 +49,8 @@
+ void force_sig(int sig);
+ void force_sigsegv(int oldsig);
+ void force_sig_fault(int sig, int code, abi_ulong addr);
++/* AEmulator Plus: a crash handler sending itself the fault it caught. Returns true if it was queued for the guest. */
++bool aemu_reraise_fault(CPUArchState *env, int tsig, const void *guest_siginfo);
+ #if defined(TARGET_ARCH_HAS_SETUP_FRAME)
+ void setup_frame(int sig, struct target_sigaction *ka,
+                  target_sigset_t *set, CPUArchState *env);
+--- a/linux-user/signal.c
++++ b/linux-user/signal.c
+@@ -31,6 +31,9 @@
+ #include "trace.h"
+ #include "signal-common.h"
+ #include "guest_tls.h"
++#ifdef TARGET_I386
++#include "aemu-jit-x86.h"
++#endif
+ #include "host-signal.h"
+ #include "user/safe-syscall.h"
+ #include "tcg/tcg.h"
+@@ -639,12 +642,105 @@
+  * Force a synchronously taken QEMU_SI_FAULT signal. For QEMU the
+  * 'force' part is handled in process_pending_signals().
+  */
++#ifdef TARGET_I386
++/* The last guest SIGSEGV of this thread as it was raised, printed if the process then dies of it (ART catches many). */
++static __thread struct {
++    bool set;
++    uint64_t addr, rip, regs[CPU_NB_REGS], stack[4];
++    uint8_t at_rip[64], at_ret[64];
++    bool ok_rip, ok_ret;
++} aemu_fault;
++
++static void aemu_note_fault(CPUX86State *env, abi_ulong addr)
++{
++    aemu_fault.set = true;
++    aemu_fault.addr = addr;
++    aemu_fault.rip = env->eip;
++    for (int i = 0; i < CPU_NB_REGS; i++) {
++        aemu_fault.regs[i] = env->regs[i];
++    }
++    for (int i = 0; i < 4; i++) {
++        abi_ulong v = 0;
++        if (get_user_ual(v, env->regs[R_ESP] + i * sizeof(abi_ulong))) {
++            v = 0;
++        }
++        aemu_fault.stack[i] = v;
++    }
++    /* 48 bytes before and 16 from the address: the code that faulted, and the call that led to it */
++    aemu_fault.ok_rip = !copy_from_user(aemu_fault.at_rip, aemu_fault.rip - 48, 64);
++    aemu_fault.ok_ret = !copy_from_user(aemu_fault.at_ret, aemu_fault.stack[0] - 48, 64);
++}
++
++static void aemu_print_code(const char *what, uint64_t at, const uint8_t *b)
++{
++    char hex[64 * 2 + 1];
++    for (int i = 0; i < 64; i++) {
++        snprintf(hex + 2 * i, 3, "%02x", b[i]);
++    }
++    fprintf(stderr, "aemu-fault: code %s %" PRIx64 "-48: %s\n", what, at, hex);
++}
++
++static void aemu_report_fault(void)
++{
++    if (!aemu_fault.set) {
++        return;
++    }
++    fprintf(stderr, "aemu-fault: pid %d addr %" PRIx64 " rip %" PRIx64 "\n", getpid(), aemu_fault.addr, aemu_fault.rip);
++    for (int i = 0; i < CPU_NB_REGS; i += 4) {
++        fprintf(stderr, "aemu-fault: r%d..: %" PRIx64 " %" PRIx64 " %" PRIx64 " %" PRIx64 "\n", i, aemu_fault.regs[i],
++                aemu_fault.regs[i + 1], aemu_fault.regs[i + 2], aemu_fault.regs[i + 3]);
++    }
++    fprintf(stderr, "aemu-fault: stack %" PRIx64 " %" PRIx64 " %" PRIx64 " %" PRIx64 "\n", aemu_fault.stack[0],
++            aemu_fault.stack[1], aemu_fault.stack[2], aemu_fault.stack[3]);
++    if (aemu_fault.ok_rip) {
++        aemu_print_code("rip", aemu_fault.rip, aemu_fault.at_rip);
++    }
++    if (aemu_fault.ok_ret) {
++        aemu_print_code("ret", aemu_fault.stack[0], aemu_fault.at_ret);
++    }
++}
++#endif
++
++/*
++ * Android's debuggerd (like other crash handlers) restores SIG_DFL and sends its own thread the siginfo it caught.
++ * Passed to the host, the positive si_code makes it look like a fault inside QEMU ("QEMU internal SIGSEGV").
++ */
++bool aemu_reraise_fault(CPUArchState *env, int tsig, const void *guest_siginfo)
++{
++    target_siginfo_t info;
++    struct target_sigaction old;
++
++    if (tsig != TARGET_SIGSEGV && tsig != TARGET_SIGBUS && tsig != TARGET_SIGILL && tsig != TARGET_SIGFPE) {
++        return false;
++    }
++    memcpy(&info, guest_siginfo, sizeof info);
++    if (tswap32(info.si_code) <= 0 || do_sigaction(tsig, NULL, &old, 0) || old._sa_handler != TARGET_SIG_DFL) {
++        return false;
++    }
++#ifdef TARGET_I386
++    if (tsig == TARGET_SIGSEGV) {
++        aemu_report_fault();
++    }
++#endif
++    info.si_signo = tsig;
++    info.si_errno = tswap32(info.si_errno);
++    info.si_code = tswap32(info.si_code);
++    info._sifields._sigfault._addr = tswapal(info._sifields._sigfault._addr);
++    queue_signal(env, tsig, QEMU_SI_FAULT, &info);
++    return true;
++}
++
+ void force_sig_fault(int sig, int code, abi_ulong addr)
+ {
+     CPUState *cpu = thread_cpu;
+     CPUArchState *env = cpu_env(cpu);
+     target_siginfo_t info = {};
+ 
++#ifdef TARGET_I386
++    if (sig == TARGET_SIGSEGV) {
++        aemu_note_fault(env, addr);
++    }
++#endif
+     info.si_signo = sig;
+     info.si_errno = 0;
+     info.si_code = code;
+@@ -1272,6 +1368,10 @@
+         }
+     }
+ 
++#if defined(TARGET_I386) && defined(__aarch64__)
++    aemu_x86jit_host_fault(cpu, info, uc, guest_addr, is_valid);   /* no return if x86jit code faulted */
++#endif
++
+     /*
+      * If the access was not on behalf of the guest, within the executable
+      * mapping of the generated code buffer, then it is a host bug.
+@@ -1305,6 +1405,12 @@
+     bool is_write = host_signal_write(info, uc);
+     MMUAccessType access_type = adjust_signal_pc(&pc, is_write);
+ 
++#if defined(TARGET_I386) && defined(__aarch64__)
++    if (info->si_code == BUS_ADRALN) {
++        aemu_x86jit_host_fault(cpu, info, uc, h2g_nocheck((uintptr_t)info->si_addr), true);
++    }
++#endif
++
+     /*
+      * If the access was not on behalf of the guest, within the executable
+      * mapping of the generated code buffer, then it is a host bug.
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -9394,6 +9394,16 @@
+         } else if (i == 3) {
+             /* ppid */
+             g_string_printf(buf, FMT_pid " ", getppid());
++        } else if (i == 19) {
++            /* num_threads: guest threads only. ART aborts the zygote before a fork unless this is 1. */
++            CPUState *other;
++            int threads = 0;
++            cpu_list_lock();
++            CPU_FOREACH(other) {
++                threads++;
++            }
++            cpu_list_unlock();
++            g_string_printf(buf, "%d ", threads);
+         } else if (i == 21) {
+             /* starttime */
+             g_string_printf(buf, "%" PRIu64 " ", ts->start_boottime);
+@@ -12325,6 +12335,11 @@
+             if (!p) {
+                 return -TARGET_EFAULT;
+             }
++            if (arg1 == getpid() && arg2 == sys_gettid() &&
++                aemu_reraise_fault(cpu_env, arg3, p)) {
++                unlock_user(p, arg4, 0);
++                return 0;
++            }
+             target_to_host_siginfo(&uinfo, p);
+             memcpy(&tsi, p, sizeof(tsi));
+             unlock_user(p, arg3, 0);
+@@ -16140,7 +16155,18 @@
+         if (!p) {
+             return -TARGET_EFAULT;
+         }
+-        ret = get_errno(memfd_create(p, arg2));
++        /*
++         * AEmulator Plus: the arm64 loader refuses memfd_create("jit-cache") so that ART keeps one view, but system_server
++         * may not map memory writable and executable and crashed at its first compile without the second view. It gets
++         * the memfd under another name; aemu_jitalias keeps the two views coherent for the translator.
++         */
++        {
++            bool jit = !strncmp(p, "jit-cache", 9) || !strncmp(p, "/jit-cache", 10);
++            ret = get_errno(memfd_create(jit && getuid() == 1000 ? "aemu-jitdual" : p, arg2));
++            if (jit && !is_error(ret)) {
++                aemu_jitalias_register(ret);
++            }
++        }
+         fd_trans_unregister(ret);
+         unlock_user(p, arg1, 0);
+         return ret;
+--- a/linux-user/x86_64/target_elf.h
++++ b/linux-user/x86_64/target_elf.h
+@@ -7,8 +7,14 @@
+ 
+ #ifndef X86_64_TARGET_ELF_H
+ #define X86_64_TARGET_ELF_H
++#include "aemu-jit-x86.h"
++
+ static inline const char *cpu_get_model(uint32_t eflags)
+ {
++#if AEMU_X86JIT
++    return aemu_x86jit_cpu_model();     /* AEmulator Plus: the features x86jit translates */
++#else
+     return "max";
++#endif
+ }
+ #endif
+--- a/tests/fp/meson.build
++++ b/tests/fp/meson.build
+@@ -7,6 +7,8 @@
+   subdir_done()
+ endif
+ 
++subdir_done()
++
+ sfcflags = [
+   # softfloat defines
+   '-DSOFTFLOAT_ROUND_ODD',

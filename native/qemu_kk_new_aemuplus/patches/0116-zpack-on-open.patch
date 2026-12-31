@@ -1,0 +1,93 @@
+--- a/linux-user/elfload.c
++++ b/linux-user/elfload.c
+@@ -6,6 +6,7 @@
+ #include <sys/shm.h>
+ 
+ #include "qemu.h"
++#include "zpack.h"
+ #include "user-internals.h"
+ #include "signal-common.h"
+ #include "loader.h"
+@@ -3625,6 +3626,7 @@
+         error_report_err(err);
+         exit(-1);
+     }
++    zpk_hydrate(fd);
+ 
+     retval = read(fd, bprm_buf, BPRM_BUF_SIZE);
+     if (retval < 0) {
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -29,6 +29,7 @@
+ 
+ #include "qapi/error.h"
+ #include "qemu.h"
++#include "zpack.h"
+ #include "user-internals.h"
+ #include "qemu/path.h"
+ #include "qemu/queue.h"
+@@ -777,6 +778,7 @@
+ 
+     /* Scan interp_prefix dir for replacement files. */
+     init_paths(interp_prefix);
++    zpk_init(interp_prefix);   /* <vm>/pack beside the -L root, if it is there */
+ 
+     init_qemu_uname_release();
+ 
+@@ -893,6 +895,7 @@
+             _exit(EXIT_FAILURE);
+         }
+     }
++    zpk_hydrate(execfd);
+ 
+     /*
+      * ★ Режим «init прошивки» (патч 0077): гостевой путь программы запоминаем
+--- a/linux-user/meson.build
++++ b/linux-user/meson.build
+@@ -9,6 +9,16 @@
+ 
+ linux_user_ss.add(files(
+   'guest_alarm.c',
++  'guest_zpack.c',
++  'zstd/common/entropy_common.c',
++  'zstd/common/error_private.c',
++  'zstd/common/fse_decompress.c',
++  'zstd/common/xxhash.c',
++  'zstd/common/zstd_common.c',
++  'zstd/decompress/huf_decompress.c',
++  'zstd/decompress/zstd_ddict.c',
++  'zstd/decompress/zstd_decompress.c',
++  'zstd/decompress/zstd_decompress_block.c',
+   'guest_ashmem.c',
+   'guest_binder.c',
+   'guest_fb.c',
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -164,6 +164,7 @@
+ #include "guest_ids.h"
+ #include "guest_net.h"
+ #include "guest_proc.h"
++#include "zpack.h"
+ #include "guest_fs.h"
+ #include "guest_oom.h"
+ #include "guest_script.h"
+@@ -10838,6 +10839,9 @@
+                                   target_to_host_bitmask(arg2, fcntl_flags_tbl),
+                                   arg3, true));
+         fd_trans_unregister(ret);
++        if (ret >= 0) {
++            zpk_hydrate(ret);   /* compressed system files (guest_zpack.c) */
++        }
+         guest_trace_opened(p, ret);
+         guest_oom_opened(p, arg2, ret);
+         unlock_user(p, arg1, 0);
+@@ -10850,6 +10854,9 @@
+                                   target_to_host_bitmask(arg3, fcntl_flags_tbl),
+                                   arg4, true));
+         fd_trans_unregister(ret);
++        if (ret >= 0) {
++            zpk_hydrate(ret);   /* compressed system files (guest_zpack.c) */
++        }
+         guest_trace_opened(p, ret);
+         guest_oom_opened(p, arg3, ret);
+         unlock_user(p, arg2, 0);

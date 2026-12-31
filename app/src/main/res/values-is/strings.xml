@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Setja upp…</string>
     <string name="vs_recovery_failed">Ekki recovery-mynd</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Setja upp delta-OTA-mynd ofan á þessa kerfismynd</string>
-    <string name="vs_ota_sub">Stigvaxandi uppfærslu-zip. Lýsigögn þess eru borin saman við build.prop þessa kerfis áður en nokkru er breytt.</string>
     <string name="vs_ota_button">Setja upp…</string>
     <string name="vs_ota_checking">Athuga OTA…</string>
     <string name="vs_ota_confirm_title">Setja upp þetta OTA?</string>

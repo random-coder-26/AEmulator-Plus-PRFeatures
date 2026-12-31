@@ -9,7 +9,12 @@ import java.io.File
 class OpenGlTest {
     @Test fun upTo404TheBridgeIsTheOnlyEglImpl() {
         // (EGL of 2.0 - 4.0 insists on impl 0 and merges the configs of impl 1: libagl's must not stay next to ours)
-        for (api in listOf(5, 7, 8, 10, 14, 15)) assertEquals("api $api", "0 0 aemu\n", OpenGl.eglCfg(api))
+        for (api in listOf(5, 7, 8, 10)) assertEquals("api $api", "0 0 aemu\n", OpenGl.eglCfg(api))
+    }
+
+    @Test fun iceCreamSandwichFillsBothSlotsWithTheBridge() {
+        // (Samsung's eglTerminate calls into the hardware slot unchecked)
+        for (api in listOf(14, 15)) assertEquals("api $api", "0 0 aemu\n0 1 aemu\n", OpenGl.eglCfg(api))
     }
 
     @Test fun laterLoadersKeepAndroidAsTheFirstLineAndTheBridgeAsTheLast() {

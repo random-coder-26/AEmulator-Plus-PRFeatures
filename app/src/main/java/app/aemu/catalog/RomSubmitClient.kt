@@ -1,5 +1,7 @@
 package app.aemu.catalog
 
+import app.aemu.core.headerLong
+
 import app.aemu.R
 import app.aemu.core.localizedError
 import kotlinx.coroutines.Dispatchers
@@ -193,7 +195,7 @@ object RomSubmitClient {
                         continue
                     }
                     if (code != HttpURLConnection.HTTP_OK) return@withContext null
-                    return@withContext conn.getHeaderFieldLong("Content-Length", -1L).takeIf { it >= RomSubmission.MIN_REPORTED_SIZE }
+                    return@withContext conn.headerLong("Content-Length", -1L).takeIf { it >= RomSubmission.MIN_REPORTED_SIZE }
                 } finally { conn.disconnect() }
             }
             null

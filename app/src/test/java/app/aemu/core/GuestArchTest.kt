@@ -96,6 +96,31 @@ class GuestArchTest {
         assertEquals("libqemu_i386.so", GuestArch.X86_64.n64Translator32(false, true, all))
     }
 
+    @Test fun x86JitCpuModelHasMovbe() {
+        for (arch in listOf(GuestArch.X86, GuestArch.X86_64)) {
+            val e = mutableMapOf<String, String>()
+            arch.addJitCpu(e)
+            assertEquals("Nehalem,+movbe", e["AEMU_JIT_CPU"])
+        }
+        val arm = mutableMapOf<String, String>()
+        GuestArch.ARM.addJitCpu(arm)
+        assertEquals(emptyMap<String, String>(), arm)
+        val own = mutableMapOf("AEMU_JIT_CPU" to "max")
+        GuestArch.X86.addJitCpu(own)
+        assertEquals("max", own["AEMU_JIT_CPU"])
+    }
+
+    @Test fun x86JitReplacesOnlyTheX86Translators() {
+        val all = { _: String -> true }
+        assertEquals("libqemu_i386.so", GuestArch.X86.withX86Jit("libqemu_i386.so", false, all))
+        assertEquals("libqemu_i386_jit.so", GuestArch.X86.withX86Jit("libqemu_i386.so", true, all))
+        assertEquals("libqemu_i386_jit.so", GuestArch.X86_64.withX86Jit("libqemu_i386.so", true, all))
+        assertEquals("libqemu_x86_64_jit.so", GuestArch.X86_64.withX86Jit("libqemu_x86_64.so", true, all))
+        assertEquals("libqemu_x86_64.so", GuestArch.X86_64.withX86Jit("libqemu_x86_64.so", true) { false })   // a build without the binary
+        assertEquals("libqemu_arm.so", GuestArch.ARM.withX86Jit("libqemu_arm.so", true, all))
+        assertEquals("libqemu_a32jit.so", GuestArch.ARM.withX86Jit("libqemu_a32jit.so", true, all))
+    }
+
     @Test fun nativeEngineTranslators() {
         assertEquals("libqemu_arm.so", GuestArch.ARM.n64Lib32)
         assertEquals(null, GuestArch.ARM.n64Lib64)
@@ -132,6 +157,17 @@ class GuestArchTest {
         assertEquals(Engine.KK, stored(19, GuestArch.ARM, "armeabi-v7a").effective().engine)
         assertEquals(Engine.N64, stored(28, GuestArch.ARM, "arm64-v8a").effective().engine)
         assertEquals(Engine.N64, stored(26, GuestArch.ARM, "armeabi-v7a").effective().engine)
+        // 32-bit 5.0 - 7.1: native engine as translator and runner, the pre-Treble HAL set as before
+        for (api in 21..25) stored(api, GuestArch.ARM, "armeabi-v7a").effective().let {
+            assertEquals("api $api", Engine.N64, it.engine)
+            assertEquals("api $api", Engine.KK, it.halEngine)
+        }
+        // below 5.0 nothing changes; 8.0+ and arm64 firmware keep the native HALs
+        assertEquals(Engine.KK, stored(19, GuestArch.ARM, "armeabi-v7a").effective().halEngine)
+        assertEquals(Engine.N64, stored(26, GuestArch.ARM, "armeabi-v7a").effective().halEngine)
+        assertEquals(Engine.N64, stored(23, GuestArch.ARM, "arm64-v8a").effective().halEngine)
+        // framework-less builds keep their own boot path
+        assertEquals(Engine.KK, stored(23, GuestArch.ARM, "armeabi-v7a").copy(skin = "KaiOS").effective().engine)
     }
 
     @Test fun arm64FirmwareWithAnX86AbiPropertyStaysNative() {

@@ -1,6 +1,9 @@
-/* Modified for AEmulator Sunset, 2026-10-03: preserve restored VM settings.
+/* Modified for AEmulator Plus, 2026-12-28: the folder of a git import is removed with its files.
+ * Modified for AEmulator Sunset, 2026-10-03: preserve restored VM settings.
  * GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.ui
+
+import app.aemu.core.Promise
 
 import app.aemu.core.userMessage
 import app.aemu.R
@@ -56,7 +59,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     }
     @Volatile private var lastRequest: Retry? = null
     /** The question the import thread is waiting on, if any (see [ask]). */
-    @Volatile private var pendingChoice: java.util.concurrent.CompletableFuture<Int>? = null
+    @Volatile private var pendingChoice: Promise<Int>? = null
     /** The application context does not know the language picked in the app; this one does. */
     private val lctx: android.content.Context get() = app.aemu.AppPrefs.wrap(getApplication())
 
@@ -70,6 +73,26 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     fun refresh() {
         viewModelScope.launch {
             _images.value = withContext(Dispatchers.IO) { ImageStore.list(getApplication()) }
+        }
+    }
+
+    private var sizesJob: kotlinx.coroutines.Job? = null
+
+    /** Empties what stopped machines had decompressed, then measures every machine again for its card. */
+    fun refreshSizes() {
+        if (sizesJob?.isActive == true) return
+        val appCtx = getApplication<Application>()
+        sizesJob = viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                // The VM process holds the storage lease until it is killed, a moment after its window closes: retry until it lets go
+                var tries = 0
+                while (!app.aemu.core.SystemPack.reclaimAll(appCtx) && ++tries < 8) kotlinx.coroutines.delay(1500)
+                for (img in ImageStore.list(appCtx)) runCatching {
+                    val size = ImageStore.du(app.aemu.core.VmPaths(appCtx, img.id).dir)
+                    if (size != img.sizeBytes) ImageStore.update(appCtx, img.id) { it.copy(sizeBytes = size) }
+                }
+            }
+            refresh()
         }
     }
 
@@ -120,7 +143,14 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
                 val done = if (note.isBlank()) img else (ImageStore.update(ctx, img.id) { it.copy(oneTimeNote = "") } ?: img.copy(oneTimeNote = ""))
                 if (note.isNotBlank()) _romNote.value = note
                 _import.value = _import.value.copy(active = false, done = done, step = lctx.getString(R.string.import_ready), progress = 1f)
-                if (deleteWhenDone) uris.forEach { u -> if (u.scheme == "file") u.path?.let { java.io.File(it).delete() } }
+                if (deleteWhenDone) uris.forEach { u ->
+                    if (u.scheme == "file") u.path?.let { p ->
+                        val f = java.io.File(p)
+                        f.delete()
+                        // the partitions of a git import come in a folder of their own (downloads/git-<time>), which goes with the last of them
+                        f.parentFile?.takeIf { it.name.startsWith("git-") }?.delete()
+                    }
+                }
             } catch (t: Throwable) {
                 if (t.message != "cancelled") addLog("FAILED: " + android.util.Log.getStackTraceString(t))
                 else addLog("cancelled")
@@ -160,7 +190,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     /** Runs on the import thread: shows the question and waits for the answer (the position of an option, or CANCEL). */
     private fun ask(prompt: PartitionPrompt): Int {
-        val answer = java.util.concurrent.CompletableFuture<Int>()
+        val answer = Promise<Int>()
         pendingChoice = answer
         _import.value = _import.value.copy(choice = prompt)
         // polled, not a bare get(): if the import was cancelled (or the screen that shows the question is gone) nothing would ever

@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">Орнату…</string>
     <string name="vs_recovery_failed">Recovery образы емес</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Осы жүйелік образдың үстіне дельта OTA образын орнату</string>
-    <string name="vs_ota_sub">Инкрементті жаңарту zip-і. Ештеңе өзгертілмес бұрын оның метадеректері осы жүйенің build.prop файлымен салыстырылады.</string>
     <string name="vs_ota_button">Орнату…</string>
     <string name="vs_ota_checking">OTA тексерілуде…</string>
     <string name="vs_ota_confirm_title">Осы OTA орнатылсын ба?</string>

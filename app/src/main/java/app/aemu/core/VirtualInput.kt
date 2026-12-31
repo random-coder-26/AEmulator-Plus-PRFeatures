@@ -172,6 +172,41 @@ class SliderProtocol {
 }
 
 /**
+ * Added for AEmulator Plus, 2026-12-29. The rotating bezel of a Tizen watch: an evdev device named "tizen_detent" that only ever sends
+ * REL_WHEEL. Enlightenment compares a wheel event's device name with that one (e_devicemgr_detent_is_detent) and sends the wheel to the
+ * focused app as a detent (eext_rotary_event_handler_add, ECORE_EVENT_DETENT_ROTATE). Emulated in the guest preload of the Tizen engine
+ * (native/tizen5/display_shim.c, "bezel"), which makes open("/dev/input/event1") a connection to the app's socket and answers the EVIOC*
+ * questions; the records are ordinary 16-byte input_events. Which sign is clockwise was found with the firmware's own first-run tutorial
+ * ("turn the bezel clockwise"): REL_WHEEL -1 moved it on, +1 did nothing.
+ */
+class RotaryProtocol {
+    /** [clicks] detents, positive clockwise: one REL_WHEEL and one SYN_REPORT each. */
+    fun frame(clicks: Int, nanos: Long): ByteArray {
+        val n = kotlin.math.abs(clicks)
+        val b = ByteBuffer.allocate(n * 2 * EV).order(ByteOrder.LITTLE_ENDIAN)
+        fun put(type: Int, code: Int, value: Int) {
+            b.putInt((nanos / 1_000_000_000).toInt()).putInt(((nanos % 1_000_000_000) / 1000).toInt())
+            b.putShort(type.toShort()).putShort(code.toShort()).putInt(value)
+        }
+        repeat(n) {
+            put(EV_REL, REL_WHEEL, if (clicks > 0) CLOCKWISE else -CLOCKWISE)
+            put(EV_SYN, SYN_REPORT, 0)
+        }
+        return b.array()
+    }
+
+    companion object {
+        const val NODE_NAME = "tizen_detent"
+        /** The REL_WHEEL value of one clockwise detent. */
+        const val CLOCKWISE = -1
+        const val REL_WHEEL = 8
+        private const val EV = 16
+        private const val EV_SYN = 0; private const val EV_REL = 2
+        private const val SYN_REPORT = 0
+    }
+}
+
+/**
  * The generic gamepad (input method "Gamepad"): an emulated external game controller, an evdev device named "AEmulator Gamepad"
  * (emulated in the guest shim / native runner, see native/guestshim/vinput.h) that the guest's EventHub takes for a USB or
  * Bluetooth pad plugged into the phone. Unlike the Xperia Play pad above it is a device of its own, so the guest sees real

@@ -280,7 +280,7 @@ object LegacyFirmware {
             if (exists(at) && !(isEmptyMountPoint(at) && at.deleteRecursively())) return
             runCatching {
                 at.parentFile?.mkdirs()
-                Files.createSymbolicLink(at.toPath(), Paths.get(target))
+                FsLinks.symlink(at.toPath(), Paths.get(target))
                 made.add(what)
             }.onFailure { log("legacy layout: cannot link $what (${it.message})") }
         }
@@ -305,7 +305,7 @@ object LegacyFirmware {
         if (exists(at)) return false
         return runCatching {
             at.parentFile?.mkdirs()
-            Files.createSymbolicLink(at.toPath(), Paths.get("graphics/fb0"))
+            FsLinks.symlink(at.toPath(), Paths.get("graphics/fb0"))
             true
         }.getOrDefault(false)
     }
@@ -347,7 +347,7 @@ object LegacyFirmware {
         if (exists(at)) return 0
         return runCatching {
             at.parentFile?.mkdirs()
-            Files.createSymbolicLink(at.toPath(), Paths.get("fb0"))
+            FsLinks.symlink(at.toPath(), Paths.get("fb0"))
             n
         }.getOrDefault(0)
     }

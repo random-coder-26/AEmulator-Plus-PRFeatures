@@ -1,0 +1,76 @@
+Смена режима: отказ хозяина (EPERM) превращаем в успех, иначе зигота 4.4 падает на каждом fork.
+
+Симптом. На телефоне, где накопитель — FUSE/sdcardfs (Samsung, Android 6), ни один
+процесс приложения не переживает fork:
+
+  E cutils   Failed to chmod(/mnt/shell/emulated/0, 0): Operation not permitted
+  E dalvikvm cannot mountExternalStorage(): Operation not permitted
+  E dalvikvm VM aborting
+
+а system_server не может запустить собственные службы (BOOT FAILURE making
+Package Manager Service ready).
+
+Причина. Зигота 4.4 на каждый fork делает fs_prepare_dir("/mnt/shell/emulated/0",
+0000, 0, 0) (mkdir + chmod + chown). Путь уведён в общую папку образа на накопителе
+телефона, а FUSE/sdcardfs режимов не меняют вовсе — chmod даже у своего каталога
+даёт EPERM. Патчи 0016 (chown) и 0025 исходили из того, что сам chmod проходит.
+
+Как и chown (0016), chmod/fchmod/fchmodat отвечают успехом на EPERM. Остальные
+ошибки (EACCES, ENOENT, EROFS...) остаются настоящими. GUEST_CHMOD_STRICT=1
+отключает. stat по-прежнему отдаёт настоящий режим.
+
+Сама функция guest_ids_chmod_forgive() — в src/guest_ids.c (копируется в
+linux-user/), этот патч только подключает её в syscall.c.
+
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index ac86c39..56987bd 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -193,6 +193,20 @@ static abi_long guest_own(abi_long ret, const char *what)
+     }
+     return ret;
+ }
++
++/*
++ * ★ Отказ в смене режима (EPERM на общей папке карты, где FUSE телефона режимов
++ * не меняет) тоже превращаем в успех: иначе fs_prepare_dir зиготы 4.4 для
++ * /mnt/shell/emulated/0 даёт «cannot mountExternalStorage()» и «VM aborting» на
++ * каждом fork. Подробности — в linux-user/guest_ids.c.
++ */
++static abi_long guest_mode(abi_long ret, const char *what)
++{
++    if (is_error(ret) && guest_ids_chmod_forgive(errno, what)) {
++        return 0;
++    }
++    return ret;
++}
+ #include "user/syscall-trace.h"
+ #include "special-errno.h"
+ #include "qapi/error.h"
+@@ -11332,7 +11346,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+                 lstat(path_nofollow_at(AT_FDCWD, p), &entry) == 0 && S_ISDIR(entry.st_mode)) {
+                 mode |= S_IXUSR;
+             }
+-            ret = get_errno(chmod(host, mode));
++            ret = guest_mode(get_errno(chmod(host, mode)), "chmod");
+         }
+         unlock_user(p, arg1, 0);
+         return ret;
+@@ -12736,7 +12750,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+         return get_errno(ftruncate(arg1, arg2));
+ #endif
+     case TARGET_NR_fchmod:
+-        return get_errno(fchmod(arg1, arg2));
++        return guest_mode(get_errno(fchmod(arg1, arg2)), "fchmod");
+ #if defined(TARGET_NR_fchmodat)
+     case TARGET_NR_fchmodat:
+         if (!(p = lock_user_string(arg2)))
+@@ -12750,7 +12764,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+                 lstat(path_nofollow_at(arg1, p), &entry) == 0 && S_ISDIR(entry.st_mode)) {
+                 mode |= S_IXUSR;
+             }
+-            ret = get_errno(fchmodat(arg1, host, mode, 0));
++            ret = guest_mode(get_errno(fchmodat(arg1, host, mode, 0)), "fchmodat");
+         }
+         unlock_user(p, arg2, 0);
+         return ret;

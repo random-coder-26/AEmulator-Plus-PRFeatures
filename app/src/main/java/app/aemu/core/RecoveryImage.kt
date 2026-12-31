@@ -3,6 +3,8 @@ package app.aemu.core
 import android.system.Os
 import app.aemu.importer.AbLayout
 import app.aemu.importer.BootImage
+import app.aemu.importer.BytesSource
+import app.aemu.importer.VendorBoot
 import java.io.File
 import java.io.RandomAccessFile
 
@@ -105,9 +107,18 @@ object RecoveryImage {
         }.getOrDefault(false)
     }
 
+    /**
+     * The files of a recovery image: the ramdisk of an "ANDROID!" image, or, for a vendor_boot image ("VNDRBOOT", Android 11+
+     * devices without a recovery partition, e.g. OrangeFox for the Galaxy A55), its recovery ramdisk fragment.
+     */
+    internal fun ramdiskOf(image: ByteArray): List<BootImage.CpioEntry>? = runCatching {
+        if (VendorBoot.probe(image)) VendorBoot.read(BytesSource(image), recovery = true)?.ramdisk
+        else BootImage.ramdisk(image)
+    }.getOrNull()
+
     /** Unpacks a recovery (or boot) image; false when it holds no recovery program. */
     fun install(paths: VmPaths, image: ByteArray, log: (String) -> Unit): Boolean {
-        val rd = runCatching { BootImage.ramdisk(image) }.getOrNull()
+        val rd = ramdiskOf(image)
         if (rd.isNullOrEmpty() || !hasProgram(rd)) { log("recovery: image has no recovery program"); return false }
         return installEntries(paths, rd, log)
     }
@@ -1032,13 +1043,13 @@ sysfs /sys sysfs rw,relatime 0 0
                 override fun visitFile(file: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
                     if (attrs.isSymbolicLink) {
                         runCatching {
-                            val target = java.nio.file.Files.readSymbolicLink(file).toString()
+                            val target = FsLinks.read(file).toString()
                             val top = target.trimStart('/').substringBefore('/')
                             if (target.startsWith("/") && !target.startsWith(outside) && top !in skipTop && top.isNotEmpty()) {
                                 val dest = root.resolve(target.trimStart('/')).normalize()
                                 val rel = file.parent.relativize(dest).toString().ifEmpty { "." }
                                 java.nio.file.Files.delete(file)
-                                java.nio.file.Files.createSymbolicLink(file, java.nio.file.Paths.get(rel))
+                                FsLinks.symlink(file, java.nio.file.Paths.get(rel))
                                 n++
                             }
                         }
@@ -1120,7 +1131,7 @@ sysfs /sys sysfs rw,relatime 0 0
             val next = File(done, part)
             if (!java.nio.file.Files.isSymbolicLink(next.toPath())) { done = next; continue }
             if (++hops > 16) return null
-            val target = java.nio.file.Files.readSymbolicLink(next.toPath()).toString()
+            val target = FsLinks.read(next.toPath()).toString()
             // a link of ours out of the root (/system, /data...) points at the firmware's partitions: never edit those
             if (target.startsWith(r.absoluteFile.parentFile?.parent ?: r.absolutePath)) return null
             if (target.startsWith("/")) done = r

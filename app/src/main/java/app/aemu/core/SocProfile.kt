@@ -529,6 +529,35 @@ object SocProfiles {
         return null
     }
 
+    /**
+     * Added for AEmulator Plus (2026-12-24). The Unisoc / Spreadtrum chip a firmware is built for, when its vendor code asks
+     * which one it runs on: libcommonutils.so's get_platform() passes a null pointer to strstr() when it is shown the phone's
+     * chip (BQ-4030G, SC7731E: hidlserver dies, system_server waits for it on its main thread, the Watchdog kills it and zygote
+     * restarts). Null for every other firmware.
+     */
+    fun unisocFirmwareChip(root: java.io.File): SocSpec? {
+        if (listOf("vendor/lib", "system/vendor/lib", "vendor/lib64", "system/vendor/lib64").none { java.io.File(root, "$it/libcommonutils.so").isFile }) return null
+        for (n in listOf("vendor/build.prop", "system/vendor/build.prop", "system/build.prop")) {
+            val platform = runCatching {
+                java.io.File(root, n).takeIf { it.isFile && it.length() < 1_000_000 }?.let { PropArea.parseProps(it.readText()).toMap()["ro.board.platform"] }
+            }.getOrNull()?.trim()
+            if (platform.isNullOrEmpty()) continue
+            return presets.firstOrNull { it.platform.equals(platform, true) && (it.hardware.startsWith("Spreadtrum", true) || it.hardware.startsWith("Unisoc", true)) }
+        }
+        return null
+    }
+
+    /**
+     * The "Host" chip with only the two names that say which chip it is (the "Hardware" line and ro.board.platform) taken from
+     * [chip]. Cores, clocks and GPU stay the phone's, so nothing gets slower.
+     */
+    fun withChipNames(host: SocResolved, chip: SocSpec): SocResolved = SocResolved(
+        host.id, host.label,
+        host.cpuinfo.replace(Regex("(?m)^Hardware\\t:.*$")) { "Hardware\t: ${chip.hardware}" },
+        host.soc0, host.props + ("ro.board.platform" to chip.platform), host.cpuCount, host.cpuFreqs,
+        host.gpuVendor, host.gpuRenderer, host.files,
+    )
+
     // ---- cpuinfo --------------------------------------------------------------------------------------------------
 
     private fun hex(v: Int, width: Int = 0) = "0x" + Integer.toHexString(v).padStart(width, '0')

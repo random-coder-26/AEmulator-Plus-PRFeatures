@@ -187,7 +187,7 @@ object SymlinkLoops {
             if (expansions > MAX_SYMLINKS) {
                 return ResolveResult(true, counts)
             }
-            val target = runCatching { Files.readSymbolicLink(candidate).toString().replace('\\', '/') }
+            val target = runCatching { FsLinks.read(candidate).toString().replace('\\', '/') }
                 .getOrNull() ?: return ResolveResult(false, counts)
             cur.removeAt(cur.size - 1)
             if (target.startsWith("/")) cur.clear()

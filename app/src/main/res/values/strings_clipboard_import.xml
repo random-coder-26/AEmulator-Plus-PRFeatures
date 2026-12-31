@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AEmulator Plus, 2026-12-28: "Import from clipboard" (a download link or a git repository). English only for now; other languages fall back to it. -->
+<resources>
+    <string name="clip_import">Import from clipboard</string>
+    <string name="clip_import_sub">A firmware download link or a git repository</string>
+    <string name="clip_no_link">The clipboard has no link</string>
+    <string name="clip_import_busy">An import is already running</string>
+    <string name="clip_not_firmware">Not a firmware file or a git repository. Opening the link in the browser.</string>
+    <string name="git_title">Getting firmware from git</string>
+    <string name="git_cloning">Cloning the repository… %1$d%%</string>
+    <string name="git_reading">Reading the repository…</string>
+    <string name="git_extracting">Extracting %1$s: %2$s / %3$s</string>
+    <string name="rom_dl_done_many">%1$d files ready, tap to import</string>
+    <string name="git_err_not_found">The repository was not found. Check the link.</string>
+    <string name="git_err_auth">The repository needs a login, which is not supported.</string>
+    <string name="git_err_branch">The repository has no branch or tag called %1$s.</string>
+    <string name="git_err_empty">The repository is empty.</string>
+    <string name="git_err_no_partitions">No firmware partitions were found in the repository (boot, recovery, system, vendor, product, system_ext, odm …).</string>
+    <string name="git_err_no_system">The repository has no system partition (a system folder or system.img).</string>
+    <string name="git_err_lfs">The partition images are stored with Git LFS, which is not supported: the repository only holds pointers to them.</string>
+    <string name="git_err_space">Not enough free space for this repository.</string>
+    <string name="git_err_space_mb">Not enough free space: about %1$s MB are needed, %2$s MB are free.</string>
+    <string name="git_err_other">The repository could not be read.</string>
+</resources>

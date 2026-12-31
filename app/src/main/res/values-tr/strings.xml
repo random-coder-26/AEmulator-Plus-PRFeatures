@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">Günlükler kaydedildi: %1$s</string>
     <string name="m_save_logs_fail">Günlükler kaydedilemedi: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Bu sistem imajının üzerine delta OTA imajı kur</string>
-    <string name="vs_ota_sub">Artımlı bir güncelleme zip’i. Herhangi bir şey değiştirilmeden önce meta verileri bu sistemin build.prop dosyasıyla karşılaştırılır.</string>
     <string name="vs_ota_button">Kur…</string>
     <string name="vs_ota_checking">OTA denetleniyor…</string>
     <string name="vs_ota_confirm_title">Bu OTA kurulsun mu?</string>

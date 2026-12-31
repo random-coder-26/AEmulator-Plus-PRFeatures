@@ -10,14 +10,15 @@
  */
 #ifndef AEMU_NETHOOK_H
 #define AEMU_NETHOOK_H
-#ifndef __aarch64__
-#error "aemu_nethook.h is for the arm64 runner"
+#if !defined(__aarch64__) && !defined(__arm__)
+#error "aemu_nethook.h is for the arm64 and ARM32 runners"
 #endif
 
 #define NH_PASS 0x7fffffffL
 
 static int nh_port, nh_dns;
 
+#ifdef __aarch64__
 static inline long nh_sc(long n, long a, long b, long c, long d, long e, long f) {
     register long x8 __asm__("x8") = n; register long x0 __asm__("x0") = a; register long x1 __asm__("x1") = b;
     register long x2 __asm__("x2") = c; register long x3 __asm__("x3") = d; register long x4 __asm__("x4") = e; register long x5 __asm__("x5") = f;
@@ -25,6 +26,12 @@ static inline long nh_sc(long n, long a, long b, long c, long d, long e, long f)
     return x0;
 }
 enum { NH_fcntl = 25, NH_connect = 203, NH_sendto = 206, NH_getsockopt = 209, NH_ppoll = 73 };
+#else
+/* ARM EABI (the native32 engine): the runner's own sc() (start.S) makes the call, so it is made from the image the filter lets through */
+extern long sc(long nr, long a, long b, long c, long d, long e, long f);
+#define nh_sc sc
+enum { NH_fcntl = 221 /* fcntl64 */, NH_connect = 283, NH_sendto = 290, NH_getsockopt = 295, NH_ppoll = 336 };
+#endif
 
 static int nh_atoi(const char *s) { int v = 0; while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0'); return v; }
 static void nh_set(int port, int dns) { nh_port = port; nh_dns = dns; }

@@ -1,5 +1,7 @@
 package app.aemu.update
 
+import app.aemu.core.contentLengthCompat
+
 import app.aemu.core.LocalizedIOException
 import app.aemu.core.LocalizedIllegalArgumentException
 import app.aemu.R
@@ -194,7 +196,7 @@ object AppUpdateManager {
                         throw Exception("HTTP ${conn.responseCode}: ${conn.responseMessage}")
                     }
 
-                    val totalLength = conn.contentLengthLong.takeIf { it > 0 } ?: release.sizeBytes
+                    val totalLength = conn.contentLengthCompat.takeIf { it > 0 } ?: release.sizeBytes
                     var downloadedBytes = 0L
 
                     conn.inputStream.use { input ->

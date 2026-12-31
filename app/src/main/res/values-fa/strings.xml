@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">گزارش‌ها ذخیره شد: %1$s</string>
     <string name="m_save_logs_fail">ذخیره گزارش‌ها ممکن نشد: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">نصب ایمیج OTA تفاضلی روی این ایمیج سیستم</string>
-    <string name="vs_ota_sub">یک فایل zip به‌روزرسانی افزایشی. پیش از تغییر هر چیزی، فراداده‌های آن با build.prop این سیستم تطبیق داده می‌شود.</string>
     <string name="vs_ota_button">نصب…</string>
     <string name="vs_ota_checking">در حال بررسی OTA…</string>
     <string name="vs_ota_confirm_title">این OTA نصب شود؟</string>

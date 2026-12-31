@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">Journaux enregistrés : %1$s</string>
     <string name="m_save_logs_fail">Impossible d’enregistrer les journaux : %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Installer une image OTA différentielle sur cette image système</string>
-    <string name="vs_ota_sub">Un zip de mise à jour incrémentielle. Ses métadonnées sont comparées au build.prop de ce système avant toute modification.</string>
     <string name="vs_ota_button">Installer…</string>
     <string name="vs_ota_checking">Vérification de l’OTA…</string>
     <string name="vs_ota_confirm_title">Installer cet OTA ?</string>

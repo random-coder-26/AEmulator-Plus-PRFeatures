@@ -184,8 +184,6 @@
     <string name="m_save_logs_ok">लॉग सहेजे गए: %1$s</string>
     <string name="m_save_logs_fail">लॉग सहेजे नहीं जा सके: %1$s</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">इस सिस्टम इमेज के ऊपर डेल्टा OTA इमेज इंस्टॉल करें</string>
-    <string name="vs_ota_sub">एक इन्क्रीमेंटल अपडेट zip। कुछ भी बदलने से पहले इसके मेटाडेटा की जाँच इस सिस्टम के build.prop से की जाती है।</string>
     <string name="vs_ota_button">इंस्टॉल करें…</string>
     <string name="vs_ota_checking">OTA जाँचा जा रहा है…</string>
     <string name="vs_ota_confirm_title">यह OTA इंस्टॉल करें?</string>

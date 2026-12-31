@@ -75,7 +75,7 @@ object HalImportCheck {
             val next = File(at, part)
             if (Files.isSymbolicLink(next.toPath())) {
                 if (++links > 40) return null
-                var target = Files.readSymbolicLink(next.toPath()).toString()
+                var target = FsLinks.read(next.toPath()).toString()
                 if (target.startsWith(root.path + "/")) target = target.removePrefix(root.path)
                 if (target.startsWith("/")) at = root
                 target.split('/').asReversed().forEach { todo.addFirst(it) }
@@ -84,18 +84,66 @@ object HalImportCheck {
         return at.takeIf { it.isFile }
     }
 
+    private val VNDK_DIR = Regex("""/(com\.android\.vndk\.[^/]+|vndk(-sp)?(-[^/]+)?)/""")
+
+    // vendor/default.prop: where Android 9 and 10 firmware often names it (Samsung SM-A013M). Missed, the platform's libc++ was
+    // copied into vendor/lib next to the VNDK's, and SurfaceFlinger aborted in SwiftShader with std::bad_cast.
+    private fun vndkVersion(root: File): String? = listOf(
+        "vendor/build.prop", "system/vendor/build.prop", "vendor/default.prop", "system/vendor/default.prop"
+    ).firstNotNullOfOrNull { p ->
+        resolve(root, p)?.readLines()?.firstOrNull { it.startsWith("ro.vndk.version=") }?.substringAfter('=')?.trim()
+    }
+
     /** The directories a vendor HAL's libraries come from, the ones searched first at the front. */
     private fun searchDirs(root: File, lib: String): List<String> {
-        val version = listOf("vendor/build.prop", "system/vendor/build.prop").firstNotNullOfOrNull { p ->
-            resolve(root, p)?.readLines()?.firstOrNull { it.startsWith("ro.vndk.version=") }?.substringAfter('=')?.trim()
-        }
+        val version = vndkVersion(root)
         val vndk = listOfNotNull(version).flatMap { v ->
             listOf("apex/com.android.vndk.v$v/$lib", "system/$lib/vndk-sp-$v", "system/$lib/vndk-$v")
         }
         val others = File(root, "system/$lib").list().orEmpty().filter { it.startsWith("vndk") }.sorted().map { "system/$lib/$it" } +
             File(root, "apex").list().orEmpty().filter { it.startsWith("com.android.vndk") }.sorted().map { "apex/$it/$lib" }
-        return (listOf("odm/$lib", "vendor/$lib", "system/vendor/$lib") + vndk + others +
-            listOf("apex/com.android.runtime/$lib/bionic", "system/$lib")).distinct()
+        val platform = listOf("apex/com.android.runtime/$lib/bionic", "system/$lib")
+        // Modified for AEmulator Plus (2026-12-25): a firmware that names no VNDK version links against the platform's own libraries,
+        // whatever old VNDK apexes it carries for other vendor partitions. Judged by VNDK 28's libhidlbase and libbase (Samsung
+        // SM-A057F, Android 15), good HALs were reported as missing symbols and taken out, keymaster among them.
+        val fallback = if (version == null) platform + others else others + platform
+        return (listOf("odm/$lib", "vendor/$lib", "system/vendor/$lib") + vndk + fallback).distinct()
+    }
+
+    /** Libraries a vendor process gets from the platform itself; everything else has to be on the vendor side. */
+    private val LLNDK = setOf("libc.so", "libm.so", "libdl.so", "liblog.so", "libsync.so", "libvndksupport.so", "libnativewindow.so",
+        "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so", "libvulkan.so", "libmediandk.so")
+
+    /**
+     * Added for AEmulator Plus (2026-12-25). The libraries [files] need (directly or through each other) that the tree has only
+     * outside the vendor side, as source file to path under [root] in vendor/lib[64]. A vendor process cannot see /system/lib:
+     * "library android.hardware.graphics.composer@2.1.so not found: needed by main executable" (Samsung SM-A057F, Android 15,
+     * no VNDK), although [missing] finds it.
+     */
+    fun vendorCopies(root: File, files: List<String>): List<Pair<File, String>> {
+        val out = ArrayList<Pair<File, String>>()
+        // Added for AEmulator Plus (2026-12-28): a vendor with a VNDK version reaches the VNDK's libraries where they are. A second
+        // copy in vendor/lib is loaded next to them: the allocator@2.0 interface of VNDK 33 put its constructor into the VNDK's
+        // libhidlbase while the service used the copy, and the service aborted ("getBnConstructorMap returned null", ADT-4).
+        val versioned = vndkVersion(root) != null
+        val own = files.map { File(root, it) }
+        val seen = HashSet<String>()
+        val todo = ArrayDeque<Pair<Elf, String>>()
+        for (f in own) parse(f)?.let { todo.add(it to if (f.readBytes()[4].toInt() == 2) "lib64" else "lib") }
+        while (todo.isNotEmpty()) {
+            val (elf, lib) = todo.removeFirst()
+            for (need in elf.needed) {
+                if (need in LLNDK || !seen.add("$lib/$need")) continue
+                val there = own.firstOrNull { it.name == need && it.parentFile?.name == lib }
+                    ?: listOf("odm/$lib", "vendor/$lib", "system/vendor/$lib").firstNotNullOfOrNull { resolve(root, "$it/$need") }
+                val source = there ?: searchDirs(root, lib).firstNotNullOfOrNull { resolve(root, "$it/$need") } ?: continue
+                // (the VNDK's own needs are resolved on its side too, so they are not followed)
+                if (there == null && versioned && VNDK_DIR.containsMatchIn(source.path.removePrefix(root.path))) continue
+                if (there == null) out.add(source to "vendor/$lib/$need")
+                parse(source)?.let { todo.add(it to lib) }
+            }
+        }
+        return out
     }
 
     /**

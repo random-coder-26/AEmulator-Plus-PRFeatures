@@ -78,7 +78,7 @@ internal fun CameraManagerDialog(vm: GuestVm, requestHostPermission: () -> Unit,
     LaunchedEffect(Unit) { while (true) { delay(1000); tick += 1 } }
     check(rev >= 0 && tick >= 0)
     val state = store.state()
-    val hasPermission = ctx.checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    val hasPermission = androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     var tab by remember { mutableIntStateOf(0) }
 
     var importing by remember { mutableStateOf(false) }

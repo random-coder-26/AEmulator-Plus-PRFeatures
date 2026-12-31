@@ -32,7 +32,7 @@ class CodecBridge(
     private val log: (String) -> Unit,
 ) {
     private val server = UnixServer(File(paths.root, CodecEmu.SOCKET_PATH), "codec") { socket -> serveClient(socket) }
-    private val live = ConcurrentHashMap.newKeySet<Conn>()
+    private val live = Compat.keySet<Conn>()
     private val connections = AtomicInteger(0)
 
     /** what the guest is offered (empty until [serve]) */

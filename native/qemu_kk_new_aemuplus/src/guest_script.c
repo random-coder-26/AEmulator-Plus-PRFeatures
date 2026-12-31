@@ -54,6 +54,7 @@
 #include <unistd.h>
 
 #include "guest_script.h"
+#include "zpack.h"
 
 static int is_blank(char c)
 {
@@ -155,6 +156,7 @@ int guest_script_probe(const char *host_path, char *interp, size_t interp_sz,
         close(fd);
         return -EACCES;
     }
+    zpk_hydrate(fd);        /* compressed system files: the header must be there to be read */
     while (have < sizeof buf) {
         ssize_t n = read(fd, buf + have, sizeof buf - have);
 

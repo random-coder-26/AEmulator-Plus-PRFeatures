@@ -8,7 +8,6 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -82,7 +81,7 @@ class CastSender(
     private var socket: java.net.Socket? = null
     private var out: DataOutputStream? = null
     private val requestIds = AtomicInteger(1)
-    private val pending = ConcurrentHashMap<Int, CompletableFuture<Map<String, Any?>>>()
+    private val pending = ConcurrentHashMap<Int, Promise<Map<String, Any?>>>()
     private val writeLock = Any()
     @Volatile private var closed = false
 
@@ -236,7 +235,7 @@ class CastSender(
     /** Sends [payload] with a request id and waits for the answer carrying the same id. */
     private fun request(ns: String, dest: String, payload: Map<String, Any?>, timeoutMs: Long = 15000): Map<String, Any?> {
         val id = requestIds.getAndIncrement()
-        val f = CompletableFuture<Map<String, Any?>>()
+        val f = Promise<Map<String, Any?>>()
         pending[id] = f
         try {
             send(ns, dest, payload + ("requestId" to id))

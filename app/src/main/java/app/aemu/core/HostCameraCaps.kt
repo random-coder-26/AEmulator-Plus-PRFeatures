@@ -16,7 +16,7 @@ object HostCameraCaps {
      * [CameraSpecResolver.order] gives: the first rear one, the first front one, then the others. No camera is opened.
      */
     fun lenses(ctx: Context): List<HostLens> = runCatching {
-        val m = ctx.getSystemService(CameraManager::class.java) ?: return emptyList()
+        val m = ctx.service(CameraManager::class.java) ?: return emptyList()
         val all = m.cameraIdList.mapNotNull { id -> m.getCameraCharacteristics(id).let { c -> read(id, c)?.let { HostLens(id, c, it) } } }
         CameraSpecResolver.order(all.map { it.caps.facing }).map { all[it] }
     }.getOrDefault(emptyList())

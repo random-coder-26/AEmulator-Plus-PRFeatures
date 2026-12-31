@@ -191,8 +191,6 @@
     <string name="vs_recovery_install">ติดตั้ง…</string>
     <string name="vs_recovery_failed">ไม่ใช่อิมเมจรีคัฟเวอรี</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">ติดตั้งอิมเมจ OTA แบบเดลตาทับบนอิมเมจระบบนี้</string>
-    <string name="vs_ota_sub">ไฟล์ zip อัปเดตแบบเพิ่มทีละส่วน เมตาดาตาจะถูกตรวจเทียบกับ build.prop ของระบบนี้ก่อนที่จะเปลี่ยนแปลงสิ่งใด</string>
     <string name="vs_ota_button">ติดตั้ง…</string>
     <string name="vs_ota_checking">กำลังตรวจสอบ OTA…</string>
     <string name="vs_ota_confirm_title">ติดตั้ง OTA นี้หรือไม่</string>

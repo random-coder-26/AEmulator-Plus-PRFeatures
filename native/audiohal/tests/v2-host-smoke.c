@@ -62,6 +62,14 @@ int main(int argc, char **argv) {
     d->close_input_stream(d, in);
     struct audio_config bad = { .sample_rate = 96000, .channel_mask = AUDIO_CHANNEL_IN_MONO, .format = AUDIO_FORMAT_PCM_16_BIT };
     CHECK(d->get_input_buffer_size(d, &bad) == 0);
+    /* voice-call state for the app (2026-12-29): set_mode / set_voice_volume are reported on the voice FIFO, one line each */
+    int vfd = open(getenv("AEMU_VOICE"), O_RDONLY | O_NONBLOCK); CHECK(vfd >= 0);
+    char vl[64];
+    memset(vl, 0, sizeof vl); CHECK(d->set_mode(d, 2) == 0 && read(vfd, vl, sizeof vl - 1) > 0 && !strcmp(vl, "mode 2\n"));
+    memset(vl, 0, sizeof vl); CHECK(d->set_voice_volume(d, 0.5f) == 0 && read(vfd, vl, sizeof vl - 1) > 0 && !strcmp(vl, "voice 3f000000\n"));
+    memset(vl, 0, sizeof vl); CHECK(d->set_mode(d, 0) == 0 && read(vfd, vl, sizeof vl - 1) > 0 && !strcmp(vl, "mode 0\n"));
+    close(vfd);   /* nobody listens any more: the guest still gets 0 and nothing blocks */
+    CHECK(d->set_mode(d, 2) == 0 && d->set_voice_volume(d, 1.f) == 0);
     CHECK(hd->close(hd) == 0);
     puts("v2 host smoke: OK"); return 0;
 }

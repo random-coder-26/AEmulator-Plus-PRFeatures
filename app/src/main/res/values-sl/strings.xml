@@ -201,8 +201,6 @@
     <string name="vs_recovery_install">Namesti …</string>
     <string name="vs_recovery_failed">To ni slika recoveryja</string>
     <string name="vs_ota">OTA</string>
-    <string name="vs_ota_install">Namesti delta OTA sliko na to sistemsko sliko</string>
-    <string name="vs_ota_sub">Prirastna posodobitvena datoteka ZIP. Njeni metapodatki se pred kakršno koli spremembo primerjajo z datoteko build.prop tega sistema.</string>
     <string name="vs_ota_button">Namesti …</string>
     <string name="vs_ota_checking">Preverjanje OTA …</string>
     <string name="vs_ota_confirm_title">Namestim to OTA?</string>

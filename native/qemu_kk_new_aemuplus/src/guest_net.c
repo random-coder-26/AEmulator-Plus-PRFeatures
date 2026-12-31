@@ -171,6 +171,30 @@ static void net_init(void)
  */
 static FILE *g_nlog;
 
+/*
+ * Modified for AEmulator Plus (2026-12-28): the translator's own log files are opened far above the descriptor numbers a guest
+ * program uses. The guest shares our descriptor table, and a program that wants a clean table at start (Gecko's b2g reserves
+ * descriptors 3..7 and MOZ_CRASHes when fstat() finds one of them open: exit 139 at b2g+0xc598) found the log at 3. Same idea
+ * as guest_lifeline.c (900).
+ */
+static FILE *aemu_fopen_high(const char *path, const char *mode)
+{
+    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        return NULL;
+    }
+    int hi = fcntl(fd, F_DUPFD_CLOEXEC, 900);
+    if (hi >= 0) {
+        close(fd);
+        fd = hi;
+    }
+    FILE *f = fdopen(fd, mode);
+    if (!f) {
+        close(fd);
+    }
+    return f;
+}
+
 static void nlog_init(void)
 {
     static int done;
@@ -184,7 +208,7 @@ static void nlog_init(void)
     if (!path || !*path) {
         return;
     }
-    g_nlog = (path[0] == '-' && !path[1]) ? stderr : fopen(path, "ae");
+    g_nlog = (path[0] == '-' && !path[1]) ? stderr : aemu_fopen_high(path, "ae");
 }
 
 static void nlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

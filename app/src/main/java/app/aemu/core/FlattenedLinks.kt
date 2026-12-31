@@ -67,7 +67,7 @@ object FlattenedLinks {
             val rel = parent.relativize(resolved).toString().ifEmpty { continue }
             runCatching {
                 Files.delete(file)
-                Files.createSymbolicLink(file, Paths.get(rel))
+                FsLinks.symlink(file, Paths.get(rel))
                 made++
                 if (names.size < 12) names += file.fileName.toString()
             }

@@ -30,7 +30,8 @@ internal class DragTab(val id: String) {
                     canvas.drawText(name, w / 2f, h / 2f - (fg.descent() + fg.ascent()) / 2f, fg)
                 }
             }
-            view.startDragAndDrop(ClipData.newPlainText(LABEL, id), shadow, DragTab(id), View.DRAG_FLAG_OPAQUE)
+            if (android.os.Build.VERSION.SDK_INT >= 24) view.startDragAndDrop(ClipData.newPlainText(LABEL, id), shadow, DragTab(id), View.DRAG_FLAG_OPAQUE)
+            else @Suppress("DEPRECATION") view.startDrag(ClipData.newPlainText(LABEL, id), shadow, DragTab(id), 0)
         }
     }
 }

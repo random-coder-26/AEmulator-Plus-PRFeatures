@@ -9,6 +9,9 @@ TAG=${1:-28}
 ZIG=${ZIG:-python3 -m ziglang}
 HERE=$(cd "$(dirname "$0")" && pwd)
 A=${2:-$HERE/../../app/src/main/assets/engines/n64-$TAG}
+# DEFS: extra compiler flags, if a variant of the wrapper is ever needed
+DEFS=${DEFS:-}
+mkdir -p "$A"
 cd "$HERE/$TAG"
 P=system; grep -q '"/vendor/lib64/libgralloc_rom.so"' gralloc_exynos.c && P=vendor
 STUB=$(mktemp -d)
@@ -36,6 +39,6 @@ for T in aarch64-linux-musl:lib64 thumb-linux-musleabi:lib; do
   EX=""; [ "$DIR" = lib ] && EX="-mcpu=cortex_a8 -mfloat-abi=softfp -Wl,--hash-style=both"
   $ZIG cc --target=$TARGET $EX -fPIC -shared -nostdlib -ffreestanding -fno-builtin -Os -Wl,--version-script,"$STUB/libc.map" -Wl,-soname,libc.so -o "$STUB/libc.so" "$STUB/libc.c"
   $ZIG cc --target=$TARGET $EX -fPIC -shared -nostdlib -ffreestanding -fno-builtin -Os -Wl,--version-script,"$STUB/libdl.map" -Wl,-soname,libdl.so -o "$STUB/libdl.so" "$STUB/libdl.c"
-  $ZIG cc --target=$TARGET $EX $F -Wl,-soname,gralloc.default.so -L"$STUB" -o "$A/$P#$DIR#libgralloc_exynos.so" gralloc_exynos.c -l:libdl.so -l:libc.so
+  $ZIG cc --target=$TARGET $EX $F $DEFS -Wl,-soname,gralloc.default.so -L"$STUB" -o "$A/$P#$DIR#libgralloc_exynos.so" gralloc_exynos.c -l:libdl.so -l:libc.so
   ls -l "$A/$P#$DIR#libgralloc_exynos.so"
 done

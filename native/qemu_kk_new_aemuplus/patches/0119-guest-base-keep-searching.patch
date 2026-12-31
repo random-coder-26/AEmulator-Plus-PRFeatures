@@ -1,0 +1,66 @@
+Keep searching for guest_base when the kernel refuses the first hole (32-bit hosts, seen on a Galaxy S5 mini, kernel 3.4).
+
+--- a/linux-user/elfload.c
++++ b/linux-user/elfload.c
+@@ -2998,6 +2998,9 @@
+     uintptr_t base, skip;
+ 
+     while (true) {
++        /* a hole of /proc/self/maps that the kernel still refuses: try the next one up, in these steps */
++        const uintptr_t retry = 64 * KiB;
++
+         base = ROUND_UP(last, align);
+         if (base < last) {
+             return -1;
+@@ -3005,7 +3008,11 @@
+ 
+         skip = pgb_try_itree(ga, base, root);
+         if (skip == 0) {
+-            break;
++            /* We chose 'base' from the interval tree; is it valid for the host? */
++            if (pgb_try_mmap_set(ga, base, brk)) {
++                return base;
++            }
++            skip = retry;
+         }
+ 
+         last = base + skip;
+@@ -3013,14 +3020,6 @@
+             return -1;
+         }
+     }
+-
+-    /*
+-     * We've chosen 'base' based on holes in the interval tree,
+-     * but we don't yet know if it is a valid host address.
+-     * Because it is the first matching hole, if the host addresses
+-     * are invalid we know there are no further matches.
+-     */
+-    return pgb_try_mmap_set(ga, base, brk) ? base : -1;
+ }
+ 
+ static void pgb_dynamic(const char *image_name, uintptr_t guest_loaddr,
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -1067,7 +1067,11 @@
+      * другой адрес, поэтому годен первый адрес, полученный ровно там, где
+      * просили.
+      */
+-    if (mmap_min_addr == 0) {
++    /*
++     * Probe even when the file could be read: it can be lower than what mmap really accepts (the security module has a floor of
++     * its own, 32768 on Android kernels), and on a 32-bit host the search for guest_base puts the commpage right at this address.
++     */
++    {
+         unsigned long probe;
+ 
+         for (probe = qemu_host_page_size; probe < 0x100000; probe *= 2) {
+@@ -1085,7 +1089,7 @@
+          * Ни один адрес ниже мегабайта не подошёл — берём мегабайт: он выше
+          * любого разумного порога, а терять адреса нам не жалко.
+          */
+-        mmap_min_addr = probe;
++        mmap_min_addr = MAX(mmap_min_addr, probe);
+         qemu_log_mask(CPU_LOG_PAGE,
+                       "host mmap_min_addr=0x%lx (определён опытом)\n",
+                       mmap_min_addr);

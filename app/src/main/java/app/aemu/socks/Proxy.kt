@@ -1,6 +1,8 @@
 /* Added for AEmulator Plus: proxy for VMs (SOCKS5 or HTTP/HTTPS). GPL-3.0; see LICENSE and NOTICE.md. */
 package app.aemu.socks
 
+import app.aemu.core.handshakeVerified
+
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -58,8 +60,7 @@ object HttpConnectClient {
             if (cfg.type == ProxyType.HTTPS) {
                 val f = tls ?: (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 val ssl = f.createSocket(raw, cfg.host, cfg.port, true) as SSLSocket
-                ssl.sslParameters = ssl.sslParameters.also { it.endpointIdentificationAlgorithm = "HTTPS" }
-                ssl.startHandshake()
+                ssl.handshakeVerified(cfg.host)
                 s = ssl
             }
             handshake(s.getInputStream(), s.getOutputStream(), cfg, name, ip, port)

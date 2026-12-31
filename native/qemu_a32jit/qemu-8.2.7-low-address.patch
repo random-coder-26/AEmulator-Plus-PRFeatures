@@ -1,0 +1,40 @@
+--- a/linux-user/elfload.c	2026-12-25 09:19:58.187304531 +0000
++++ b/linux-user/elfload.c	2026-12-25 09:19:58.199519826 +0000
+@@ -2941,10 +2941,34 @@
+         exit(EXIT_FAILURE);
+     }
+ 
+-    if (!pgb_addr_set(&ga, guest_loaddr, guest_hiaddr, !guest_base)
+-        || !pgb_try_mmap_set(&ga, guest_base, brk)) {
+-        pgb_fail_in_use(image_name);
++    /*
++     * AEmulator Plus: with -B 0, mmap_min_addr may be lower than what the phone really allows (the app cannot read
++     * the phone's value, and the file it puts in the guest tree is a guess: 32768 for a firmware with a static
++     * program at 0x8000, e.g. healthd of Android 5 - 7). The reservation is then refused, which QEMU reports as
++     * "address space in use". Raise the floor and try again.
++     */
++    for (;;) {
++        if (pgb_addr_set(&ga, guest_loaddr, guest_hiaddr, !guest_base)
++            && pgb_try_mmap_set(&ga, guest_base, brk)) {
++            return;
++        }
++        if (guest_base || mmap_min_addr >= 0x10000) {
++            break;
++        }
++        mmap_min_addr = mmap_min_addr < 0x8000 ? 0x8000 : 0x10000;
+     }
++
++    /* Something really is mapped below 4 GiB: run without the reservation and let the host place guest mappings. */
++    if (!guest_base && reserved_va) {
++        reserved_va = 0;
++        if (pgb_addr_set(&ga, guest_loaddr, guest_hiaddr, true)
++            && pgb_try_mmap_set(&ga, guest_base, brk)) {
++            warn_report("%s: could not reserve the guest address space, running without the reservation",
++                        image_name);
++            return;
++        }
++    }
++    pgb_fail_in_use(image_name);
+ }
+ 
+ /**

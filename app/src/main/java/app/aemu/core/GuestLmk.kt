@@ -58,7 +58,7 @@ class GuestLmk(
 
     private fun readFifo() {
         // O_RDWR: открытие не ждёт писателя и чтение не получает EOF, когда писатели уходят
-        val fd = Os.open(fifo.absolutePath, OsConstants.O_RDWR or OsConstants.O_CLOEXEC, 0)
+        val fd = Os.open(fifo.absolutePath, OsConstants.O_RDWR or Compat.O_CLOEXEC, 0)
         val buf = ByteArray(4096)
         val line = StringBuilder()
         FileInputStream(fd).use { input ->

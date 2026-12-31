@@ -126,7 +126,7 @@ object ThermalSysfs {
         for (name in names) {
             val link = File(classDir, name)
             if (java.nio.file.Files.isSymbolicLink(link.toPath()) || link.exists()) continue
-            val made = runCatching { java.nio.file.Files.createSymbolicLink(link.toPath(), java.nio.file.Paths.get("../../devices/virtual/thermal/$name")) }.isSuccess
+            val made = runCatching { FsLinks.symlink(link.toPath(), java.nio.file.Paths.get("../../devices/virtual/thermal/$name")) }.isSuccess
             if (!made) {    // a file system that takes no links: a copy of the files a reader looks at
                 val src = File(real, name)
                 val trips = src.list()?.filter { it.startsWith("trip_point_") }.orEmpty()

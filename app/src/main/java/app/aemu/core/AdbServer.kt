@@ -27,7 +27,7 @@ class AdbServer(private val vm: GuestVm) {
     @Volatile var port = 0
         private set
     private var server: ServerSocket? = null
-    private val conns = ConcurrentHashMap.newKeySet<Socket>()
+    private val conns = Compat.keySet<Socket>()
 
     /**
      * Modified for AEmulator Plus (2026-12-18): shells and exec commands run with the guest identity uid 0 (root) by default,
@@ -235,7 +235,8 @@ class AdbServer(private val vm: GuestVm) {
         pb.environment().clear()
         pb.environment().putAll(r.shellEnv(root = rootShell))
         if (!n64) pb.environment()["PATH"] = GuestRunner.shellPath(pb.environment()["PATH"])
-        p = pb.start()
+        OrphanGuard.tag(pb)
+        p = pb.start().reapable()
         if (interactive) runCatching { p.outputStream.write((prefix + "\n").toByteArray()); p.outputStream.flush() }
         pump = thread(isDaemon = true) {
             runCatching {
@@ -268,7 +269,7 @@ class AdbServer(private val vm: GuestVm) {
                 } else s.out.write(buf, 0, n)
             }
         }
-        p.waitFor(2, TimeUnit.SECONDS)
+        p.waitForCompat(2, TimeUnit.SECONDS)
         p.destroy()
         pump.interrupt()
     }

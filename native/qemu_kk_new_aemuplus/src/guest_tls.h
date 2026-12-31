@@ -23,4 +23,7 @@
  */
 bool guest_tls_fault(CPUState *cs, uint64_t addr, int is_load, uintptr_t ra);
 
+/* same, for a caller whose CPU state is already exact (a32jit) */
+bool guest_tls_emulate(CPUState *cs, uint64_t addr);
+
 #endif

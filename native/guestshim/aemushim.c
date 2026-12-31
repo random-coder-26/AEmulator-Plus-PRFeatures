@@ -89,6 +89,8 @@ __attribute__((naked, noinline)) static long sys3(long n, long a, long b, long c
 #define E2BIG 7
 
 extern int *__errno(void);
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
 
 static int fail(long r) { *__errno() = (int)-r; return -1; }
 
@@ -784,7 +786,14 @@ static int fbw_open(const void *m, const char *name, void **dev) {
     int r = g_fbw_open(m, name, dev);
     if (r == 0 && dev && *dev && name && name[0] == 'f' && name[1] == 'b' && name[2] == '0' && !name[3]) {
         unsigned *d = (unsigned *)*dev;                  /* framebuffer_device_t: ..., minSwapInterval +0x60, maxSwapInterval +0x64, reserved[0] +0x68 */
-        if (!d[0x68 / 4]) d[0x68 / 4] = g_fbw_count;
+        /* Fixed 2026-12-30 (Dell Streak Pro 2.3.5): "left it at 0" was too narrow. Dell's gralloc.default.so (a Qualcomm-style build) writes
+         * module->numBuffers there itself, and on the single-page fb0 ("page flipping not supported (yres_virtual=800, requested=1600)")
+         * that is 1. Its libui builds a FIFO of that many buffers, and FramebufferNativeWindow::lockBuffer waits for the buffer it is
+         * given not to be the front one: with ONE buffer the second frame never gets past it, SurfaceFlinger sits in its first
+         * eglSwapBuffers forever ("eglSwapBuffers time" in dumpsys grows, closeGlobalTransaction timed out, black screen). The gralloc
+         * itself hands out plain buffers whenever numBuffers == 1 (fb_post copies them), so a longer FIFO costs nothing: a count
+         * below the wanted one is raised, a vendor count that is already as long or longer (real page flipping) is kept. */
+        if (d[0x68 / 4] < g_fbw_count) d[0x68 / 4] = g_fbw_count;
     }
     return r;
 }
@@ -995,6 +1004,24 @@ EXPORT int sigaction(int sig, const struct bionic_sigaction *act, struct bionic_
  * takes minutes and the watchdogs kill the system. That request fails at once instead: dumps keep Java stacks.
  */
 #define SYS_tgkill 268
+/*
+ * ART's thread dump (SIGQUIT: ANR traces, dumpstate) aborts the whole process when pthread_getschedparam fails
+ * ("pthread_getschedparam failed for DumpState: No such process"), which in system_server takes zygote with it.
+ * The priority is only printed, so a thread the host cannot find reports the default policy instead.
+ */
+EXPORT int pthread_getschedparam(long thread, int *policy, void *param) {
+    static int (*real)(long, int *, void *);
+    if (!real) {
+        void *libc = dlopen("libc.so", 2 /* RTLD_NOW */);
+        if (libc) real = (int (*)(long, int *, void *))dlsym(libc, "pthread_getschedparam");
+    }
+    int r = real ? real(thread, policy, param) : 3;
+    if (r != 3 /* ESRCH */) return r;
+    *policy = 0;            /* SCHED_NORMAL */
+    *(int *)param = 0;      /* sched_priority */
+    return 0;
+}
+
 /*
  * Sony's 2.3 zygote starts system_server with resource limits (--rlimit) above the hard limits of the Android app
  * the guest runs in; the kernel answers EPERM and Dalvik aborts the fork ("cannot setrlimit(): Operation not
@@ -1364,6 +1391,70 @@ static long bwr_ordered(int fd, struct bwr *b, int tid) {
     return r;
 }
 
+/*
+ * Added for AEmulator Plus (2026-12-25): the guest's refresh rate and vsync for framebuffer-era firmware.
+ *
+ * AEMU_FB_HZ: the rate fb0 claims. Android's gralloc (and SurfaceFlinger's software vsync, and native/hwc1fb) derive it from the
+ * timings FBIOGET_VSCREENINFO answers, so pixclock is rewritten here. This is the kernel's structure, the same for every vendor;
+ * no HAL or gralloc handle is looked at. (The translator's own GUEST_FB_HZ stops at 120.)
+ *
+ * AEMU_VSYNC_HZ: Android before 4.1 has no vsync of its own. A real board's swap blocks until the panel takes the frame; fb0 here
+ * takes it at once, so nothing limits the frame rate. eglSwapBuffers is held to one frame per period instead. It is the EGL API,
+ * so it covers every vendor's driver and gralloc, page flipping or not. Set only for those releases, and only with VSync on.
+ */
+#define SYS_clock_gettime 263
+static void fb_rate_patch(unsigned *v) {
+    static int init;
+    static unsigned long hz;
+    if (!init) { hz = env_ulong("AEMU_FB_HZ"); init = 1; }
+    if (!hz || hz > 1000) return;
+    /* fb_var_screeninfo words: xres 0, yres 1, pixclock 25, left, right, upper, lower margin 26..29; the sum is AOSP gralloc's */
+    unsigned long total = (unsigned long)(v[1] + v[28] + v[29]) * (v[0] + v[26] + v[27]);
+    if (total) v[25] = (unsigned)udiv64(udiv64(1000000000000ULL, total), hz);
+}
+static unsigned long long mono_ns(void) {
+    long ts[2] = { 0, 0 };
+    sys3(SYS_clock_gettime, 1 /* CLOCK_MONOTONIC */, (long)ts, 0);
+    return (unsigned long long)(unsigned long)ts[0] * 1000000000ULL + (unsigned long)ts[1];
+}
+static void vsync_wait(const void *surface) {
+    static int init;
+    static unsigned long period;                          /* ns; 0 = not paced */
+    static struct { const void *surface; unsigned long long due; } slot[8];
+    if (!init) {
+        unsigned long hz = env_ulong("AEMU_VSYNC_HZ");
+        period = hz && hz <= 1000 ? (unsigned long)udiv64(1000000000ULL, hz) : 0;
+        init = 1;
+    }
+    if (!period) return;
+    int i = 0;                                            /* one schedule per surface; more than 8 share the first */
+    while (i < 8 && slot[i].surface && slot[i].surface != surface) i++;
+    if (i == 8) i = 0;
+    slot[i].surface = surface;
+    unsigned long long now = mono_ns(), due = slot[i].due;
+    if (due > now && due - now <= period) {
+        long ts[2] = { 0, (long)(due - now) };
+        if (ts[1] >= 1000000000L) { ts[0] = 1; ts[1] -= 1000000000L; }
+        sys3(162 /* nanosleep */, (long)ts, 0, 0);
+        slot[i].due = due + period;
+    } else if (due && due <= now && now - due < period) {
+        slot[i].due = due + period;                       /* a little late: stay on the grid */
+    } else {
+        slot[i].due = now + period;                       /* first frame, or idle: never catch up with a burst */
+    }
+}
+EXPORT unsigned eglSwapBuffers(void *display, void *surface) {
+    static unsigned (*real)(void *, void *);
+    if (!real) {
+        void *h = dlopen("libEGL.so", 2 /* RTLD_NOW */);
+        if (h) real = (unsigned (*)(void *, void *))dlsym(h, "eglSwapBuffers");
+        if (!real && (h = dlopen("libGLES_CM.so", 2))) real = (unsigned (*)(void *, void *))dlsym(h, "eglSwapBuffers");   /* 1.0 */
+        if (!real) return 0;                              /* EGL_FALSE: no EGL library to hand the frame to */
+    }
+    vsync_wait(surface);
+    return real(display, surface);
+}
+
 EXPORT int ioctl(int fd, int req, void *arg) {
     { long bt = bt_ioctl(fd, (unsigned)req, arg); if (bt != -4096) return bt < 0 ? (int)fail(bt) : (int)bt; }
     { long bt = bt_tty_ioctl(fd, (unsigned)req, arg); if (bt != -4096) return bt < 0 ? (int)fail(bt) : (int)bt; }
@@ -1374,6 +1465,8 @@ EXPORT int ioctl(int fd, int req, void *arg) {
     if ((unsigned)req == BINDER_SET_MAX_THREADS_ && arg) bp_set_max(*(const unsigned *)arg);
     if ((unsigned)req != BINDER_WRITE_READ_ || !arg) {
         long r = sys3(SYS_ioctl, fd, req, (long)arg);
+        if (r == 0 && arg && ((unsigned)req == 0x4600 /* FBIOGET_VSCREENINFO */ || (unsigned)req == 0x4601 /* FBIOPUT_VSCREENINFO */))
+            fb_rate_patch((unsigned *)arg);
         return r < 0 ? fail(r) : (int)r;
     }
     struct bwr *b = (struct bwr *)arg;

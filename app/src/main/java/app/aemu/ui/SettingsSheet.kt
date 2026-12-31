@@ -70,6 +70,8 @@ import app.aemu.core.SelinuxMode
 import app.aemu.core.GyroLock
 import app.aemu.core.MemoryMode
 import app.aemu.core.NetworkType
+import app.aemu.core.PerfItem
+import app.aemu.core.PerfMode
 import app.aemu.core.RamChoice
 import app.aemu.core.RamType
 import app.aemu.core.VulkanBridge
@@ -170,6 +172,10 @@ private fun CategoryCard(title: String, content: @Composable () -> Unit) {
 
 @Composable
 fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, String) -> Unit) {
+    if (app.aemu.core.WindowsPhone.isMachine(img)) {
+        app.aemu.wp8.Wp8Settings(img.id, onDismiss)
+        return
+    }
     var s by remember { mutableStateOf(img.settings) }
     var name by remember { mutableStateOf(img.name) }
     var selectedCategory by remember { mutableStateOf(SettingsCategory.ALL) }
@@ -286,9 +292,13 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                     if (s.hostResolution) Text(stringResource(R.string.vs_host_resolution_sub),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp))
-                    RefreshRatePicker(s) { s = it }
+                    RefreshRatePicker(s, img.api) { s = it }
+                    VsyncToggle(s, img.api) { s = it }
                 }
                 Toggle(stringResource(R.string.vs_scale_1x), stringResource(R.string.vs_scale_1x_sub), s.scale1x) { s = s.copy(scale1x = it) }
+                PerfOverlaySetting(PerfMode.parse(s.perfOverlay), PerfItem.parse(s.perfItems), followsDefault = true) { mode, items ->
+                    s = s.copy(perfOverlay = mode?.id ?: "default", perfItems = PerfItem.encode(items))
+                }
                 // bottom of the section: the custom boot animation zip (2026-12-19)
                 VmBootAnimSetting(img.id, s.bootAnim, img.settings.bootAnim) { s = s.copy(bootAnim = it) }
                 Spacer(Modifier.height(16.dp))
@@ -311,15 +321,22 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                 Toggle(stringResource(R.string.vs_jit), stringResource(R.string.vs_jit_sub), s.jit) { s = s.copy(jit = it) }
                 if (img.api >= 21 || img.runtime == "dalvik") Toggle(stringResource(R.string.vs_fulldex), stringResource(R.string.vs_fulldex_sub), s.fullDexopt) { s = s.copy(fullDexopt = it) }
                 if (img.api < 14) Toggle(stringResource(R.string.vs_legacy), stringResource(R.string.vs_legacy_sub), s.legacyEngine) { s = s.copy(legacyEngine = it) }
-                if (img.api >= 26 && img.abi.startsWith("armeabi")) Toggle(
+                // (a 32-bit phone has no translator to switch: the native engine runs the firmware itself)
+                if (app.aemu.core.HostAbi.is64 && img.api >= 21 && img.abi.startsWith("armeabi")) Toggle(
                     "Translate on the native engine",
-                    "32-bit firmware of Android 8+ (Wear OS 9, ...): run it on the arm64 engine through qemu-arm. The universal engine cannot start it (binder protocol 8). With the GPU option on, apps' OpenGL ES drawing goes to the phone's GPU (8.0+). Takes effect on the next start.",
+                    "32-bit firmware of Android 5.0+: run it on the arm64 engine, with its programs translated by qemu-arm (with the A32 JIT when that option is on). Off: Android 5.0 - 7.1 go back to the universal engine; 8.0+ cannot start there (binder protocol 8). Experimental for 5.0 - 7.1. Takes effect on the next start.",
                     s.translate32
                 ) { s = s.copy(translate32 = it) }
                 // only the native engine runs libqemu_arm.so; KaiOS has a translator of its own
-                val nativeEngine = img.abi == "arm64-v8a" || (img.abi.startsWith("armeabi") && s.translate32 && (img.api >= 26 || img.engine == app.aemu.core.Engine.N64))
-                if (img.arch == app.aemu.core.GuestArch.ARM && nativeEngine && !img.skin.startsWith(app.aemu.core.KaiOs.SKIN))
+                val nativeEngine = img.abi == "arm64-v8a" || (img.abi.startsWith("armeabi") && s.translate32 && (img.api >= 21 || img.engine == app.aemu.core.Engine.N64))
+                if (app.aemu.core.HostAbi.is64 && img.arch == app.aemu.core.GuestArch.ARM && nativeEngine && !img.skin.startsWith(app.aemu.core.KaiOs.SKIN))
                     Toggle(stringResource(R.string.vs_a32jit), stringResource(R.string.vs_a32jit_sub), s.a32Jit) { s = s.copy(a32Jit = it) }
+                // an x86 / x86-64 firmware on the native engine is translated by qemu-i386 / qemu-x86_64: the experimental JIT replaces them
+                if (app.aemu.core.HostAbi.is64 && img.arch != app.aemu.core.GuestArch.ARM && img.arch.runsOnNative(img.api))
+                    Toggle(stringResource(R.string.vs_x86jit), stringResource(R.string.vs_x86jit_sub), s.x86Jit) { s = s.copy(x86Jit = it) }
+                // the universal / 2.x engine: its translator has a JIT build as well (64-bit phones only)
+                if (app.aemu.core.HostAbi.is64 && !nativeEngine)
+                    Toggle(stringResource(R.string.vs_enginejit), stringResource(R.string.vs_enginejit_sub), s.engineJit) { s = s.copy(engineJit = it) }
                 if (img.api >= 14) Toggle(stringResource(R.string.vs_hwui), stringResource(R.string.vs_hwui_sub), s.hwui) { s = s.copy(hwui = it) }
                 Toggle(stringResource(R.string.vs_thermal), stringResource(R.string.vs_thermal_sub), s.thermalPassthrough) { s = s.copy(thermalPassthrough = it) }
                 Spacer(Modifier.height(8.dp))
@@ -531,6 +548,15 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                 OtaSection(img, resetting) { resetting = it }
                 PartitionImportSection(img, resetting) { resetting = it }
                 VmExportSection(img, s, resetting) { resetting = it }
+                var packDialog by remember { mutableStateOf(false) }
+                SettingAction(
+                    title = stringResource(R.string.pack_compress),
+                    description = stringResource(R.string.pack_compress_sub),
+                    button = stringResource(R.string.pack_open),
+                    enabled = !resetting,
+                    message = null,
+                ) { packDialog = true }
+                if (packDialog) SystemPackDialog(img) { packDialog = false }
                 VmFilesSection(img, resetting)
                 VmImportSection(img, resetting, { resetting = it }) { s = it }
                 VmHostFileImportSection(img, resetting)
@@ -967,7 +993,7 @@ private fun WifiFields(s: VmSettings, api: Int, set: (VmSettings) -> Unit) {
  * renders at the phone's maximum (see [RefreshRate]); a short warning says so. Without the GPU bridge (SwiftShader) it is fixed at 60.
  */
 @Composable
-private fun RefreshRatePicker(s: VmSettings, set: (VmSettings) -> Unit) {
+private fun RefreshRatePicker(s: VmSettings, api: Int, set: (VmSettings) -> Unit) {
     val appCtx = androidx.compose.ui.platform.LocalContext.current
     val hostHz = remember { RefreshRate.hostHz(appCtx) }
     val stored = if (s.fbHz == RefreshRate.HOST || s.fbHz in RefreshRate.CUSTOM_MIN_HZ..RefreshRate.CUSTOM_MAX_HZ) s.fbHz else RefreshRate.DEFAULT_HZ
@@ -975,7 +1001,8 @@ private fun RefreshRatePicker(s: VmSettings, set: (VmSettings) -> Unit) {
     var custom by remember { mutableStateOf(stored != RefreshRate.HOST && stored !in RefreshRate.PRESETS_HZ) }
     var box by remember { mutableStateOf(if (custom) stored.toString() else "") }
     val idx = if (custom) HZ_STEPS.lastIndex else HZ_STEPS.indexOf(stored).coerceAtLeast(0)
-    val usable = s.gpu
+    val framebuffer = api <= RefreshRate.FRAMEBUFFER_MAX_API
+    val usable = s.gpu || framebuffer
     ListItem(
         headlineContent = { Text(stringResource(R.string.vs_refresh)) },
         supportingContent = {
@@ -983,7 +1010,7 @@ private fun RefreshRatePicker(s: VmSettings, set: (VmSettings) -> Unit) {
                 Text(when {
                     !usable -> "60 Hz"
                     custom -> stringResource(R.string.vs_refresh_custom)
-                    stored == RefreshRate.HOST -> stringResource(R.string.vs_refresh_host) + " (" + hostHz + " Hz)"
+                    stored == RefreshRate.HOST -> stringResource(R.string.vs_refresh_host) + " (" + (if (s.gpu) hostHz else RefreshRate.DEFAULT_HZ) + " Hz)"
                     else -> "$stored Hz"
                 })
                 Slider(
@@ -1017,13 +1044,26 @@ private fun RefreshRatePicker(s: VmSettings, set: (VmSettings) -> Unit) {
                 )
                 val warn = when {
                     !usable -> stringResource(R.string.vs_refresh_needs_gpu)
-                    RefreshRate.resolve(s.fbHz, hostHz, true).capped -> stringResource(R.string.vs_refresh_cap, hostHz, s.fbHz)
+                    RefreshRate.resolve(s.fbHz, hostHz, true).capped ->
+                        if (framebuffer) stringResource(R.string.vs_refresh_cap_fb, hostHz) else stringResource(R.string.vs_refresh_cap, hostHz, s.fbHz)
                     else -> null
                 }
                 Text(warn ?: stringResource(R.string.vs_refresh_sub), style = MaterialTheme.typography.bodySmall,
                     color = if (warn != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
+}
+
+/** Added for AEmulator Plus (2026-12-25). On 4.1+ it is shown on and locked: the guest's own frame scheduler needs the vsync. */
+@Composable
+private fun VsyncToggle(s: VmSettings, api: Int, set: (VmSettings) -> Unit) {
+    val optional = api <= RefreshRate.PACED_MAX_API
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.vs_vsync)) },
+        supportingContent = { Text(stringResource(if (optional) R.string.vs_vsync_sub else R.string.vs_vsync_fixed)) },
+        trailingContent = { Switch(checked = !optional || s.vsync, onCheckedChange = { set(s.copy(vsync = it)) }, enabled = optional) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }
@@ -1551,33 +1591,34 @@ private fun NumField(label: String, value: Int, modifier: Modifier, set: (Int) -
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
 }
 
-/** OTA zips (full or delta) applied on top of this VM's system image. */
+/** "Install update package/ZIP": OTAs, whole ROMs over this system, and add-ons such as GApps. */
 @Composable
 private fun OtaSection(img: GuestImage, busy: Boolean, setBusy: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var prepared by remember { mutableStateOf<app.aemu.core.DeltaOta.Prepared?>(null) }
+    var pending by remember { mutableStateOf<app.aemu.core.PackageInstaller.Pending?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf(false) }
     var baseUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { prepared?.close() } }
+    var wipe by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { pending?.close() } }
     val pickBase = rememberSingleFilePicker { uri -> if (uri != null) baseUri = uri }
     val pick = rememberSingleFilePicker { uri ->
         picking = false
         if (uri == null) return@rememberSingleFilePicker
         setBusy(true)
         val appCtx = ctx.applicationContext
-        message = appCtx.getString(R.string.vs_ota_checking)
+        message = appCtx.getString(R.string.vs_pkg_checking)
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { app.aemu.core.DeltaOta.prepare(ctx, img.id, uri) } }
+            val result = withContext(Dispatchers.IO) { runCatching { app.aemu.core.PackageInstaller.prepare(appCtx, img.id, uri) } }
             setBusy(false)
-            result.onSuccess { prepared?.close(); prepared = it; baseUri = null; message = null }
-                .onFailure { message = appCtx.getString(R.string.vs_ota_failed, it.userMessage(appCtx)) }
+            result.onSuccess { pending?.close(); pending = it; baseUri = null; wipe = false; message = null }
+                .onFailure { message = appCtx.getString(R.string.vs_pkg_failed, it.userMessage(appCtx)) }
         }
     }
     ListItem(
-        headlineContent = { Text(stringResource(R.string.vs_ota_install)) },
-        supportingContent = { Text(message ?: stringResource(R.string.vs_ota_sub)) },
+        headlineContent = { Text(stringResource(R.string.vs_pkg_install)) },
+        supportingContent = { Text(message ?: stringResource(R.string.vs_pkg_sub)) },
         trailingContent = {
             TextButton(enabled = !busy && !picking, onClick = { picking = true; pick.launch(arrayOf("*/*")) }) {
                 Text(stringResource(R.string.vs_ota_button))
@@ -1585,45 +1626,102 @@ private fun OtaSection(img: GuestImage, busy: Boolean, setBusy: (Boolean) -> Uni
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
-    prepared?.let { p ->
-        AlertDialog(
-            onDismissRequest = { p.close(); prepared = null },
-            title = { Text(stringResource(R.string.vs_ota_confirm_title)) },
-            text = {
-                val base = stringResource(R.string.vs_ota_confirm, p.fromBuild, p.toBuild)
-                androidx.compose.foundation.layout.Column {
-                    Text(if (p.partial) base + "\n\n" + stringResource(R.string.vs_ota_partial) else base)
-                    if (p.needsBase.isNotEmpty()) {
-                        Text("\n" + stringResource(R.string.vs_ota_needs_base, p.needsBase.joinToString()))
-                        TextButton(onClick = { pickBase.launch(arrayOf("*/*")) }) {
-                            Text(baseUri?.let { stringResource(R.string.vs_ota_base_chosen) } ?: stringResource(R.string.vs_ota_pick_base))
+
+    fun runOta(p: app.aemu.core.DeltaOta.Prepared) {
+        pending = null
+        setBusy(true)
+        val appCtx = ctx.applicationContext
+        message = appCtx.getString(R.string.vs_ota_working, "")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    p.use { app.aemu.core.DeltaOta.install(appCtx, img.id, it) { stage ->
+                        message = appCtx.getString(R.string.vs_ota_working, stage.text(appCtx))
+                    } }
+                }
+            }
+            setBusy(false)
+            message = result.fold(
+                { appCtx.getString(R.string.vs_ota_done, it.toBuild, it.patched, it.added, it.removed) +
+                    it.notes.joinToString("") { n -> "\n" + n.text(appCtx) } },
+                { appCtx.getString(R.string.vs_pkg_failed, it.userMessage(appCtx)) },
+            )
+        }
+    }
+
+    fun runAddon(a: app.aemu.core.PackageInstaller.Pending.Addon) {
+        pending = null
+        setBusy(true)
+        val appCtx = ctx.applicationContext
+        message = appCtx.getString(R.string.vs_ota_working, "")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    a.use { app.aemu.core.PackageInstaller.install(appCtx, img.id, it) { step ->
+                        message = appCtx.getString(R.string.vs_ota_working, step)
+                    } }
+                }
+            }
+            setBusy(false)
+            message = result.fold(
+                { appCtx.getString(R.string.vs_pkg_done, it) },
+                { appCtx.getString(R.string.vs_pkg_failed, it.userMessage(appCtx)) },
+            )
+        }
+    }
+
+    val cancel: () -> Unit = { pending?.close(); pending = null }
+    when (val item = pending) {
+        null -> {}
+        is app.aemu.core.PackageInstaller.Pending.Update -> {
+            val p = item.prepared
+            AlertDialog(
+                onDismissRequest = cancel,
+                title = { Text(stringResource(R.string.vs_ota_confirm_title)) },
+                text = {
+                    val base = stringResource(R.string.vs_ota_confirm, p.fromBuild, p.toBuild)
+                    androidx.compose.foundation.layout.Column {
+                        Text(if (p.partial) base + "\n\n" + stringResource(R.string.vs_ota_partial) else base)
+                        if (p.needsBase.isNotEmpty()) {
+                            Text("\n" + stringResource(R.string.vs_ota_needs_base, p.needsBase.joinToString()))
+                            TextButton(onClick = { pickBase.launch(arrayOf("*/*")) }) {
+                                Text(baseUri?.let { stringResource(R.string.vs_ota_base_chosen) } ?: stringResource(R.string.vs_ota_pick_base))
+                            }
                         }
+                    }
+                },
+                dismissButton = { TextButton(onClick = cancel) { Text(stringResource(R.string.cancel)) } },
+                confirmButton = { TextButton(enabled = p.needsBase.isEmpty() || baseUri != null, onClick = { p.base = baseUri; runOta(p) }) {
+                    Text(stringResource(R.string.vs_ota_confirm_ok))
+                } },
+            )
+        }
+        is app.aemu.core.PackageInstaller.Pending.Rom -> AlertDialog(
+            onDismissRequest = cancel,
+            title = { Text(stringResource(R.string.vs_pkg_rom_title)) },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    Text(stringResource(R.string.vs_pkg_rom_confirm, item.name))
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(checked = wipe, onCheckedChange = { wipe = it })
+                        Text(stringResource(R.string.vs_pkg_wipe))
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = { p.close(); prepared = null }) { Text(stringResource(R.string.cancel)) } },
-            confirmButton = { TextButton(enabled = p.needsBase.isEmpty() || baseUri != null, onClick = {
-                p.base = baseUri
-                prepared = null
-                setBusy(true)
-                val appCtx = ctx.applicationContext
-                message = appCtx.getString(R.string.vs_ota_working, "")
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching {
-                            p.use { app.aemu.core.DeltaOta.install(ctx, img.id, it) { stage ->
-                                message = appCtx.getString(R.string.vs_ota_working, stage.text(appCtx))
-                            } }
-                        }
-                    }
-                    setBusy(false)
-                    message = result.fold(
-                        { appCtx.getString(R.string.vs_ota_done, it.toBuild, it.patched, it.added, it.removed) +
-                            it.notes.joinToString("") { n -> "\n" + n.text(appCtx) } },
-                        { appCtx.getString(R.string.vs_ota_failed, it.userMessage(appCtx)) },
-                    )
-                }
-            }) { Text(stringResource(R.string.vs_ota_confirm_ok)) } },
+            dismissButton = { TextButton(onClick = cancel) { Text(stringResource(R.string.cancel)) } },
+            confirmButton = { TextButton(onClick = { item.prepared.wipeData = wipe; runOta(item.prepared) }) {
+                Text(stringResource(R.string.vs_ota_confirm_ok))
+            } },
+        )
+        is app.aemu.core.PackageInstaller.Pending.Addon -> AlertDialog(
+            onDismissRequest = cancel,
+            title = { Text(stringResource(R.string.vs_pkg_addon_title)) },
+            text = {
+                val what = item.plan.packages.joinToString().ifEmpty { item.name }
+                Text(stringResource(R.string.vs_pkg_addon_confirm, what))
+            },
+            dismissButton = { TextButton(onClick = cancel) { Text(stringResource(R.string.cancel)) } },
+            confirmButton = { TextButton(onClick = { runAddon(item) }) { Text(stringResource(R.string.vs_ota_confirm_ok)) } },
         )
     }
 }

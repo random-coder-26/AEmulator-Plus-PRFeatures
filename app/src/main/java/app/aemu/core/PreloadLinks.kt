@@ -29,7 +29,7 @@ object PreloadLinks {
             for (f in files) {
                 val target = runCatching {
                     val p = f.toPath()
-                    if (Files.isSymbolicLink(p)) Files.readSymbolicLink(p).toString() else null
+                    if (Files.isSymbolicLink(p)) FsLinks.read(p).toString() else null
                 }.getOrNull() ?: continue
                 if (!pointsIntoPreload(target)) continue
                 total++
