@@ -804,41 +804,73 @@ object DeltaOta {
     }
 
     /** A guest path ("/system/lib/libc.so") inside this VM's root. */
-    private fun guestFile(paths: VmPaths, p: String): File {
+    private fun guestFile(paths: VmPaths, p: String): File = guestFile(paths.root, p)
+
+    private fun guestFile(root: File, p: String): File {
         val parts = p.split('/').filter { it.isNotEmpty() }
         if (!p.startsWith("/") || parts.isEmpty() || parts.any { it == ".." || it == "." || it.contains('\u0000') })
             throw OtaException("unsafe path in the OTA: $p", R.string.ota_unsafe_path_in_the_ota, p)
-        val f = File(paths.root, parts.joinToString("/"))
+        val f = File(root, parts.joinToString("/"))
         val parent = f.parentFile!!
-        if (parent.exists() && !parent.canonicalFile.toPath().startsWith(paths.root.canonicalFile.toPath()))
+        if (parent.exists() && !parent.canonicalFile.toPath().startsWith(root.canonicalFile.toPath()))
             throw OtaException("path leaves the VM: $p", R.string.ota_path_leaves_the_vm, p)
         return f
     }
 
     /** Where the app set a vendor file aside after the import (TreeFixer.sanitize and friends). */
-    private fun parkedFile(paths: VmPaths, p: String): File = asideFile(paths, "system/.aemu-parked", p)
+    private fun parkedFile(paths: VmPaths, p: String): File = asideFile(paths.root, "system/.aemu-parked", p)
 
     /**
-     * The folders in which TreeFixer keeps the stock bytes of files it edited in place (the vendor / odm / system HAL
-     * manifests it trims, the libraries and manifests it replaces with the engine's): system/.aemu-parked and
-     * system/.aemu-vintf-orig. Files in them are named after the path they came from, with "#" for "/".
+     * The folders in which TreeFixer (and MediaCodecsPolicy) keeps the stock bytes of files it edited in place
+     * (the vendor / odm / system HAL manifests it trims, the permission XMLs and codec lists it filters, and the
+     * libraries and manifests it replaces with the engine's). Files in them are named after the path they came from,
+     * with "#" for "/".
      */
-    private val BACKUP_DIRS = listOf("system/.aemu-parked", "system/.aemu-vintf-orig")
-    private val BACKUP_SUFFIXES = listOf("", ".stock", ".orig")
+    private val BACKUP_DIRS = listOf(
+        "system/.aemu-parked",
+        "system/.aemu-vintf-orig",
+        "system/.aemu-codecs-orig",
+        "system/.aemu-gralloc2-orig",
+    )
+    private val BACKUP_SUFFIXES = listOf(
+        "",
+        ".stock",
+        ".orig",
+        ".bt-orig",
+        ".usb-orig",
+        ".ir-orig",
+        ".gnss-orig",
+        ".otp.orig",
+        ".nv.orig",
+        ".host-camera",
+        ".ion",
+        ".eclair",
+    )
 
     /** Every place the app may have kept the stock bytes of the guest file [p] (they are only used if their SHA-1 is the stock one). */
-    private fun backupFiles(paths: VmPaths, p: String): List<File> {
+    private fun backupFiles(paths: VmPaths, p: String): List<File> = backupFiles(paths.root, p)
+
+    internal fun backupFiles(root: File, p: String): List<File> {
+        val parts = p.split('/').filter { it.isNotEmpty() }
+        val variants = ArrayList<List<String>>()
+        variants.add(parts)
+        if (parts.size > 2 && parts[0] == "system" && parts[1] in setOf("vendor", "odm", "product", "system_ext")) variants.add(parts.drop(1))
         val out = LinkedHashSet<File>()
         for (d in BACKUP_DIRS) {
-            val f = asideFile(paths, d, p)
+            val dir = File(root, d)
+            val f = asideFile(root, d, p)
             for (sfx in BACKUP_SUFFIXES) out.add(if (sfx.isEmpty()) f else File(f.path + sfx))
+            for (v in variants) {
+                val base = File(dir, v.joinToString("#"))
+                for (sfx in BACKUP_SUFFIXES) out.add(if (sfx.isEmpty()) base else File(base.path + sfx))
+            }
         }
         return out.toList()
     }
 
-    private fun asideFile(paths: VmPaths, dirName: String, p: String): File {
+    private fun asideFile(root: File, dirName: String, p: String): File {
         val parts = p.split('/').filter { it.isNotEmpty() }
-        val dir = File(paths.root, dirName)
+        val dir = File(root, dirName)
         val primary = File(dir, parts.joinToString("#"))
         // TreeFixer names a parked item after the path it found it under, and it parks whole folders too
         // (system/app/NfcNci moves with its apk and oat folder as "system#app#NfcNci"). /vendor is an alias of
@@ -857,6 +889,20 @@ object DeltaOta {
             }
         }
         return primary
+    }
+
+    /**
+     * When TreeFixer wraps or notes a gralloc.default.so module (gpuNoteGralloc, Exynos / Qualcomm handle wrappers,
+     * legacy GPU gralloc), it keeps the firmware's original module beside it in the parent lib / lib64 directory.
+     */
+    private fun grallocOriginals(g: File): List<File> {
+        if (g.name != "gralloc.default.so" || g.parentFile?.name != "hw") return emptyList()
+        val libDir = g.parentFile?.parentFile ?: return emptyList()
+        return listOf(
+            File(libDir, "libgralloc_aosp.so"),
+            File(libDir, "libgralloc_rom.so"),
+            File(libDir, "libgralloc_legacy_original.so"),
+        )
     }
 
     /**
@@ -1006,7 +1052,7 @@ object DeltaOta {
 
     private sealed class Loc {
         object Done : Loc()
-        class Need(val src: File, val fix: Fix, val entry: String) : Loc()
+        class Need(val src: File, val fix: Fix, val entry: String, val dest: File = src, val alsoUpdate: File? = null) : Loc()
         class Bad(val why: String) : Loc()
     }
 
@@ -1036,10 +1082,28 @@ object DeltaOta {
             s.entryFor(h)?.let { return Loc.Need(f, Fix(), it) }
             for (fix in fixes(b)) if (!fix.identity) s.entryFor(sha1(fix.revert(b)))?.let { return Loc.Need(f, fix, it) }
         }
+        // Other stock backups (permission XMLs in .aemu-parked/*.bt-orig / *.usb-orig, displaced gralloc modules, etc.):
+        // patch from the backup into the live guest file and keep the backup in sync.
+        for (p in places) {
+            val g = guestFile(paths, p)
+            val others = backupFiles(paths, p) + (STOCK_SIDECARS - SIDECARS.toSet()).map { File(g.path + it) } + grallocOriginals(g)
+            for (f in others) {
+                if (!f.isFile) continue
+                seen = true
+                val b = f.readBytes()
+                val h = sha1(b)
+                if (h == s.tgtSha) return Loc.Done
+                val dest = if (g.isFile) g else f
+                val also = if (dest.path != f.path) f else null
+                s.entryFor(h)?.let { return Loc.Need(f, Fix(), it, dest, also) }
+                for (fix in fixes(b)) if (!fix.identity) s.entryFor(sha1(fix.revert(b)))?.let { return Loc.Need(f, fix, it, dest, also) }
+            }
+        }
         return Loc.Bad(if (seen) "modified" else "missing")
     }
 
     private val SIDECARS = listOf(".rom", ".sw")
+    private val STOCK_SIDECARS = listOf(".rom", ".sw", ".real", ".aemu-orig", ".aemu-sw")
 
     /** What [matchBootImage] found: the boot image as the OTA sees it, and whether that is already the updated one. */
     internal class BootMatch(val image: ByteArray, val isTarget: Boolean)
@@ -1069,10 +1133,10 @@ object DeltaOta {
         return null
     }
 
-    /** True if [path] (or its parked copy) hashes to one of [shas], also with the app's own edits undone. */
+    /** True if [path] (or its parked/backed-up copy) hashes to one of [shas], also with the app's own edits undone. */
     private fun hashesTo(paths: VmPaths, path: String, shas: Set<String>): Boolean {
         val g = guestFile(paths, path)
-        for (f in listOf(g, parkedFile(paths, path)) + SIDECARS.map { File(g.path + it) }) {
+        for (f in listOf(g) + backupFiles(paths, path) + STOCK_SIDECARS.map { File(g.path + it) } + grallocOriginals(g)) {
             if (!f.isFile) continue
             val b = f.readBytes()
             if (sha1(b) in shas) return true
@@ -1083,7 +1147,13 @@ object DeltaOta {
 
     // ------------------------------------------------------------------ step 4: swapping files in, undoably
 
-    private fun exists(f: File) = runCatching { Os.lstat(f.path) }.isSuccess
+    private fun exists(f: File) = try {
+        Os.lstat(f.path); true
+    } catch (_: android.system.ErrnoException) {
+        false
+    } catch (_: Throwable) {
+        f.exists()
+    }
 
     private class Txn(private val backups: File) {
         private val undo = ArrayList<() -> Unit>()
@@ -1145,7 +1215,7 @@ object DeltaOta {
         }
     }
 
-    private class Staged(val file: File, val dest: File, val mode: Int?, val keepExec: Boolean)
+    internal class Staged(val file: File, val dest: File, val mode: Int?, val keepExec: Boolean)
 
     private fun relTarget(linkGuestPath: String, target: String): String {
         if (!target.startsWith("/")) return target
@@ -1189,13 +1259,18 @@ object DeltaOta {
         val kept: List<String> = emptyList(),
     )
 
-    /** The stock content of [f]: the file in the VM (or its parked copy) with the app's own edits undone; null if it differs. */
-    private fun stockBytes(paths: VmPaths, prefix: String, f: SystemLayout.LFile): ByteArray? {
+    /** The stock content of [f]: the file in the VM (or its parked / backed-up copy) with the app's own edits undone; null if it differs. */
+    private fun stockBytes(paths: VmPaths, prefix: String, f: SystemLayout.LFile): ByteArray? =
+        stockBytes(paths.root, prefix, f)
+
+    internal fun stockBytes(root: File, prefix: String, f: SystemLayout.LFile): ByteArray? {
         val gp = "/" + prefix + f.path
-        val g = guestFile(paths, gp)
-        // the app keeps the original next to files it rewrites: egl.cfg.rom, audio_policy.conf.rom, libGLES_android.so.sw, dex2oat.real
-        // dex2oat is replaced by a wrapper script (Dex2oatArgSplit, Lpw39Dex2oat) that keeps the firmware's binary as dex2oat.real
-        for (file in listOf(g) + backupFiles(paths, gp) + listOf(File(g.path + ".rom"), File(g.path + ".sw"), File(g.path + ".real"))) {
+        val g = guestFile(root, gp)
+        // the app keeps the original next to files it rewrites (egl.cfg.rom, audio_policy.conf.rom, libGLES_android.so.sw,
+        // dex2oat.real, *.aemu-orig, libagl.so.aemu-sw), in backup folders (.aemu-parked, .aemu-vintf-orig, ...), or for
+        // gralloc.default.so in the parent lib directory (libgralloc_aosp.so, libgralloc_rom.so)
+        val candidates = listOf(g) + backupFiles(root, gp) + STOCK_SIDECARS.map { File(g.path + it) } + grallocOriginals(g)
+        for (file in candidates) {
             if (!file.isFile) continue
             val b = file.readBytes()
             if (b.size.toLong() == f.size && sha1(b) == f.sha1) return b
@@ -1206,7 +1281,7 @@ object DeltaOta {
             }
             // the system WebView apk: WebView64 rewrote its manifest in place and left the original bytes in an undo record
             if (f.path.endsWith(".apk") && file === g) for (d in BACKUP_DIRS) {
-                val rec = File(asideFile(paths, d, gp).path + WebView64.UNDO_SUFFIX)
+                val rec = File(asideFile(root, d, gp).path + WebView64.UNDO_SUFFIX)
                 if (!rec.isFile) continue
                 val r = WebView64.undo(b, rec.readBytes()) ?: continue
                 if (r.size.toLong() == f.size && sha1(r) == f.sha1) return r
@@ -1215,14 +1290,44 @@ object DeltaOta {
         return null
     }
 
-    /** Copies of [tmp] for the ".rom" / ".sw" originals the app keeps next to [gp], so that they follow the new build too. */
-    private fun sidecarCopies(paths: VmPaths, gp: String, tmp: File, mode: Int?, except: File? = null, mk: () -> File): List<Staged> {
-        val g = guestFile(paths, gp)
+    /** Copies of [tmp] for the ".rom" / ".sw" and backup originals the app keeps for [gp], so that they follow the new build too. */
+    private fun sidecarCopies(
+        paths: VmPaths,
+        gp: String,
+        tmp: File,
+        mode: Int?,
+        except: File? = null,
+        prevSize: Long = -1L,
+        prevSha1: String? = null,
+        mk: () -> File,
+    ): List<Staged> = sidecarCopies(paths.root, gp, tmp, mode, except, prevSize, prevSha1, mk)
+
+    internal fun sidecarCopies(
+        root: File,
+        gp: String,
+        tmp: File,
+        mode: Int?,
+        except: File? = null,
+        prevSize: Long = -1L,
+        prevSha1: String? = null,
+        mk: () -> File,
+    ): List<Staged> {
+        val g = guestFile(root, gp)
         val out = ArrayList<Staged>()
         val seen = HashSet<String>()
         // the stock originals the app keeps next to / away from files it edited follow the new build too; otherwise the
         // next delta OTA would find the old build's bytes there
-        for (sc in listOf(File(g.path + ".rom"), File(g.path + ".sw")) + backupFiles(paths, gp)) {
+        val targets = ArrayList<File>()
+        targets += listOf(File(g.path + ".rom"), File(g.path + ".sw"), File(g.path + ".aemu-orig"), File(g.path + ".aemu-sw"))
+        targets += backupFiles(root, gp)
+        if (prevSha1 != null && prevSize >= 0L) {
+            // Only update displaced gralloc copies (libgralloc_aosp.so / libgralloc_rom.so) when they actually hold the
+            // previous stock gralloc.default.so (not an engine wrapper or engine AOSP gralloc).
+            for (gr in grallocOriginals(g)) {
+                if (gr.isFile && gr.length() == prevSize && sha1(gr.readBytes()) == prevSha1) targets += gr
+            }
+        }
+        for (sc in targets) {
             if (!sc.isFile || sc.path == g.path || sc.path == except?.path || !seen.add(sc.path)) continue
             val c = mk()
             tmp.copyTo(c, overwrite = true)
@@ -1409,7 +1514,7 @@ object DeltaOta {
                         val pk = parkedFile(paths, gp)
                         val dest = if (!exists(g) && pk.isFile) pk else g
                         staged.add(Staged(tmp, dest, node.perm, dest.canExecute()))
-                        staged.addAll(sidecarCopies(paths, gp, tmp, node.perm, dest) { File(staging, "${step.partition}-b${n++}") })
+                        staged.addAll(sidecarCopies(paths, gp, tmp, node.perm, dest, prev?.size ?: -1L, prev?.sha1) { File(staging, "${step.partition}-b${n++}") })
                         if (prev != null) patched++ else added++
                     }
                 }
@@ -1577,7 +1682,7 @@ object DeltaOta {
                         val dest = if (!exists(g) && pk.isFile) pk else g
                         val t = tmp ?: throw OtaException("internal error: no staged copy of $path")
                         staged.add(Staged(t, dest, mode, dest.canExecute()))
-                        staged.addAll(sidecarCopies(paths, gp, t, mode, dest) { File(staging, "b${n++}") })
+                        staged.addAll(sidecarCopies(paths, gp, t, mode, dest, prev?.size ?: -1L, prev?.sha1) { File(staging, "b${n++}") })
                         if (prev != null) patched++ else added++
                     }
                 },
@@ -1921,7 +2026,7 @@ object DeltaOta {
                             val pk = parkedFile(paths, gp)
                             val dest = if (!exists(g) && pk.isFile) pk else g
                             staged.add(Staged(tmp, dest, it.perm, dest.canExecute()))
-                            staged.addAll(sidecarCopies(paths, gp, tmp, it.perm, dest) { File(staging, "${t.name}-b${n++}") })
+                            staged.addAll(sidecarCopies(paths, gp, tmp, it.perm, dest, prev?.size ?: -1L, prev?.sha1) { File(staging, "${t.name}-b${n++}") })
                             if (prev != null || g.isFile) patched++ else added++
                         }
                     }
@@ -2107,13 +2212,19 @@ object DeltaOta {
 
                 // ---- patch into the staging folder
                 val staged = ArrayList<Staged>()
+                val stagedSidecars = ArrayList<Staged>()
                 for ((i, p) in needs.withIndex()) {
                     val (s, l) = p
                     progress(Msg("Patching ${i + 1}/${needs.size}: ${s.path.substringAfterLast('/')}", R.string.ota_patching, i + 1, needs.size, s.path.substringAfterLast('/')))
                     val out = patch(l.fix.revert(l.src.readBytes()), readEntry(zip, l.entry), s.path, s.tgtSha, s.tgtSize)
                     val f = File(staging, "p$i")
                     f.writeBytes(out)
-                    staged.add(Staged(f, l.src, modeFor(plan, s.path), l.src.canExecute()))
+                    staged.add(Staged(f, l.dest, modeFor(plan, s.path), l.dest.canExecute()))
+                    l.alsoUpdate?.takeIf { it.isFile && it.path != l.dest.path }?.let { sc ->
+                        val copy = File(staging, "p${i}_sc")
+                        f.copyTo(copy, overwrite = true)
+                        stagedSidecars.add(Staged(copy, sc, modeFor(plan, s.path), sc.canExecute()))
+                    }
                 }
 
                 // boot image and the ramdisk files it changes
@@ -2214,9 +2325,11 @@ object DeltaOta {
                     val isDir = f.isDirectory && !runCatching { OsConstants.S_ISLNK(Os.lstat(f.path).st_mode) }.getOrDefault(false)
                     if (exists(f) && (recursive || !isDir)) { txn.stash(f); removed++ }
                     parkedFile(paths, p).let { if (exists(it)) txn.stash(it) }
+                    for (bk in backupFiles(paths, p)) if (bk.isFile) txn.stash(bk)
                 }
                 for (f in renamedAway) { txn.stash(f) }
                 for (s in staged) { txn.put(s.file, s.dest, s.mode, s.keepExec); patched++ }
+                for (s in stagedSidecars) txn.put(s.file, s.dest, s.mode, s.keepExec)
                 if (newBoot != null) { txn.put(newBoot.file, newBoot.dest, null, false); bootUpdated = true }
                 for (a in ramdisk) a()
                 for (s in fresh) { txn.put(s.file, s.dest, s.mode, s.keepExec); added++ }
